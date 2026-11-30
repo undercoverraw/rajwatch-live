@@ -41,12 +41,11 @@ ACCESS_KEY = os.getenv("CIU_ACCESS_KEY", "").strip()
 UPSTASH_URL = os.getenv("UPSTASH_REDIS_REST_URL", "").strip().rstrip("/")
 UPSTASH_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
 
-# Stable multi-day Upstash schema (never wipes history on future code updates!)
 META_KEY = "ciuwatch:meta:v1"
 DAY_KEY_PREFIX = "ciuwatch:day:"
 LEGACY_STATE_KEYS = ["ciuwatch:state:v4", "ciuwatch:state:v3"]
 RETENTION_DAYS = max(2, min(7, int(os.getenv("RETENTION_DAYS", "3"))))
-DAY_TTL_SECONDS = (RETENTION_DAYS + 1) * 86400  # 4 days TTL for 3 full days of history
+DAY_TTL_SECONDS = (RETENTION_DAYS + 1) * 86400
 STATE_DIR = Path(tempfile.gettempdir()) / "ciuwatch_store"
 BG_COLLECT_INTERVAL = max(45, int(os.getenv("BG_COLLECT_SECONDS", "60")))
 
@@ -80,43 +79,185 @@ NEWSPAPER_FEEDS = [
 EXTRA_FEEDS = parse_feed_env("EXTRA_RSS")
 
 # ============================================================================
+# SMART KEYWORD NORMALIZATION & VARIANT EXPANSION
+# Fixes: "Bhajanlal" vs "Bhajan Lal" vs "@BhajanlalBjp" vs "भजनलाल" vs "भजन लाल"
+# Works universally for ALL keywords (spaced, joined, camelCase, Hindi/English)
+# ============================================================================
+_COMPACT_RX = re.compile(r"[\s\-_.,#@/\\|'\"`]+")
+
+
+def compact_text(s: str) -> str:
+    return _COMPACT_RX.sub("", (s or "").lower())
+
+
+KEYWORD_ALIAS_GROUPS: List[List[str]] = [
+    ["bhajanlal", "bhajan lal", "भजनलाल", "भजन लाल"],
+    ["rajcmo", "raj cmo", "cmo rajasthan"],
+    ["rajasthan govt", "rajasthangovt", "raj govt", "राजस्थान सरकार"],
+    ["jaipur", "जयपुर"],
+    ["jodhpur", "जोधपुर"],
+    ["udaipur", "उदयपुर"],
+    ["kota", "कोटा"],
+    ["ajmer", "अजमेर"],
+    ["bikaner", "बीकानेर"],
+    ["bharatpur", "भरतपुर"],
+    ["sikar", "सीकर"],
+    ["alwar", "अलवर"],
+    ["barmer", "बाड़मेर"],
+    ["nagaur", "नागौर"],
+    ["rajasthan", "राजस्थान"],
+    ["paper leak", "paperleak", "पेपर लीक"],
+    ["zila pramukh", "zilapramukh", "jila pramukh", "jilapramukh", "जिला प्रमुख"],
+    ["ashok gehlot", "ashokgehlot", "gehlot", "अशोक गहलोत", "गहलोत"],
+    ["sachin pilot", "sachinpilot", "सचिन पायलट", "पायलट"],
+    ["govind singh dotasra", "dotasra", "डोटासरा"],
+    ["diya kumari", "diyakumari", "दिया कुमारी", "दीया कुमारी"],
+    ["prem chand bairwa", "premchand bairwa", "premchandbairwa", "bairwa", "प्रेमचंद बैरवा"],
+    ["vasundhara raje", "vasundhararaje", "vasundhara", "वसुंधरा राजे", "वसुंधरा"],
+    ["kirodi lal", "kirodilal", "kirodi", "किरोड़ी लाल", "किरोड़ीलाल"],
+    ["tikaram jully", "tikaramjully", "tika ram jully", "jully", "टीकाराम जूली"],
+    ["hanuman beniwal", "hanumanbeniwal", "beniwal", "हनुमान बेनीवाल"],
+    ["madan dilawar", "madandilawar", "dilawar", "मदन दिलावर"],
+    ["madan rathore", "madanrathore", "मदन राठौड़"],
+    ["gajendra singh shekhawat", "shekhawat", "गजेंद्र सिंह शेखावत"],
+    ["rajkumar roat", "rajkumarroat", "राजकुमार रोत"],
+    ["bjp", "भाजपा", "बीजेपी"],
+    ["congress", "कांग्रेस"],
+    ["vidhan sabha", "vidhansabha", "विधानसभा", "विधान सभा"],
+    ["nagar nigam", "nagarnigam", "नगर निगम"],
+]
+
+_ALIAS_LOOKUP: Dict[str, List[str]] = {}
+for _grp in KEYWORD_ALIAS_GROUPS:
+    for _item in _grp:
+        _ALIAS_LOOKUP[compact_text(_item)] = _grp
+
+# Generic suffix/word splitter so even NEW unknown joined words like "kotapolice", "ramkumar", "bhajanlal"
+# automatically also search spaced form ("kota police", "ram kumar", "bhajan lal")
+_COMMON_SUFFIXES = [
+    "rajasthan", "pramukh", "minister", "congress", "kumari", "sharma", "sarkar", "police",
+    "mantri", "vidhan", "sabha", "nigam", "nagar", "bazar", "kumar", "singh", "party",
+    "board", "exam", "govt", "leak", "news", "bjp", "cmo", "lal",
+    "प्रमुख", "सरकार", "पुलिस", "मंत्री", "कुमारी", "कुमार", "शर्मा", "सिंह", "विधानसभा", "निगम", "नगर", "लीक", "लाल",
+]
+
+
+def expand_keyword_variants(term: str, include_bilingual: bool = True, max_variants: int = 4) -> List[str]:
+    """Expands ANY keyword into spaced + joined + camelCase-split + known Hindi/English variants."""
+    raw = re.sub(r"\s+", " ", (term or "").strip()).strip('"')
+    if not raw:
+        return []
+    out: List[str] = []
+    seen: Set[str] = set()
+
+    def _add(v: str):
+        v = re.sub(r"\s+", " ", (v or "").strip())
+        if not v or len(v) > 45:
+            return
+        k = v.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(v)
+
+    _add(raw)
+
+    # 1. Known alias group first (clean curated variants — avoids bad splits like jaipur -> jai pur)
+    grp = _ALIAS_LOOKUP.get(compact_text(raw))
+    if grp:
+        has_dev = bool(DEVANAGARI.search(raw))
+        same_script = [g for g in grp if bool(DEVANAGARI.search(g)) == has_dev]
+        other_script = [g for g in grp if bool(DEVANAGARI.search(g)) != has_dev]
+        for g in same_script:
+            _add(g)
+        if include_bilingual:
+            for g in other_script:
+                _add(g)
+        return out[:max_variants]
+
+    # 2. For ANY custom multi-word keyword ("ram kumar", "kota police"), add joined form ("ramkumar", "kotapolice")
+    if " " in raw:
+        joined = raw.replace(" ", "")
+        if len(joined) >= 4:
+            _add(joined)
+        low = raw.lower()
+        if "zila" in low:
+            _add(re.sub(r"zila", "jila", low))
+        elif "jila" in low:
+            _add(re.sub(r"jila", "zila", low))
+    else:
+        # 3. CamelCase split ("BhajanLal" -> "Bhajan Lal", "KotaPolice" -> "Kota Police")
+        camel = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", raw)
+        if camel != raw and " " in camel:
+            _add(camel)
+        # 4. Generic suffix split for any unknown joined word ("kotapolice" -> "kota police", "ramkumar" -> "ram kumar")
+        low = raw.lower()
+        for suf in _COMMON_SUFFIXES:
+            if low.endswith(suf) and len(low) >= len(suf) + 3:
+                prefix = low[:-len(suf)]
+                if len(prefix) >= 3:
+                    _add(f"{prefix} {suf}")
+                    break
+
+    return out[:max_variants]
+
+
+def matches_any_keyword(text: str, kw_list: List[str]) -> bool:
+    """Matches text against any keyword ignoring spaces/hyphens/underscores and using alias groups."""
+    if not kw_list:
+        return True
+    low = (text or "").lower()
+    comp = compact_text(low)
+    for kw in kw_list:
+        for v in expand_keyword_variants(kw, include_bilingual=True, max_variants=6):
+            vl = v.lower()
+            if vl in low:
+                return True
+            vc = compact_text(vl)
+            if len(vc) >= 3 and vc in comp:
+                return True
+    return False
+
+
+# ============================================================================
 # RAJASTHAN PROMINENT LEADERS & CMO REGISTRY (Tracked Always, Despite Filter!)
 # ============================================================================
 LEADERS_CONFIG = [
     {"id": "cmo", "name": "CMO Rajasthan", "role": "CMO / Govt", "party": "GOVT", "handle": "@RajCMO",
-     "terms": ["rajcmo", "cmo rajasthan", "cmo", "राजस्थान सरकार", "मुख्यमंत्री कार्यालय", "rajasthan govt", "bhajanlal govt", "भजनलाल सरकार"]},
+     "terms": ["rajcmo", "raj cmo", "cmo rajasthan", "cmo", "राजस्थान सरकार", "मुख्यमंत्री कार्यालय", "rajasthan govt", "rajasthangovt", "bhajanlal govt", "भजनलाल सरकार"]},
     {"id": "bhajanlal", "name": "Bhajanlal Sharma", "role": "Chief Minister", "party": "BJP", "handle": "@BhajanlalBjp",
-     "terms": ["bhajanlal", "bhajan lal", "भजनलाल", "भजन लाल", "cm bhajanlal", "सीएम भजनलाल", "मुख्यमंत्री भजनलाल", "bhajanlalbjp"]},
+     "terms": ["bhajanlal", "bhajan lal", "भजनलाल", "भजन लाल", "cm bhajanlal", "सीएम भजनलाल", "मुख्यमंत्री भजनलाल", "bhajanlalbjp", "bhajanlalsharma"]},
     {"id": "gehlot", "name": "Ashok Gehlot", "role": "Former CM", "party": "INC", "handle": "@ashokgehlot51",
-     "terms": ["ashok gehlot", "gehlot", "अशोक गहलोत", "गहलोत", "ashokgehlot51"]},
+     "terms": ["ashok gehlot", "ashokgehlot", "gehlot", "अशोक गहलोत", "गहलोत", "ashokgehlot51"]},
     {"id": "pilot", "name": "Sachin Pilot", "role": "Senior INC Leader", "party": "INC", "handle": "@SachinPilot",
-     "terms": ["sachin pilot", "सचिन पायलट", "sachinpilot", "पायलट"]},
+     "terms": ["sachin pilot", "sachinpilot", "सचिन पायलट", "पायलट"]},
     {"id": "dotasra", "name": "Govind Singh Dotasra", "role": "PCC Chief", "party": "INC", "handle": "@GovindDotasra",
-     "terms": ["dotasra", "govind singh dotasra", "डोटासरा", "गोविंद सिंह डोटासरा", "govinddotasra"]},
+     "terms": ["dotasra", "govind singh dotasra", "govinddotasra", "डोटासरा", "गोविंद सिंह डोटासरा"]},
     {"id": "diya", "name": "Diya Kumari", "role": "Deputy CM", "party": "BJP", "handle": "@KumariDiya",
-     "terms": ["diya kumari", "दिया कुमारी", "दीया कुमारी", "kumaridiya"]},
+     "terms": ["diya kumari", "diyakumari", "दिया कुमारी", "दीया कुमारी", "kumaridiya"]},
     {"id": "bairwa", "name": "Prem Chand Bairwa", "role": "Deputy CM", "party": "BJP", "handle": "@DrPremBairwa",
-     "terms": ["prem chand bairwa", "premchand bairwa", "bairwa", "प्रेमचंद बैरवा", "प्रेम चंद बैरवा", "drprembairwa"]},
+     "terms": ["prem chand bairwa", "premchand bairwa", "premchandbairwa", "bairwa", "प्रेमचंद बैरवा", "प्रेम चंद बैरवा", "drprembairwa"]},
     {"id": "vasundhara", "name": "Vasundhara Raje", "role": "Former CM", "party": "BJP", "handle": "@VasundharaBJP",
-     "terms": ["vasundhara raje", "vasundhara", "वसुंधरा राजे", "वसुंधरा", "vasundharabjp"]},
+     "terms": ["vasundhara raje", "vasundhararaje", "vasundhara", "वसुंधरा राजे", "वसुंधरा", "vasundharabjp"]},
     {"id": "kirodi", "name": "Kirodi Lal Meena", "role": "Cabinet Minister", "party": "BJP", "handle": "@DrKirodilalBJP",
      "terms": ["kirodi lal", "kirodilal", "kirodi", "किरोड़ी लाल", "किरोड़ीलाल", "किरोड़ी", "drkirodilalbjp"]},
     {"id": "jully", "name": "Tikaram Jully", "role": "Leader of Opposition", "party": "INC", "handle": "@TikaRamJullyINC",
-     "terms": ["tikaram jully", "tika ram jully", "jully", "टीकाराम जूली", "जूली", "tikaramjullyinc"]},
+     "terms": ["tikaram jully", "tikaramjully", "tika ram jully", "jully", "टीकाराम जूली", "जूली", "tikaramjullyinc"]},
     {"id": "beniwal", "name": "Hanuman Beniwal", "role": "RLP Chief / MP", "party": "RLP", "handle": "@hanumanbeniwal",
-     "terms": ["hanuman beniwal", "beniwal", "हनुमान बेनीवाल", "बेनीवाल", "hanumanbeniwal"]},
+     "terms": ["hanuman beniwal", "hanumanbeniwal", "beniwal", "हनुमान बेनीवाल", "बेनीवाल"]},
     {"id": "dilawar", "name": "Madan Dilawar", "role": "Education Minister", "party": "BJP", "handle": "@madandilawar",
-     "terms": ["madan dilawar", "dilawar", "मदन दिलावर", "दिलावर", "madandilawar"]},
+     "terms": ["madan dilawar", "madandilawar", "dilawar", "मदन दिलावर", "दिलावर"]},
     {"id": "rathore", "name": "Madan Rathore", "role": "BJP State President", "party": "BJP", "handle": "@madanrrathore",
-     "terms": ["madan rathore", "मदन राठौड़", "madanrrathore"]},
+     "terms": ["madan rathore", "madanrathore", "मदन राठौड़", "madanrrathore"]},
     {"id": "shekhawat", "name": "Gajendra Singh Shekhawat", "role": "Union Minister", "party": "BJP", "handle": "@gssjodhpur",
      "terms": ["gajendra singh shekhawat", "shekhawat", "गजेंद्र सिंह शेखावत", "gssjodhpur"]},
     {"id": "roat", "name": "Rajkumar Roat", "role": "BAP Leader / MP", "party": "BAP", "handle": "@roat_mla",
-     "terms": ["rajkumar roat", "राजकुमार रोत", "roat_mla"]},
+     "terms": ["rajkumar roat", "rajkumarroat", "राजकुमार रोत", "roat_mla"]},
 ]
+# Compact high-recall X query for Rajasthan leaders (catches both spaced & joined forms!)
 LEADER_X_QUERY_TERMS = [
-    "RajCMO", "Bhajanlal", '"Ashok Gehlot"', '"Sachin Pilot"', "Dotasra",
-    '"Diya Kumari"', '"Vasundhara Raje"', '"Kirodi Lal"', '"Tikaram Jully"', '"Hanuman Beniwal"',
+    "RajCMO", "Bhajanlal", '"Bhajan Lal"', "भजनलाल", "Gehlot",
+    '"Sachin Pilot"', "SachinPilot", "Dotasra", '"Diya Kumari"', "DiyaKumari",
+    "Vasundhara", "Kirodi", "KirodiLal", "Jully", "Beniwal",
 ]
 
 # ============================================================================
@@ -125,9 +266,9 @@ LEADER_X_QUERY_TERMS = [
 GOV_BJP_TERMS = [
     "bhajanlal", "bhajan lal", "bhajanlalbjp", "cmo", "rajcmo", "cm", "chief minister",
     "govt", "government", "bjp", "bjp4rajasthan", "bjp4india", "modi", "narendra modi",
-    "pm modi", "minister", "diya kumari", "kumaridiya", "bairwa", "prem chand bairwa",
+    "pm modi", "minister", "diya kumari", "diyakumari", "kumaridiya", "bairwa", "prem chand bairwa",
     "vasundhara", "kirodi", "kirodilal", "dilawar", "madan rathore", "shekhawat",
-    "double engine", "state govt", "rajasthan govt", "raj govt", "cabinet", "administration",
+    "double engine", "state govt", "rajasthan govt", "rajasthangovt", "raj govt", "cabinet", "administration",
     "police", "jda", "rpsc", "rssb", "phed", "pwd", "discom", "collector", "sarkar",
     "भजनलाल", "भजन लाल", "मुख्यमंत्री", "सीएम", "सरकार", "राजस्थान सरकार", "भाजपा", "बीजेपी",
     "मोदी", "प्रधानमंत्री", "मंत्री", "मंत्रिमंडल", "प्रशासन", "दिया कुमारी", "दीया कुमारी",
@@ -137,8 +278,8 @@ GOV_BJP_TERMS = [
 
 OPP_TERMS = [
     "congress", "inc", "incrajasthan", "incindia", "rahul gandhi", "priyanka gandhi", "kharge",
-    "gehlot", "ashok gehlot", "ashokgehlot51", "dotasra", "govinddotasra", "sachin pilot",
-    "sachinpilot", "tikaram jully", "tikaramjullyinc", "jully", "opposition", "beniwal",
+    "gehlot", "ashok gehlot", "ashokgehlot", "ashokgehlot51", "dotasra", "govinddotasra", "sachin pilot",
+    "sachinpilot", "tikaram jully", "tikaramjully", "tikaramjullyinc", "jully", "opposition", "beniwal",
     "hanumanbeniwal", "rlp", "bap", "rajkumar roat", "roat_mla", "nsui", "iyc", "youth congress",
     "कांग्रेस", "गहलोत", "अशोक गहलोत", "डोटासरा", "गोविंद सिंह डोटासरा", "सचिन पायलट", "पायलट",
     "टीकाराम जूली", "जूली", "विपक्ष", "नेता प्रतिपक्ष", "बेनीवाल", "हनुमान बेनीवाल", "रालोपा",
@@ -155,7 +296,7 @@ BJP_GOV_HANDLE_HINTS = [
 ]
 
 STRONG_NEG = [
-    "scam", "paper leak", "leak", "protest", "dharna", "ghotala", "bhrashtachar", "lathicharge",
+    "scam", "paper leak", "paperleak", "leak", "protest", "dharna", "ghotala", "bhrashtachar", "lathicharge",
     "corruption", "bribe", "allegation", "fraud", "boycott", "resign", "negligence", "mismanagement",
     "outrage", "shortage", "power cut", "water crisis", "crisis", "unemployment", "inflation",
     "failure", "failed", "jumla", "barbad", "nikamma", "shameful", "disgrace", "collapse",
@@ -230,10 +371,10 @@ DISTRICTS = {
     "Dholpur": ["dholpur", "धौलपुर"], "Jhalawar": ["jhalawar", "झालावाड़"],
 }
 DEPARTMENTS = {
-    "Politics & CMO": ["cm", "bhajanlal", "cmo", "rajcmo", "congress", "bjp", "minister", "mla", "mp", "election",
-                       "zila pramukh", "jila pramukh", "panchayat", "vidhan sabha", "भजनलाल", "मुख्यमंत्री", "कांग्रेस",
+    "Politics & CMO": ["cm", "bhajanlal", "bhajan lal", "cmo", "rajcmo", "congress", "bjp", "minister", "mla", "mp", "election",
+                       "zila pramukh", "zilapramukh", "jila pramukh", "panchayat", "vidhan sabha", "भजनलाल", "भजन लाल", "मुख्यमंत्री", "कांग्रेस",
                        "भाजपा", "मंत्री", "विधायक", "चुनाव", "जिला प्रमुख", "विधानसभा", "सरकार", "मंत्रिमंडल", "पंचायत"],
-    "Education & RPSC": ["rpsc", "reet", "exam", "paper", "school", "college", "university", "teacher", "student", "rssb",
+    "Education & RPSC": ["rpsc", "reet", "exam", "paper", "paperleak", "school", "college", "university", "teacher", "student", "rssb",
                          "परीक्षा", "पेपर", "स्कूल", "शिक्षक", "छात्र", "भर्ती"],
     "Police & Crime": ["police", "acb", "crime", "arrest", "fir", "murder", "cyber", "gangster",
                        "पुलिस", "एसीबी", "अपराध", "गिरफ्तार", "हत्या", "थाना", "गैंगस्टर"],
@@ -636,7 +777,6 @@ def sanitize_keywords(raw: str) -> List[str]:
 # MULTI-DAY PARTITIONED STATE & UPSTASH PERSISTENCE (3+ DAYS HISTORY!)
 # ============================================================================
 HTTP: Optional[httpx.AsyncClient] = None
-# DAY_STORES[date_ist] = {"tweets": {id: item}, "media": {id: item}, "daily": {id: graph_rec}}
 DAY_STORES: Dict[str, Dict[str, Dict[str, Any]]] = {}
 MANUAL_STORE: Dict[str, Dict[str, Any]] = {}
 ACTIVE_KEYWORDS: List[str] = list(DEFAULT_KEYWORDS)
@@ -689,12 +829,11 @@ def _daily_rec(it: Dict[str, Any]) -> Dict[str, Any]:
         "hour": it["hour_ist"], "sentiment": it["sentiment"], "source": it["source"],
         "leaders": it.get("leaders", []), "district": it.get("district", "Statewide"),
         "department": it.get("department", "General / Admin"),
-        "hay": f"{it.get('text', '')[:180]} {it.get('author', '')} {it.get('handle', '')}".lower(),
+        "hay": f"{it.get('text', '')[:200]} {it.get('author', '')} {it.get('handle', '')}".lower(),
     }
 
 
 def ingest_items(items: List[Dict[str, Any]]):
-    """Stores tweets, media & hourly graph records into their exact IST date bucket (retains 3+ days)."""
     if not items:
         return
     min_date = (datetime.now(IST) - timedelta(days=RETENTION_DAYS)).strftime("%Y-%m-%d")
@@ -715,7 +854,6 @@ def ingest_items(items: List[Dict[str, Any]]):
             b["daily"][it["id"]] = rec
             mark_day_dirty(d)
 
-    # Cap per-day buckets safely so each day fits comfortably inside Upstash 1MB key limit
     for d, b in list(DAY_STORES.items()):
         if d < min_date:
             DAY_STORES.pop(d, None)
@@ -810,7 +948,6 @@ async def _kv_set_key(key: str, val: str, ttl: int = 604800) -> bool:
 
 
 def _merge_legacy_blob(data: Dict[str, Any]):
-    """Safely migrates existing tweets, media, daily graphs & AI brain from v3/v4 keys without losing anything."""
     for k, v in (data.get("learned") or {}).items():
         if k not in LEARNED_LEXICON:
             LEARNED_LEXICON[k] = v
@@ -825,7 +962,6 @@ def _merge_legacy_blob(data: Dict[str, Any]):
     if isinstance(data.get("keywords"), list) and data["keywords"] and ACTIVE_KEYWORDS == DEFAULT_KEYWORDS:
         ACTIVE_KEYWORDS[:] = data["keywords"][:10]
 
-    # Migrate tweets & media into exact IST day buckets
     migrated: List[Dict[str, Any]] = []
     for sub in ("tweets", "media"):
         for it in (data.get(sub) or {}).values():
@@ -835,7 +971,6 @@ def _merge_legacy_blob(data: Dict[str, Any]):
     if migrated:
         ingest_items(migrated)
 
-    # Migrate daily graph tracker items (preserves hours even if raw tweet was trimmed earlier!)
     d_obj = data.get("daily") or {}
     d_date = d_obj.get("date", "")
     d_items = d_obj.get("items") or {}
@@ -848,7 +983,6 @@ def _merge_legacy_blob(data: Dict[str, Any]):
 
 
 async def load_state():
-    """Loads meta + last RETENTION_DAYS from Upstash, AND auto-migrates legacy v4/v3 keys on first boot."""
     meta_raw = await _kv_get_key(META_KEY)
     if meta_raw:
         try:
@@ -865,7 +999,6 @@ async def load_state():
 
     dates = _recent_dates(RETENTION_DAYS)
     day_raws = await asyncio.gather(*(_kv_get_key(DAY_KEY_PREFIX + d) for d in dates))
-    loaded_days = 0
     for d, raw in zip(dates, day_raws):
         if not raw:
             continue
@@ -875,11 +1008,9 @@ async def load_state():
             b["tweets"].update(obj.get("tweets") or {})
             b["media"].update(obj.get("media") or {})
             b["daily"].update(obj.get("daily") or {})
-            loaded_days += 1
         except Exception as e:
             log.warning("Day %s load fail: %s", d, e)
 
-    # Auto-migrate from legacy v4 / v3 keys so updating code NEVER loses your earlier tweets or graph!
     legacy_raws = await asyncio.gather(*(_kv_get_key(k) for k in LEGACY_STATE_KEYS))
     migrated_any = False
     for raw in legacy_raws:
@@ -904,7 +1035,6 @@ async def load_state():
 
 
 async def ensure_day_loaded(date_str: str):
-    """On-demand load for older dates picked from calendar if still in Upstash."""
     if date_str in DAY_STORES and (DAY_STORES[date_str]["tweets"] or DAY_STORES[date_str]["daily"]):
         return
     raw = await _kv_get_key(DAY_KEY_PREFIX + date_str)
@@ -959,7 +1089,7 @@ async def save_state(force: bool = False):
             "feedback_log": FEEDBACK_LOG[-100:],
             "manual": MANUAL_STORE,
         }, ensure_ascii=False)
-        tasks.append(_kv_set_key(META_KEY, meta_str, ttl=1209600))  # 14 days for AI Brain
+        tasks.append(_kv_set_key(META_KEY, meta_str, ttl=1209600))
 
     for d in list(days_to_save):
         _dirty_days.discard(d)
@@ -1066,7 +1196,7 @@ async def swr(key: str, ttl: float, factory: Callable[[], Awaitable[Any]], force
 
 
 # ============================================================================
-# X (TWITTER) FETCHERS — WITH SMART PAGINATION BACKFILL SO GRAPH HAS FULL DAY!
+# X (TWITTER) FETCHERS — SMART SPACE/NO-SPACE EXPANDED QUERIES + BACKFILL
 # ============================================================================
 def get_cookie_pool():
     pool = []
@@ -1078,8 +1208,39 @@ def get_cookie_pool():
     return pool
 
 
+def _fmt_x_term(t: str) -> str:
+    t = t.strip().strip('"')
+    return f'"{t}"' if " " in t else t
+
+
 def build_x_query(kw: List[str], date_window: Optional[Tuple[str, str]], raw_terms: bool = False) -> str:
-    joined = " OR ".join(kw) if raw_terms else " OR ".join(f'"{k}"' if " " in k else k for k in kw[:7])
+    """
+    Expands every keyword with spaced/joined/alias variants (e.g. Bhajanlal -> Bhajanlal OR "Bhajan Lal" OR भजनलाल)
+    while staying safely inside Twitter's 450-char search query limit.
+    """
+    if raw_terms:
+        joined = " OR ".join(kw)
+    else:
+        seen_terms: Set[str] = set()
+        # Round-robin across keywords: pass 0 = exact terms, pass 1 = primary spaced/joined variant, pass 2 = alias
+        buckets = [expand_keyword_variants(k, include_bilingual=True, max_variants=3) for k in kw[:7]]
+        chosen: List[str] = []
+        budget = 390
+        for depth in range(3):
+            for b in buckets:
+                if depth >= len(b):
+                    continue
+                tok = _fmt_x_term(b[depth])
+                low_key = tok.lower()
+                if low_key in seen_terms:
+                    continue
+                extra_len = len(tok) + (4 if chosen else 0)
+                if budget - extra_len < 0:
+                    continue
+                seen_terms.add(low_key)
+                chosen.append(tok)
+                budget -= extra_len
+        joined = " OR ".join(chosen) if chosen else "Rajasthan"
     q = f"({joined}) -filter:retweets"
     return f"{q} since:{date_window[0]} until:{date_window[1]}" if date_window else q
 
@@ -1122,7 +1283,6 @@ async def x_search(kw: List[str], date_window: Optional[Tuple[str, str]], count:
                 X_CLIENTS[idx] = client
             res = await asyncio.wait_for(client.search_tweet(q, "Latest", count=count), timeout=20)
             items = parse_tweets(res, kw)
-            # Optional backfill pagination to pull earlier hours of the day on cold start
             cur = res
             for _ in range(extra_pages):
                 if not cur or not hasattr(cur, "next"):
@@ -1164,10 +1324,15 @@ def all_recent_media(now_ts: float, hours_back: int = 24) -> List[Dict[str, Any]
 
 def stored_tweets_for(kw: List[str], now_ts: float, include_leaders: bool = True) -> List[Dict[str, Any]]:
     want = {k.lower() for k in kw[:7]}
-    rows = [
-        t for t in all_recent_tweets(now_ts, hours_back=24)
-        if not t.get("kws") or (want & set(t.get("kws", []))) or (include_leaders and bool(t.get("leaders")))
-    ]
+    rows = []
+    for t in all_recent_tweets(now_ts, hours_back=24):
+        if (
+            not t.get("kws")
+            or (want & set(t.get("kws", [])))
+            or (include_leaders and bool(t.get("leaders")))
+            or matches_any_keyword(f"{t.get('text', '')} {t.get('author', '')} {t.get('handle', '')}", kw[:7])
+        ):
+            rows.append(t)
     return rows
 
 
@@ -1179,7 +1344,6 @@ def _needs_today_backfill() -> bool:
     if not b:
         return True
     x_hours = {t.get("hour_ist") for t in b["tweets"].values()}
-    # If we have fewer than 3 distinct hours of X tweets today (e.g. just redeployed), backfill 2 extra pages once
     return len(x_hours) < 3 and datetime.now(IST).hour >= 3
 
 
@@ -1247,7 +1411,15 @@ async def get_x_archive(kw: List[str], force: bool, date_window: Tuple[str, str]
 # ---- News / Papers / YouTube / Live TV ----
 async def get_news(kw: List[str], lang: str, date_window: Optional[Tuple[str, str]], force: bool = False):
     top = kw[:5] or ["Rajasthan government", "Bhajanlal Sharma", "Jaipur"]
-    kw_part = "(" + " OR ".join(f'"{k}"' if " " in k else k for k in top) + ") Rajasthan"
+    expanded: List[str] = []
+    seen_gn: Set[str] = set()
+    for k in top:
+        for v in expand_keyword_variants(k, include_bilingual=(lang == "hi"), max_variants=2):
+            vl = v.lower()
+            if vl not in seen_gn:
+                seen_gn.add(vl)
+                expanded.append(_fmt_x_term(v))
+    kw_part = "(" + " OR ".join(expanded[:10]) + ") Rajasthan"
     q = f"{kw_part} after:{date_window[0]} before:{date_window[1]}" if date_window else f"{kw_part} when:1d"
     hl = "hi&gl=IN&ceid=IN:hi" if lang == "hi" else "en-IN&gl=IN&ceid=IN:en"
     url, key, name = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl={hl}", f"gn:{lang}:{q}", f"Google News {lang.upper()}"
@@ -1585,8 +1757,8 @@ async def custom_graph(
     await ensure_day_loaded(target_date)
     hours = list(range(24)) if target_date != today_str else list(range(now_ist.hour + 1))
     pos, neg, neu = {h: 0 for h in hours}, {h: 0 for h in hours}, {h: 0 for h in hours}
-    ql, src_f, ld_f = q.strip().lower(), source.upper().strip(), leader.strip().lower()
-    qc = re.sub(r"\s+", "", ql)
+    q_clean, src_f, ld_f = q.strip(), source.upper().strip(), leader.strip().lower()
+    q_list = [q_clean] if q_clean else []
     matched = 0
     for rec in _day_bucket(target_date)["daily"].values():
         rsrc = rec.get("source", "")
@@ -1594,10 +1766,8 @@ async def custom_graph(
             continue
         if ld_f and ld_f not in (rec.get("leaders") or []):
             continue
-        if ql:
-            hay = rec.get("hay", "")
-            if ql not in hay and (len(qc) < 3 or qc not in hay.replace(" ", "")):
-                continue
+        if q_list and not matches_any_keyword(rec.get("hay", ""), q_list):
+            continue
         h = rec.get("hour", 0)
         if h in pos:
             matched += 1
@@ -1632,7 +1802,6 @@ async def api_feed(keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), fo
         mark_meta_dirty()
 
     if is_archive:
-        # Load saved Upstash history for this back-date FIRST, then merge with archive search!
         await ensure_day_loaded(active_date)
         saved_day = _day_bucket(active_date)
         x_res, news_en, news_hi, live_tv = await asyncio.gather(
@@ -1682,7 +1851,6 @@ async def api_feed(keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), fo
 
     deduped = sorted(deduped_x[:320] + deduped_media[:220], key=lambda x: x["ts"], reverse=True)
 
-    # Full hourly graph built from persisted Upstash daily tracker for active_date!
     hours = list(range(24)) if is_archive else list(range(now_ist.hour + 1))
     mk = lambda: {h: 0 for h in hours}  # noqa: E731
     h_pos, h_neg, h_neu, hx_pos, hx_neg, hx_neu = mk(), mk(), mk(), mk(), mk(), mk()
@@ -1776,7 +1944,6 @@ async def api_feed(keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), fo
         handles_list.append(st)
     handles_list.sort(key=lambda h: (h["total"], h["negative"]), reverse=True)
 
-    # ---- Internet-Wide Prominent Leaders Buzz (Always calculated across X + Media, despite filter!) ----
     leader_map = {
         ld["id"]: {
             "id": ld["id"], "name": ld["name"], "role": ld["role"], "party": ld["party"], "handle": ld["handle"],
@@ -1806,7 +1973,6 @@ async def api_feed(keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), fo
             else:
                 row["media_total"] += 1
 
-    # Leader hourly X chart populated directly from full persisted Upstash day_daily!
     for rec in day_daily.values():
         if rec.get("source") != "X":
             continue
