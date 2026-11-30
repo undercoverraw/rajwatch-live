@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CIU WATCH — Rajasthan BJP &amp; Media Intelligence Command Center</title>
+  <title>CIU WATCH — Media &amp; Social Intelligence Command Center</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1222'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='10' fill='none' stroke='%23f97316' stroke-width='3' opacity='.8'/%3E%3Cpath d='M32 32 L50 18' stroke='%2334d399' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%2338bdf8'/%3E%3C/svg%3E" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
@@ -34,7 +34,6 @@
     .thin-scroll::-webkit-scrollbar-track { background: rgba(15,23,42,0.35); border-radius: 99px; }
     .thin-scroll::-webkit-scrollbar-thumb { background: #334155; border-radius: 99px; }
     .thin-scroll::-webkit-scrollbar-thumb:hover { background: #475569; }
-    /* Desktop split-pane independent scrolling so Graphs NEVER shake or require full page scroll */
     @media (min-width: 1024px) {
       .workspace-grid {
         height: calc(100vh - var(--hdr-h, 118px));
@@ -86,7 +85,6 @@
         <div>
           <h1 class="text-lg font-extrabold tracking-wider text-white leading-tight flex items-center gap-1.5 flex-wrap">
             <span>CIU <span class="text-sky-400">WATCH</span></span>
-            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-300 border border-orange-500/40">ANC CIU TRACKER</span>
           </h1>
           <p class="text-[11px] text-slate-400"><span id="lastUpdated">Connecting...</span> · <span id="connText"></span></p>
         </div>
@@ -129,7 +127,7 @@
       </div>
     </div>
 
-    <!-- COLLAPSIBLE PRIORITY FILTERS BAR (ALL + Single Keyword + Hide/Show) -->
+    <!-- COLLAPSIBLE PRIORITY FILTERS BAR -->
     <div id="filtersBar" class="max-w-[1600px] mx-auto mt-2 pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
       <span class="text-[11px] font-bold text-amber-400 uppercase tracking-wider">Filters:</span>
       <button id="allKwBtn" onclick="toggleAllKeywordsFilter()" class="chip-toggle px-2.5 py-1 rounded-full text-xs font-bold border bg-slate-800 text-sky-300 border-sky-500/40 hover:border-sky-400">
@@ -143,11 +141,11 @@
     </div>
   </header>
 
-  <!-- MAIN WORKSPACE (Desktop: 2 Independent Scrollable Panes! Feed & Graphs scroll separately) -->
+  <!-- MAIN WORKSPACE -->
   <main class="max-w-[1600px] mx-auto px-4 pt-3">
     <div id="workspaceGrid" class="workspace-grid grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
 
-      <!-- LEFT FEED PANE (Independent Scroll) -->
+      <!-- LEFT FEED PANE -->
       <section id="feedPane" class="lg:col-span-8 pane-scroll thin-scroll space-y-3 pr-0.5">
         <div id="archiveBanner" class="hidden px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
           <span>📅 <b id="archiveDateText">Back-Date Mode</b> — इस दिन के tweets और news दिख रहे हैं (auto-refresh बंद है)।</span>
@@ -162,7 +160,7 @@
         <div id="connBox" class="hidden p-3 rounded-xl bg-red-500/10 border border-red-500/40 text-red-200 text-xs"></div>
         <div id="xErrorBox" class="hidden p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-200 text-xs"></div>
 
-        <!-- COLLAPSIBLE NAVIGATION & SENTIMENT CONTROL CARD -->
+        <!-- NAVIGATION & SENTIMENT CONTROL CARD -->
         <div class="glass rounded-xl p-2.5 space-y-2">
           <div id="tabsBar" class="flex flex-wrap gap-1.5 text-xs">
             <button data-src="SEARCH" data-off="bg-slate-800/90 text-slate-200 border border-slate-700" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-sky-600 text-white">🔍 Main (Filter)</button>
@@ -180,7 +178,6 @@
             <button data-src="LIVE_TV" data-off="bg-rose-950/70 border border-rose-600/50 text-rose-300" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-rose-950/70 border border-rose-600/50 text-rose-300">● LIVE TV</button>
           </div>
 
-          <!-- DEDICATED SENTIMENT TABS (ALL / POSITIVE / NEGATIVE / NEUTRAL) + INSTANT SEARCH -->
           <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
             <div class="flex flex-wrap items-center gap-1.5 text-xs">
               <span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold mr-0.5">Sentiment:</span>
@@ -204,7 +201,7 @@
           <button onclick="clearAllFilters()" class="text-amber-300 font-bold hover:underline">Clear All ✕</button>
         </div>
 
-        <!-- MATCHING HANDLES BREAKDOWN (Collapsible) -->
+        <!-- MATCHING HANDLES BREAKDOWN -->
         <div id="searchHandlesBox" class="hidden glass-accent rounded-xl p-3 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -226,7 +223,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 id="leaderChartTitle" class="text-sm font-extrabold text-white">👑 Rajasthan Prominent Leaders &amp; CMO — Twitter (X) Sentiment</h2>
-                <p id="leaderChartSub" class="text-[11px] text-slate-400">नीचे किसी भी नेता पर क्लिक करके उसका hourly Twitter graph देखें (BJP/Govt perspective)</p>
+                <p id="leaderChartSub" class="text-[11px] text-slate-400">नीचे किसी भी नेता पर क्लिक करके उसका hourly Twitter graph देखें</p>
               </div>
               <div class="flex items-center gap-1.5 text-xs">
                 <button id="leaderBackCompareBtn" onclick="selectLeaderChart(null)" class="hidden px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-600 text-slate-200 font-semibold">← All Leaders</button>
@@ -305,7 +302,7 @@
         <div id="feed" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
       </section>
 
-      <!-- RIGHT ANALYTICS & GRAPHS PANE (Independent Scroll + Hide/Unhide on Every Widget!) -->
+      <!-- RIGHT ANALYTICS & GRAPHS PANE -->
       <aside id="graphPane" class="lg:col-span-4 pane-scroll thin-scroll space-y-3 pl-0.5 pr-1">
         <!-- KPI Strip -->
         <div class="grid grid-cols-4 gap-1.5">
@@ -315,7 +312,7 @@
             <div class="text-[9px] text-slate-400" id="kpiNegPct">0%</div>
           </div>
           <div class="glass rounded-xl p-2 border-emerald-500/35 text-center cursor-pointer hover:border-emerald-400" onclick="setSentFilter('positive')">
-            <div class="text-[9px] text-emerald-400 font-bold uppercase">Pos (BJP)</div>
+            <div class="text-[9px] text-emerald-400 font-bold uppercase">Pos</div>
             <div class="text-base font-extrabold text-emerald-400" id="kpiPos">0</div>
             <div class="text-[9px] text-slate-400" id="kpiPosPct">0%</div>
           </div>
@@ -352,7 +349,6 @@
           </div>
 
           <div id="wBodyHourly" class="space-y-2">
-            <!-- Custom Filter Graph Controls -->
             <div class="bg-slate-950/85 border border-slate-800 rounded-lg p-2 space-y-1.5">
               <div class="flex items-center gap-1">
                 <input id="cgQuery" type="text" placeholder="Custom filter graph (e.g. RPSC, Gehlot)..." class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-white flex-1 focus:outline-none focus:border-sky-500" onkeydown="if(event.key==='Enter') runCustomGraph()" />
@@ -368,7 +364,7 @@
           </div>
         </div>
 
-        <!-- WIDGET 2: ALWAYS-ON INTERNET LEADER BUZZ GRAPH (DESPITE ANY FILTER!) -->
+        <!-- WIDGET 2: ALWAYS-ON INTERNET LEADER BUZZ GRAPH -->
         <div class="glass rounded-xl p-3 space-y-2 chart-card border-orange-500/35">
           <div class="flex items-center justify-between gap-2">
             <div>
@@ -504,10 +500,8 @@
   let countdown = scanInterval || 30;
   let isPaused = (scanInterval === 0);
 
-  // Persisted Hide/Unhide UI Preferences
   let uiHidden = JSON.parse(localStorage.getItem("ciuwatch_ui_hidden") || "{}") || {};
 
-  // Filter & Chart States
   let currentSource = "SEARCH", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
   let activeKeywordFilter = null, allKeywordsActive = false, sentFilter = null;
   let selectedDistrict = null, selectedDept = null, selectedAccount = null, selectedHandle = null, selectedLeaderId = null;
@@ -536,6 +530,67 @@
     BAP:  "bg-teal-500/20 text-teal-300 border-teal-500/40",
   };
 
+  // ---------- Smart Space/Punctuation/Bilingual Matching Engine ----------
+  const ALIAS_GROUPS = [
+    ["bhajanlal", "bhajan lal", "भजनलाल", "भजन लाल"],
+    ["rajcmo", "raj cmo", "cmo rajasthan"],
+    ["rajasthan govt", "rajasthangovt", "raj govt", "राजस्थान सरकार"],
+    ["jaipur", "जयपुर"], ["jodhpur", "जोधपुर"], ["udaipur", "उदयपुर"], ["kota", "कोटा"],
+    ["ajmer", "अजमेर"], ["bikaner", "बीकानेर"], ["bharatpur", "भरतपुर"], ["sikar", "सीकर"],
+    ["alwar", "अलवर"], ["barmer", "बाड़मेर"], ["nagaur", "नागौर"], ["rajasthan", "राजस्थान"],
+    ["paper leak", "paperleak", "पेपर लीक"],
+    ["zila pramukh", "zilapramukh", "jila pramukh", "jilapramukh", "जिला प्रमुख"],
+    ["ashok gehlot", "ashokgehlot", "gehlot", "अशोक गहलोत", "गहलोत"],
+    ["sachin pilot", "sachinpilot", "सचिन पायलट", "पायलट"],
+    ["govind singh dotasra", "dotasra", "डोटासरा"],
+    ["diya kumari", "diyakumari", "दिया कुमारी", "दीया कुमारी"],
+    ["prem chand bairwa", "premchand bairwa", "premchandbairwa", "bairwa", "प्रेमचंद बैरवा"],
+    ["vasundhara raje", "vasundhararaje", "vasundhara", "वसुंधरा राजे", "वसुंधरा"],
+    ["kirodi lal", "kirodilal", "kirodi", "किरोड़ी लाल", "किरोड़ीलाल"],
+    ["tikaram jully", "tikaramjully", "tika ram jully", "jully", "टीकाराम जूली"],
+    ["hanuman beniwal", "hanumanbeniwal", "beniwal", "हनुमान बेनीवाल"],
+    ["madan dilawar", "madandilawar", "dilawar", "मदन दिलावर"],
+    ["madan rathore", "madanrathore", "मदन राठौड़"],
+    ["gajendra singh shekhawat", "shekhawat", "गजेंद्र सिंह शेखावत"],
+    ["rajkumar roat", "rajkumarroat", "राजकुमार रोत"],
+    ["bjp", "भाजपा", "बीजेपी"], ["congress", "कांग्रेस"],
+    ["vidhan sabha", "vidhansabha", "विधानसभा", "विधान सभा"],
+    ["nagar nigam", "nagarnigam", "नगर निगम"],
+  ];
+  function normCompact(s) {
+    return String(s || "").toLowerCase().replace(/[\s\-_.,#@/\\|'"`]+/g, "");
+  }
+  const ALIAS_MAP = new Map();
+  ALIAS_GROUPS.forEach(grp => grp.forEach(item => ALIAS_MAP.set(normCompact(item), grp)));
+
+  function expandQueryTerms(rawQ) {
+    const q = String(rawQ || "").trim().toLowerCase();
+    if (!q) return [];
+    const out = new Set([q]);
+    const comp = normCompact(q);
+    if (comp.length >= 3) out.add(comp);
+    if (q.includes("zila")) out.add(q.replace(/zila/g, "jila"));
+    if (q.includes("jila")) out.add(q.replace(/jila/g, "zila"));
+    const grp = ALIAS_MAP.get(comp);
+    if (grp) grp.forEach(g => out.add(g));
+    return Array.from(out);
+  }
+
+  function matchesText(it, rawQ) {
+    const q = (rawQ || "").trim().toLowerCase();
+    if (!q) return true;
+    const hay = ((it.text || "") + " " + (it.author || "") + " " + (it.handle || "") + " " + (it.district || "") + " " + (it.department || "")).toLowerCase();
+    const hayComp = normCompact(hay);
+    const variants = expandQueryTerms(q);
+    for (const v of variants) {
+      if (hay.includes(v)) return true;
+      const vc = normCompact(v);
+      if (vc.length >= 3 && hayComp.includes(vc)) return true;
+    }
+    const words = q.split(/\s+/).filter(w => w.length >= 2);
+    return words.length > 1 && words.every(w => hay.includes(w) || (normCompact(w).length >= 3 && hayComp.includes(normCompact(w))));
+  }
+
   // ---------- Hide / Unhide Layout Engine ----------
   function syncHeaderHeight() {
     const h = $("topHeader") ? $("topHeader").offsetHeight : 118;
@@ -543,7 +598,6 @@
   }
   function saveUiPrefs() { localStorage.setItem("ciuwatch_ui_hidden", JSON.stringify(uiHidden)); }
   function applyUiPrefs() {
-    // Major Sections
     const fOff = !!uiHidden.filtersBar;
     $("filtersBar").classList.toggle("hidden", fOff);
     $("toggleFiltersBtn").textContent = fOff ? "Filters: OFF" : "Filters: ON";
@@ -561,7 +615,6 @@
     $("toggleGraphPaneBtn").textContent = gOff ? "Graphs: OFF" : "Graphs: ON";
     $("toggleGraphPaneBtn").className = gOff ? "px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-800 text-slate-400" : "px-2 py-1 rounded-md text-[11px] font-semibold bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30";
 
-    // Individual Widgets
     ["wBodyHourly", "wBodyLeaderBuzz", "wBodyDonut", "districtStrip", "deptStrip", "sourcesBox", "searchHandlesList"].forEach(id => {
       const el = $(id), btn = $("wBtn_" + id);
       if (!el || !btn) return;
@@ -611,16 +664,6 @@
     if (selectedDate) return esc(it.date_label + ", " + it.time_str);
     if (it.ts_approx) return "समय अज्ञात";
     return `<span data-ago="${it.ts}">${timeAgo(it.ts)}</span>`;
-  }
-  function matchesText(it, rawQ) {
-    const q = (rawQ || "").trim().toLowerCase();
-    if (!q) return true;
-    const hay = ((it.text || "") + " " + (it.author || "") + " " + (it.handle || "") + " " + (it.district || "") + " " + (it.department || "")).toLowerCase();
-    if (hay.includes(q)) return true;
-    const qCompact = q.replace(/\s+/g, "");
-    if (qCompact.length >= 3 && hay.replace(/\s+/g, "").includes(qCompact)) return true;
-    const words = q.split(/\s+/).filter(w => w.length >= 2);
-    return words.length > 1 && words.every(w => hay.includes(w));
   }
   function matchesKeywordSelection(it) {
     if (allKeywordsActive) return keywords.length === 0 || keywords.some(k => matchesText(it, k));
@@ -728,7 +771,7 @@
   }
   function resetSubFiltersOnly() { selectedAccount = null; selectedHandle = null; selectedDistrict = null; selectedDept = null; selectedLeaderId = null; }
 
-  // ---------- keywords (ALL button + single chips) ----------
+  // ---------- keywords ----------
   function renderKeywords() {
     const allBtn = $("allKwBtn");
     allBtn.textContent = allKeywordsActive ? `✓ All Filters (${keywords.length})` : `All Filters (${keywords.length})`;
@@ -846,7 +889,8 @@
     try {
       const d = await api("/api/learning");
       const tuned = d.last_self_tune ? (" · Last auto-tune: " + timeAgo(d.last_self_tune)) : " · Auto-tuning active";
-      $("brainSub").textContent = `सीखे हुए patterns: ${d.total_learned_tokens} · Overrides: ${d.total_overrides}${tuned}`;
+      const daysInfo = (d.saved_days && d.saved_days.length) ? (" · Saved days: " + d.saved_days.join(", ")) : "";
+      $("brainSub").textContent = `सीखे हुए patterns: ${d.total_learned_tokens} · Overrides: ${d.total_overrides}${tuned}${daysInfo}`;
       $("brainTokensBox").innerHTML = (d.top_tokens || []).map(t => {
         const cls = t.negative > t.positive ? "bg-red-950/70 border-red-500/40 text-red-200" : t.positive > t.negative ? "bg-emerald-950/70 border-emerald-500/40 text-emerald-200" : "bg-slate-800 border-slate-600 text-slate-200";
         return `<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] ${cls}">
@@ -874,7 +918,8 @@
     if (uiHidden.graphPane) toggleSection("graphPane");
     if (uiHidden.wBodyHourly) toggleWidget("wBodyHourly");
     try {
-      const data = await api(`/api/custom-graph?q=${encodeURIComponent(q)}&source=${encodeURIComponent(src)}&leader=${encodeURIComponent(leaderId)}`);
+      const dateParam = selectedDate ? `&date=${encodeURIComponent(selectedDate)}` : "";
+      const data = await api(`/api/custom-graph?q=${encodeURIComponent(q)}&source=${encodeURIComponent(src)}&leader=${encodeURIComponent(leaderId)}${dateParam}`);
       customGraphState = { q, source: src, leader: leaderId, data };
       $("cgResetBtn").classList.remove("hidden");
       $("cgMeta").textContent = `Custom Graph: "${q || leaderId}" (${src}) · ${data.matched} posts (+${data.totals.positive} / -${data.totals.negative} / ○${data.totals.neutral})`;
@@ -929,7 +974,7 @@
     }
   });
 
-  // ---------- ADVANCED & SCROLL-STABLE CHARTS ----------
+  // ---------- CHARTS ----------
   function renderCharts(data) {
     if (!data) return;
     let cd, dv, title, dTitle;
@@ -950,7 +995,6 @@
     $("graphXCount").textContent = "X tweets in graph: " + data.stats.x_today_count;
     $("donutTitle").textContent = dTitle;
 
-    // 1. Hourly Sentiment Chart (Line or Stacked Bar)
     const hSig = hourlyChartType + "|" + JSON.stringify([cd.labels, cd.negative, cd.positive, cd.neutral]);
     if (!hourlyChartObj) {
       const isBar = hourlyChartType === "bar";
@@ -958,7 +1002,7 @@
         type: hourlyChartType,
         data: { labels: cd.labels, datasets: [
           { label: "Negative", data: cd.negative, borderColor: "#f87171", backgroundColor: isBar ? "rgba(239,68,68,0.85)" : "rgba(248,113,113,0.16)", fill: !isBar, tension: 0.32, borderWidth: isBar ? 0 : 2, pointRadius: 2 },
-          { label: "Positive (BJP)", data: cd.positive, borderColor: "#34d399", backgroundColor: isBar ? "rgba(16,185,129,0.85)" : "rgba(52,211,153,0.15)", fill: !isBar, tension: 0.32, borderWidth: isBar ? 0 : 2, pointRadius: 2 },
+          { label: "Positive", data: cd.positive, borderColor: "#34d399", backgroundColor: isBar ? "rgba(16,185,129,0.85)" : "rgba(52,211,153,0.15)", fill: !isBar, tension: 0.32, borderWidth: isBar ? 0 : 2, pointRadius: 2 },
           { label: "Neutral", data: cd.neutral, borderColor: "#94a3b8", backgroundColor: isBar ? "rgba(100,116,139,0.75)" : "transparent", borderDash: isBar ? [] : [3, 3], tension: 0.32, borderWidth: isBar ? 0 : 1.5, pointRadius: 1.5 }
         ] },
         options: {
@@ -981,7 +1025,6 @@
       lastHourlySig = hSig;
     }
 
-    // 2. Always-On Internet Leader Buzz Horizontal Bar Chart (Despite Any Filter!)
     const topBuzz = (data.leaders || []).filter(l => (l.total_buzz || l.x_total) > 0).slice(0, 7);
     const bSig = JSON.stringify(topBuzz.map(l => [l.id, l.total_positive, l.total_negative, l.total_neutral]));
     if (!leaderBuzzChartObj) {
@@ -1020,12 +1063,11 @@
       lastBuzzSig = bSig;
     }
 
-    // 3. Sentiment Ratio Donut
     const dSig = JSON.stringify(dv);
     if (!donutChartObj) {
       donutChartObj = new Chart($("donutChart").getContext("2d"), {
         type: "doughnut",
-        data: { labels: ["Negative", "Positive (BJP)", "Neutral"], datasets: [{ data: dv, backgroundColor: ["#ef4444", "#10b981", "#64748b"], borderWidth: 0 }] },
+        data: { labels: ["Negative", "Positive", "Neutral"], datasets: [{ data: dv, backgroundColor: ["#ef4444", "#10b981", "#64748b"], borderWidth: 0 }] },
         options: {
           animation: false, responsive: true, maintainAspectRatio: false, resizeDelay: 250, cutout: "64%",
           plugins: { legend: { position: "right", labels: { color: "#cbd5e1", font: { size: 10 }, boxWidth: 10 } } }
@@ -1063,7 +1105,7 @@
           type: "line",
           data: { labels: hx.labels, datasets: [
             { label: "Negative", data: hx.negative, borderColor: "#f87171", backgroundColor: "rgba(248,113,113,0.18)", fill: true, tension: 0.3, borderWidth: 2 },
-            { label: "Positive (BJP)", data: hx.positive, borderColor: "#34d399", backgroundColor: "rgba(52,211,153,0.16)", fill: true, tension: 0.3, borderWidth: 2 },
+            { label: "Positive", data: hx.positive, borderColor: "#34d399", backgroundColor: "rgba(52,211,153,0.16)", fill: true, tension: 0.3, borderWidth: 2 },
             { label: "Neutral", data: hx.neutral, borderColor: "#94a3b8", borderDash: [3, 3], tension: 0.3, borderWidth: 1.5 }
           ] },
           options: {
@@ -1087,7 +1129,7 @@
           data: {
             labels: top.map(l => l.name.split(" ")[0]),
             datasets: [
-              { label: "Positive (BJP)", data: top.map(l => l.total_positive || l.x_positive), backgroundColor: "#10b981" },
+              { label: "Positive", data: top.map(l => l.total_positive || l.x_positive), backgroundColor: "#10b981" },
               { label: "Negative", data: top.map(l => l.total_negative || l.x_negative), backgroundColor: "#ef4444" },
               { label: "Neutral", data: top.map(l => l.total_neutral || l.x_neutral), backgroundColor: "#64748b" }
             ]
@@ -1189,9 +1231,18 @@
     return `<div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden flex"><div style="width:${p}%" class="bg-emerald-500"></div><div style="width:${n}%" class="bg-red-500"></div><div style="width:${u}%" class="bg-slate-600"></div></div>`;
   }
   function highlightText(txt) {
-    const terms = [...keywords], q = $("instantSearch").value.trim();
-    if (q.length >= 2) { terms.push(q); const qc = q.replace(/\s+/g, ""); if (qc.length >= 3 && qc !== q) terms.push(qc); }
-    const ks = [...new Set(terms.filter(k => k.length >= 2))].map(k => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const rawTerms = [...keywords], q = $("instantSearch").value.trim();
+    if (q.length >= 2) rawTerms.push(q);
+    if (activeKeywordFilter) rawTerms.push(activeKeywordFilter);
+    const expanded = new Set();
+    rawTerms.forEach(t => {
+      if (t && t.length >= 2) {
+        expandQueryTerms(t).forEach(v => { if (v.length >= 2) expanded.add(v); });
+      }
+    });
+    const ks = Array.from(expanded).sort((a, b) => b.length - a.length).map(k =>
+      k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "[\\s\\-_]*")
+    );
     if (!ks.length) return esc(txt);
     const re = new RegExp("(" + ks.join("|") + ")", "gi");
     return String(txt || "").split(re).map((part, i) => i % 2 === 1 ? `<mark class="bg-amber-400/25 text-amber-200 px-1 rounded">${esc(part)}</mark>` : esc(part)).join("");
@@ -1263,7 +1314,7 @@
       if (accSourceFilter === "X" && a.source !== "X") return false;
       if (accSourceFilter === "MEDIA" && a.source === "X") return false;
       if (sentFilter && !a[sentFilter]) return false;
-      if (q && !(a.author.toLowerCase().includes(q) || a.source.toLowerCase().includes(q))) return false;
+      if (q && !(a.author.toLowerCase().includes(q) || a.source.toLowerCase().includes(q) || normCompact(a.author).includes(normCompact(q)))) return false;
       return true;
     });
     list.sort((a, b) => sortBy === "negative" ? (b.negative - a.negative) || (b.total - a.total)
@@ -1468,8 +1519,8 @@
     if (!latestPayload) return;
     const s = latestPayload.stats, topNeg = allItems.filter(i => i.sentiment === "negative").slice(0, 5);
     const topLeaders = (latestPayload.leaders || []).filter(l => (l.total_buzz || l.x_total) > 0).slice(0, 5);
-    let t = `📊 *CIU WATCH — BJP RAJASTHAN BRIEF (${latestPayload.active_date})*\n🕒 Updated: ${latestPayload.updated_at}\n🚨 Crisis Score: ${s.crisis_score}/100\n\n`;
-    t += `📈 *SENTIMENT (Total ${s.total} | X: ${s.x_count} | News: ${s.news_count})*\n🔴 Negative: ${s.negative} (${s.negative_pct}%)\n🟢 Positive (BJP/Govt): ${s.positive} (${s.positive_pct}%)\n⚪ Neutral: ${s.neutral} (${s.neutral_pct}%)\n\n`;
+    let t = `📊 *CIU WATCH — DAILY BRIEF (${latestPayload.active_date})*\n🕒 Updated: ${latestPayload.updated_at}\n🚨 Crisis Score: ${s.crisis_score}/100\n\n`;
+    t += `📈 *SENTIMENT (Total ${s.total} | X: ${s.x_count} | News: ${s.news_count})*\n🔴 Negative: ${s.negative} (${s.negative_pct}%)\n🟢 Positive: ${s.positive} (${s.positive_pct}%)\n⚪ Neutral: ${s.neutral} (${s.neutral_pct}%)\n\n`;
     if (topLeaders.length) { t += `👑 *INTERNET LEADER BUZZ:*\n`; topLeaders.forEach((l, i) => { t += `${i + 1}. ${l.name}: ${l.total_buzz || l.x_total} mentions (X: ${l.x_total}, +${l.total_positive}/-${l.total_negative}/○${l.total_neutral})\n`; }); t += `\n`; }
     t += `🚨 *TOP NEGATIVE ALERTS:*\n`;
     topNeg.forEach((n, i) => { t += `${i + 1}. [${n.source} | ${n.author}] ${n.text.slice(0, 140)}\n`; });
