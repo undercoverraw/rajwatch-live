@@ -2,23 +2,28 @@ import asyncio
 import email.utils
 import hashlib
 import html
+import io
 import json
 import logging
 import os
 import re
 import secrets
+import smtplib
 import tempfile
 import time
 import urllib.parse
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
+from xml.sax.saxutils import escape as xml_escape
 
 import feedparser
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from twikit import Client
 
@@ -37,15 +42,31 @@ YT_LIVE_HEADERS = {
 }
 
 DEFAULT_KEYWORDS = ["Bhajanlal", "RajCMO", "Rajasthan govt", "Jaipur", "paper leak", "RPSC"]
-ACCESS_KEY = os.getenv("CIU_ACCESS_KEY", "").strip()
 UPSTASH_URL = os.getenv("UPSTASH_REDIS_REST_URL", "").strip().rstrip("/")
 UPSTASH_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
 
+# ============================================================================
+# AUTH, OTP EMAIL & HIDDEN ADMIN CONFIGURATION (Render Environment Variables)
+# ============================================================================
+_raw_admins = os.getenv("ADMIN_EMAILS", "") or os.getenv("ADMIN_EMAIL", "")
+ADMIN_EMAILS: Set[str] = {e.strip().lower() for e in _raw_admins.split(",") if e.strip()}
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
+SMTP_EMAIL = os.getenv("SMTP_EMAIL", "").strip()
+SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "").replace(" ", "").strip()
+OTP_FROM_EMAIL = (os.getenv("OTP_FROM_EMAIL", "").strip() or SMTP_EMAIL)
+OTP_FROM_NAME = os.getenv("OTP_FROM_NAME", "CIU Watch").strip() or "CIU Watch"
+ALLOWED_DOMAINS: Set[str] = {d.strip().lower().lstrip("@") for d in os.getenv("ALLOWED_EMAIL_DOMAINS", "").split(",") if d.strip()}
+
 META_KEY = "ciuwatch:meta:v1"
+AUTH_KEY = "ciuwatch:auth:v1"
 DAY_KEY_PREFIX = "ciuwatch:day:"
+AUDIT_KEY_PREFIX = "ciuwatch:audit:"
 LEGACY_STATE_KEYS = ["ciuwatch:state:v4", "ciuwatch:state:v3"]
 RETENTION_DAYS = max(2, min(7, int(os.getenv("RETENTION_DAYS", "3"))))
+AUDIT_RETENTION_DAYS = max(3, min(14, int(os.getenv("AUDIT_RETENTION_DAYS", "7"))))
 DAY_TTL_SECONDS = (RETENTION_DAYS + 1) * 86400
+AUDIT_TTL_SECONDS = (AUDIT_RETENTION_DAYS + 1) * 86400
+SESSION_TTL_SECONDS = 7 * 86400
 STATE_DIR = Path(tempfile.gettempdir()) / "ciuwatch_store"
 BG_COLLECT_INTERVAL = max(45, int(os.getenv("BG_COLLECT_SECONDS", "60")))
 
@@ -80,9 +101,8 @@ EXTRA_FEEDS = parse_feed_env("EXTRA_RSS")
 
 # ============================================================================
 # SMART KEYWORD NORMALIZATION & VARIANT EXPANSION
-# Fixes: "Bhajanlal" vs "Bhajan Lal" vs "@BhajanlalBjp" vs "भजनलाल" vs "भजन लाल"
-# Works universally for ALL keywords (spaced, joined, camelCase, Hindi/English)
 # ============================================================================
+DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 _COMPACT_RX = re.compile(r"[\s\-_.,#@/\\|'\"`]+")
 
 
@@ -94,18 +114,9 @@ KEYWORD_ALIAS_GROUPS: List[List[str]] = [
     ["bhajanlal", "bhajan lal", "भजनलाल", "भजन लाल"],
     ["rajcmo", "raj cmo", "cmo rajasthan"],
     ["rajasthan govt", "rajasthangovt", "raj govt", "राजस्थान सरकार"],
-    ["jaipur", "जयपुर"],
-    ["jodhpur", "जोधपुर"],
-    ["udaipur", "उदयपुर"],
-    ["kota", "कोटा"],
-    ["ajmer", "अजमेर"],
-    ["bikaner", "बीकानेर"],
-    ["bharatpur", "भरतपुर"],
-    ["sikar", "सीकर"],
-    ["alwar", "अलवर"],
-    ["barmer", "बाड़मेर"],
-    ["nagaur", "नागौर"],
-    ["rajasthan", "राजस्थान"],
+    ["jaipur", "जयपुर"], ["jodhpur", "जोधपुर"], ["udaipur", "उदयपुर"], ["kota", "कोटा"],
+    ["ajmer", "अजमेर"], ["bikaner", "बीकानेर"], ["bharatpur", "भरतपुर"], ["sikar", "सीकर"],
+    ["alwar", "अलवर"], ["barmer", "बाड़मेर"], ["nagaur", "नागौर"], ["rajasthan", "राजस्थान"],
     ["paper leak", "paperleak", "पेपर लीक"],
     ["zila pramukh", "zilapramukh", "jila pramukh", "jilapramukh", "जिला प्रमुख"],
     ["ashok gehlot", "ashokgehlot", "gehlot", "अशोक गहलोत", "गहलोत"],
@@ -121,8 +132,7 @@ KEYWORD_ALIAS_GROUPS: List[List[str]] = [
     ["madan rathore", "madanrathore", "मदन राठौड़"],
     ["gajendra singh shekhawat", "shekhawat", "गजेंद्र सिंह शेखावत"],
     ["rajkumar roat", "rajkumarroat", "राजकुमार रोत"],
-    ["bjp", "भाजपा", "बीजेपी"],
-    ["congress", "कांग्रेस"],
+    ["bjp", "भाजपा", "बीजेपी"], ["congress", "कांग्रेस"],
     ["vidhan sabha", "vidhansabha", "विधानसभा", "विधान सभा"],
     ["nagar nigam", "nagarnigam", "नगर निगम"],
 ]
@@ -132,8 +142,6 @@ for _grp in KEYWORD_ALIAS_GROUPS:
     for _item in _grp:
         _ALIAS_LOOKUP[compact_text(_item)] = _grp
 
-# Generic suffix/word splitter so even NEW unknown joined words like "kotapolice", "ramkumar", "bhajanlal"
-# automatically also search spaced form ("kota police", "ram kumar", "bhajan lal")
 _COMMON_SUFFIXES = [
     "rajasthan", "pramukh", "minister", "congress", "kumari", "sharma", "sarkar", "police",
     "mantri", "vidhan", "sabha", "nigam", "nagar", "bazar", "kumar", "singh", "party",
@@ -141,9 +149,11 @@ _COMMON_SUFFIXES = [
     "प्रमुख", "सरकार", "पुलिस", "मंत्री", "कुमारी", "कुमार", "शर्मा", "सिंह", "विधानसभा", "निगम", "नगर", "लीक", "लाल",
 ]
 
+# Broad high-noise geographic keywords separated so they NEVER drown out focused queries like "Bhajan Lal"
+BROAD_GEO_COMPACT = {"rajasthan", "राजस्थान", "jaipur", "जयपुर", "india", "भारत"}
+
 
 def expand_keyword_variants(term: str, include_bilingual: bool = True, max_variants: int = 4) -> List[str]:
-    """Expands ANY keyword into spaced + joined + camelCase-split + known Hindi/English variants."""
     raw = re.sub(r"\s+", " ", (term or "").strip()).strip('"')
     if not raw:
         return []
@@ -160,8 +170,6 @@ def expand_keyword_variants(term: str, include_bilingual: bool = True, max_varia
             out.append(v)
 
     _add(raw)
-
-    # 1. Known alias group first (clean curated variants — avoids bad splits like jaipur -> jai pur)
     grp = _ALIAS_LOOKUP.get(compact_text(raw))
     if grp:
         has_dev = bool(DEVANAGARI.search(raw))
@@ -174,7 +182,6 @@ def expand_keyword_variants(term: str, include_bilingual: bool = True, max_varia
                 _add(g)
         return out[:max_variants]
 
-    # 2. For ANY custom multi-word keyword ("ram kumar", "kota police"), add joined form ("ramkumar", "kotapolice")
     if " " in raw:
         joined = raw.replace(" ", "")
         if len(joined) >= 4:
@@ -185,11 +192,9 @@ def expand_keyword_variants(term: str, include_bilingual: bool = True, max_varia
         elif "jila" in low:
             _add(re.sub(r"jila", "zila", low))
     else:
-        # 3. CamelCase split ("BhajanLal" -> "Bhajan Lal", "KotaPolice" -> "Kota Police")
         camel = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", raw)
         if camel != raw and " " in camel:
             _add(camel)
-        # 4. Generic suffix split for any unknown joined word ("kotapolice" -> "kota police", "ramkumar" -> "ram kumar")
         low = raw.lower()
         for suf in _COMMON_SUFFIXES:
             if low.endswith(suf) and len(low) >= len(suf) + 3:
@@ -197,12 +202,10 @@ def expand_keyword_variants(term: str, include_bilingual: bool = True, max_varia
                 if len(prefix) >= 3:
                     _add(f"{prefix} {suf}")
                     break
-
     return out[:max_variants]
 
 
 def matches_any_keyword(text: str, kw_list: List[str]) -> bool:
-    """Matches text against any keyword ignoring spaces/hyphens/underscores and using alias groups."""
     if not kw_list:
         return True
     low = (text or "").lower()
@@ -219,7 +222,7 @@ def matches_any_keyword(text: str, kw_list: List[str]) -> bool:
 
 
 # ============================================================================
-# RAJASTHAN PROMINENT LEADERS & CMO REGISTRY (Tracked Always, Despite Filter!)
+# RAJASTHAN PROMINENT LEADERS & CMO REGISTRY
 # ============================================================================
 LEADERS_CONFIG = [
     {"id": "cmo", "name": "CMO Rajasthan", "role": "CMO / Govt", "party": "GOVT", "handle": "@RajCMO",
@@ -253,11 +256,9 @@ LEADERS_CONFIG = [
     {"id": "roat", "name": "Rajkumar Roat", "role": "BAP Leader / MP", "party": "BAP", "handle": "@roat_mla",
      "terms": ["rajkumar roat", "rajkumarroat", "राजकुमार रोत", "roat_mla"]},
 ]
-# Compact high-recall X query for Rajasthan leaders (catches both spaced & joined forms!)
 LEADER_X_QUERY_TERMS = [
     "RajCMO", "Bhajanlal", '"Bhajan Lal"', "भजनलाल", "Gehlot",
-    '"Sachin Pilot"', "SachinPilot", "Dotasra", '"Diya Kumari"', "DiyaKumari",
-    "Vasundhara", "Kirodi", "KirodiLal", "Jully", "Beniwal",
+    '"Sachin Pilot"', "Dotasra", '"Diya Kumari"', "Vasundhara", "Kirodi", "Jully", "Beniwal",
 ]
 
 # ============================================================================
@@ -275,7 +276,6 @@ GOV_BJP_TERMS = [
     "बैरवा", "वसुंधरा", "किरोड़ी", "दिलावर", "मदन राठौड़", "शेखावत", "डबल इंजन", "शासन", "सुशासन",
     "पुलिस", "कलेक्टर", "विभाग", "बजट", "योजना",
 ]
-
 OPP_TERMS = [
     "congress", "inc", "incrajasthan", "incindia", "rahul gandhi", "priyanka gandhi", "kharge",
     "gehlot", "ashok gehlot", "ashokgehlot", "ashokgehlot51", "dotasra", "govinddotasra", "sachin pilot",
@@ -285,7 +285,6 @@ OPP_TERMS = [
     "टीकाराम जूली", "जूली", "विपक्ष", "नेता प्रतिपक्ष", "बेनीवाल", "हनुमान बेनीवाल", "रालोपा",
     "राहुल गांधी", "प्रियंका गांधी", "खड़गे", "राजकुमार रोत", "बीएपी", "एनएसयूआई", "यूथ कांग्रेस",
 ]
-
 OPP_HANDLE_HINTS = [
     "inc", "congress", "gehlot", "pilot", "dotasra", "jully", "beniwal", "rlp", "roat",
     "nsui", "iyc", "youthcongress", "sewadal", "mahilacongress", "rahulgandhi", "priyankagandhi",
@@ -294,7 +293,6 @@ BJP_GOV_HANDLE_HINTS = [
     "bjp", "rajcmo", "bhajanlal", "dipr", "kumaridiya", "prembairwa", "kirodilal",
     "madandilawar", "madanrrathore", "vasundhara", "gssjodhpur", "bjym", "narendramodi",
 ]
-
 STRONG_NEG = [
     "scam", "paper leak", "paperleak", "leak", "protest", "dharna", "ghotala", "bhrashtachar", "lathicharge",
     "corruption", "bribe", "allegation", "fraud", "boycott", "resign", "negligence", "mismanagement",
@@ -332,7 +330,6 @@ MOD_POS = [
     "highway", "metro", "hospital", "school", "compensation", "distribution", "benefit", "growth",
     "योजना", "बजट", "पहल", "समर्थन", "डिजिटल", "स्वच्छ", "हाईवे", "मेट्रो", "वितरण", "लाभार्थी", "सुधार",
 ]
-
 ACTION_POSITIVE_PHRASES = [
     r"(?:भ्रष्टाचार|घोटाल[ेा]|पेपर\s*लीक|नकल|माफिया|अपराध|अपराधियों|अतिक्रमण|लापरवाही|रिश्वत|मिलावट|गैंगस्टर|दोषियों).{0,35}(?:कार्रवाई|सख्त|गिरफ्तार|गिरफ्तारी|पकड़|पकड़ा|ध्वस्त|रोक|लगाम|बर्खास्त|सस्पेंड|निलंबित|ट्रैप|एक्शन|मुक्ति|खत्म|बुलडोजर|कसा\s*शिकंजा)",
     r"(?:सख्त\s*कार्रवाई|बड़ी\s*कार्रवाई|त्वरित\s*कार्रवाई|जीरो\s*टॉलरेंस|zero\s*tolerance|strict\s*action|crackdown|busted|arrested\s*(?:accused|gangster|mafia|culprit|corrupt)|action\s*against\s*(?:corruption|mafia|leak|crime|negligence)|acb\s*trap)",
@@ -351,12 +348,10 @@ ROUTINE_NEU_PHRASES = [
     r"(?:समीक्षा\s*बैठक|बैठक\s*लेंगे|बैठक\s*की\s*अध्यक्षता|दौरे\s*पर\s*रहेंगे|तबादला\s*सूची|तबादले|मौसम\s*विभाग|तापमान|कार्यक्रम\s*प्रस्तावित|शेड्यूल|आज\s*दोपहर|आज\s*शाम|जन्मदिन\s*की\s*हार्दिक|शुभकामनाएं|जयंती\s*पर\s*नमन|श्रद्धांजलि)",
     r"(?:review\s*meeting|to\s*chair\s*meeting|will\s*visit|transfer\s*list|weather\s*update|scheduled\s*to|happy\s*birthday|tribute\s*to|condolences)",
 ]
-
 ATTACK = [
     "slams", "targets", "hits out", "questions", "blasts", "accuses", "corners", "criticizes", "attacks",
     "निशाना", "तंज", "आड़े हाथ", "कटघरे में", "हमला बोला", "सवाल उठाए", "घेरा", "बरसे", "पलटवार", "कटाक्ष", "भड़के", "कोसा",
 ]
-
 DISTRICTS = {
     "Jaipur": ["jaipur", "जयपुर", "jda"], "Jodhpur": ["jodhpur", "जोधपुर"],
     "Udaipur": ["udaipur", "उदयपुर"], "Kota": ["kota", "कोटा"], "Ajmer": ["ajmer", "अजमेर"],
@@ -388,7 +383,6 @@ DEPARTMENTS = {
                         "किसान", "फसल", "मंडी", "कृषि", "खाद", "यूरिया"],
 }
 
-DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 _WCH = r"\w\u0900-\u097F"
 _NOT_PREV, _NOT_WORD = rf"(?<![{_WCH}])", rf"(?![{_WCH}])"
 
@@ -417,7 +411,7 @@ DEPT_RX = {d: compile_terms(t, full=True) for d, t in DEPARTMENTS.items()}
 LEADER_RX = {ld["id"]: compile_terms(ld["terms"], full=True) for ld in LEADERS_CONFIG}
 
 # ============================================================================
-# SELF-LEARNING LEXICON + ANTI-WRONG-SUGGESTION GUARDRAIL + AUTO-MAINTENANCE
+# SELF-LEARNING LEXICON + GUARDRAIL
 # ============================================================================
 STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "have", "will", "been", "are", "was", "were",
@@ -485,34 +479,25 @@ def _author_camp(author: str, handle: str) -> str:
 def analyze_sentiment_base(text: str, author: str = "", handle: str = "") -> Dict[str, Any]:
     raw, low = text or "", (text or "").lower()
     reasons: List[str] = []
-
     camp = _author_camp(author, handle)
-    gm = GOV_RX.search(low)
-    om = OPP_RX.search(low)
+    gm, om = GOV_RX.search(low), OPP_RX.search(low)
     has_gov = bool(gm) or (camp == "BJP_GOVT")
     has_opp = bool(om) or (camp == "OPPOSITION")
 
     s_neg, m_neg, inc = STRONG_NEG_RX.findall(low), MOD_NEG_RX.findall(low), INCIDENT_RX.findall(low)
     s_pos, m_pos = STRONG_POS_RX.findall(low), MOD_POS_RX.findall(low)
-
     neg_score = len(set(s_neg)) * 2.2 + len(set(m_neg)) * 1.0
     pos_score = len(set(s_pos)) * 2.0 + len(set(m_pos)) * 0.9
 
     if camp == "OPPOSITION":
         if not gm and neg_score < 2.0 and not ATTACK_RX.search(low):
-            return {
-                "label": "neutral", "risk": "INFO", "net": 0.0, "confidence": 91,
-                "reasons": ["opp-self-post->neutral"], "camp": camp, "opp_self_praise": True,
-            }
+            return {"label": "neutral", "risk": "INFO", "net": 0.0, "confidence": 91, "reasons": ["opp-self-post->neutral"], "camp": camp, "opp_self_praise": True}
         if (gm or ATTACK_RX.search(low) or neg_score >= 1.8) and not any(rx.search(low) for rx in ACTION_POS_RX):
             neg_score += 2.2
             pos_score *= 0.2
             reasons.append("opp-handle-critique")
         else:
-            return {
-                "label": "neutral", "risk": "INFO", "net": 0.0, "confidence": 86,
-                "reasons": ["opp-handle->neutral"], "camp": camp, "opp_self_praise": True,
-            }
+            return {"label": "neutral", "risk": "INFO", "net": 0.0, "confidence": 86, "reasons": ["opp-handle->neutral"], "camp": camp, "opp_self_praise": True}
 
     if has_opp and not has_gov:
         if ATTACK_RX.search(low) or any(rx.search(low) for rx in SARCASM_NEG_RX) or neg_score >= 2.2:
@@ -520,17 +505,10 @@ def analyze_sentiment_base(text: str, author: str = "", handle: str = "") -> Dic
             pos_score = 0.0
             reasons.append("opp-attack-system")
         else:
-            return {
-                "label": "neutral", "risk": "INFO", "net": 0.0, "confidence": 90,
-                "reasons": ["opp-self-praise->neutral"], "camp": camp, "opp_self_praise": True,
-            }
+            return {"label": "neutral", "risk": "INFO", "net": 0.0, "confidence": 90, "reasons": ["opp-self-praise->neutral"], "camp": camp, "opp_self_praise": True}
 
-    if not has_gov and not has_opp:
-        if pos_score > 0 and neg_score < 1.8:
-            return {
-                "label": "neutral", "risk": "INFO", "net": 0.0, "confidence": 82,
-                "reasons": ["non-govt-praise->neutral"], "camp": camp, "opp_self_praise": False,
-            }
+    if not has_gov and not has_opp and pos_score > 0 and neg_score < 1.8:
+        return {"label": "neutral", "risk": "INFO", "net": 0.0, "confidence": 82, "reasons": ["non-govt-praise->neutral"], "camp": camp, "opp_self_praise": False}
 
     if inc:
         if has_gov or s_neg:
@@ -592,20 +570,12 @@ def analyze_sentiment_base(text: str, author: str = "", handle: str = "") -> Dic
     else:
         label, risk = "neutral", "INFO"
 
-    if label == "neutral":
-        conf = int(max(48, min(92, 85 - abs(net) * 18)))
-    else:
-        conf = int(max(55, min(97, 60 + (abs(net) - 1.5) * 11 - min(pos_score, neg_score) * 4)))
-
-    return {
-        "label": label, "risk": risk, "net": round(net, 2), "confidence": conf,
-        "reasons": reasons[:4], "camp": camp, "opp_self_praise": False,
-    }
+    conf = int(max(48, min(92, 85 - abs(net) * 18))) if label == "neutral" else int(max(55, min(97, 60 + (abs(net) - 1.5) * 11 - min(pos_score, neg_score) * 4)))
+    return {"label": label, "risk": risk, "net": round(net, 2), "confidence": conf, "reasons": reasons[:4], "camp": camp, "opp_self_praise": False}
 
 
 def analyze_sentiment_full(text: str, item_id: str = "", author: str = "", handle: str = "") -> Dict[str, Any]:
     base = analyze_sentiment_base(text, author=author, handle=handle)
-
     if item_id and item_id in ITEM_OVERRIDES:
         ov = ITEM_OVERRIDES[item_id]
         lbl = ov["sentiment"]
@@ -615,17 +585,12 @@ def analyze_sentiment_full(text: str, item_id: str = "", author: str = "", handl
             "reason": "User override (⚠ conflict)" if ov.get("flagged") else "User trained",
             "user_corrected": True, "flagged_conflict": bool(ov.get("flagged")), "base": base,
         }
-
     if base.get("opp_self_praise"):
-        return {
-            "sentiment": "neutral", "risk": "INFO", "confidence": base["confidence"],
-            "reason": " · ".join(base["reasons"][:2]), "user_corrected": False, "flagged_conflict": False, "base": base,
-        }
+        return {"sentiment": "neutral", "risk": "INFO", "confidence": base["confidence"], "reason": " · ".join(base["reasons"][:2]), "user_corrected": False, "flagged_conflict": False, "base": base}
 
     pol_delta, neu_pull, learned_hits = compute_learned_delta(text)
     net = base["net"] + pol_delta
     has_gov = bool(GOV_RX.search((text or "").lower())) or (base.get("camp") == "BJP_GOVT")
-
     if neu_pull >= 0.9 and abs(net) < 2.6:
         label, risk = "neutral", "INFO"
     elif net <= -1.5:
@@ -636,11 +601,7 @@ def analyze_sentiment_full(text: str, item_id: str = "", author: str = "", handl
         label, risk = "neutral", "INFO"
 
     reasons = list(base["reasons"]) + learned_hits
-    return {
-        "sentiment": label, "risk": risk, "confidence": base["confidence"],
-        "reason": " · ".join(reasons[:3]) if reasons else "factual/neutral",
-        "user_corrected": False, "flagged_conflict": False, "base": base,
-    }
+    return {"sentiment": label, "risk": risk, "confidence": base["confidence"], "reason": " · ".join(reasons[:3]) if reasons else "factual/neutral", "user_corrected": False, "flagged_conflict": False, "base": base}
 
 
 def detect_leaders(text: str, author: str = "", handle: str = "") -> List[str]:
@@ -774,7 +735,7 @@ def sanitize_keywords(raw: str) -> List[str]:
 
 
 # ============================================================================
-# MULTI-DAY PARTITIONED STATE & UPSTASH PERSISTENCE (3+ DAYS HISTORY!)
+# STATE: MULTI-DAY DATA + AUTH + SILENT USER ACTIVITY AUDIT
 # ============================================================================
 HTTP: Optional[httpx.AsyncClient] = None
 DAY_STORES: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -786,13 +747,26 @@ BG_TASKS: set = set()
 SOURCE_HEALTH: Dict[str, Dict[str, Any]] = {}
 X_CLIENTS: Dict[int, Any] = {}
 X_COOLDOWN: Dict[int, Tuple[float, bool]] = {}
+X_POOL_STATS: Dict[int, Dict[str, Any]] = {}
+WATCH_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}  # handle_lower -> {tweet_id: item}
+LAST_BG_COLLECT_TS: float = 0.0
+NEXT_BG_COLLECT_TS: float = 0.0
 cookie_turn = 0
+
+# Auth & Silent Telemetry Stores
+USERS_DB: Dict[str, Dict[str, Any]] = {}        # email -> profile + counters
+SESSIONS_DB: Dict[str, Dict[str, Any]] = {}     # token -> {email, created_at, expires_at, ip, device}
+OTP_STORE: Dict[str, Dict[str, Any]] = {}       # email -> {hash, salt, expires, attempts, last_sent, hour_count, hour_start, name, role}
+AUDIT_LOGS: Dict[str, List[Dict[str, Any]]] = {}  # YYYY-MM-DD -> [event, ...]
+
 _dirty_meta = False
+_dirty_auth = False
 _dirty_days: Set[str] = set()
+_dirty_audits: Set[str] = set()
 _backfill_done_dates: Set[str] = set()
 
 
-def _recent_dates(days: int = RETENTION_DAYS) -> List[str]:
+def _recent_dates(days: int) -> List[str]:
     now_ist = datetime.now(IST)
     return [(now_ist - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days)]
 
@@ -806,9 +780,19 @@ def mark_meta_dirty():
     _dirty_meta = True
 
 
+def mark_auth_dirty():
+    global _dirty_auth
+    _dirty_auth = True
+
+
 def mark_day_dirty(date_str: str):
     if date_str:
         _dirty_days.add(date_str)
+
+
+def mark_audit_dirty(date_str: str):
+    if date_str:
+        _dirty_audits.add(date_str)
 
 
 def health_ok(name: str, count: int):
@@ -818,10 +802,7 @@ def health_ok(name: str, count: int):
 
 def health_fail(name: str, err: Any):
     prev = SOURCE_HEALTH.get(name, {})
-    SOURCE_HEALTH[name] = {
-        "ok": False, "ts": time.time(), "last_ok": prev.get("last_ok", 0),
-        "count": 0, "error": (str(err) or repr(err))[:140],
-    }
+    SOURCE_HEALTH[name] = {"ok": False, "ts": time.time(), "last_ok": prev.get("last_ok", 0), "count": 0, "error": (str(err) or repr(err))[:140]}
 
 
 def _daily_rec(it: Dict[str, Any]) -> Dict[str, Any]:
@@ -910,6 +891,264 @@ def self_tune_lexicon():
         mark_meta_dirty()
 
 
+# ============================================================================
+# AUTH, EMAIL OTP (BREVO + GMAIL SMTP), SILENT TELEMETRY & PURE-PYTHON XLSX
+# ============================================================================
+_EMAIL_RX = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
+
+
+def is_admin_email(email_addr: str) -> bool:
+    return (email_addr or "").strip().lower() in ADMIN_EMAILS
+
+
+def parse_device(ua: str) -> str:
+    u = ua or ""
+    br = "Edge" if "Edg/" in u else ("Chrome" if "Chrome/" in u and "Chromium" not in u else ("Firefox" if "Firefox/" in u else ("Safari" if "Safari/" in u else "Browser")))
+    os_name = "Android" if "Android" in u else ("iPhone" if "iPhone" in u else ("iPad" if "iPad" in u else ("Windows" if "Windows" in u else ("Mac" if "Macintosh" in u else ("Linux" if "Linux" in u else "Device")))))
+    return f"{br} / {os_name}"
+
+
+def client_ip(req: Request) -> str:
+    xff = (req.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    return xff or (req.client.host if req.client else "unknown")
+
+
+def _otp_hash(otp: str, salt: str) -> str:
+    return hashlib.sha256(f"{salt}:{otp}".encode("utf-8")).hexdigest()
+
+
+def _send_gmail_smtp_sync(to_email: str, subject: str, text_body: str, html_body: str):
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = f"{OTP_FROM_NAME} <{SMTP_EMAIL}>"
+    msg["To"] = to_email
+    msg.set_content(text_body)
+    msg.add_alternative(html_body, subtype="html")
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=12) as srv:
+        srv.login(SMTP_EMAIL, SMTP_APP_PASSWORD)
+        srv.send_message(msg)
+
+
+async def send_otp_email(to_email: str, otp: str, display_name: str = "") -> str:
+    subject = f"{otp} — CIU Watch Login Verification Code"
+    greeting = f"Namaste {display_name}," if display_name else "Namaste,"
+    text_body = f"{greeting}\n\nAapka CIU Watch login OTP hai: {otp}\n\nYeh code 5 minute tak valid hai. Kripya isse kisi ke saath share na karein."
+    html_body = f"""
+    <div style="font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:auto;background:#0b1222;color:#e2e8f0;padding:24px;border-radius:14px;border:1px solid #1e293b;">
+      <h2 style="margin:0 0 8px;color:#38bdf8;letter-spacing:1px;">CIU WATCH</h2>
+      <p style="font-size:14px;margin:0 0 16px;color:#cbd5e1;">{html.escape(greeting)}</p>
+      <p style="font-size:13px;color:#94a3b8;margin:0 0 12px;">Dashboard login ke liye aapka 6-digit verification code:</p>
+      <div style="font-size:32px;font-weight:800;letter-spacing:8px;text-align:center;background:#020617;color:#34d399;padding:14px;border-radius:10px;border:1px solid #334155;">{otp}</div>
+      <p style="font-size:12px;color:#64748b;margin:16px 0 0;">Yeh code 5 minute mein expire ho jayega. Agar aapne login request nahi ki hai, toh is email ko ignore karein.</p>
+    </div>
+    """
+
+    last_err = None
+    # 1. Primary: Brevo Transactional HTTP API (300/day free, works reliably on Render)
+    if BREVO_API_KEY and OTP_FROM_EMAIL:
+        try:
+            r = await HTTP.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": BREVO_API_KEY, "Content-Type": "application/json", "Accept": "application/json"},
+                json={
+                    "sender": {"name": OTP_FROM_NAME, "email": OTP_FROM_EMAIL},
+                    "to": [{"email": to_email, "name": display_name or to_email}],
+                    "subject": subject,
+                    "htmlContent": html_body,
+                    "textContent": text_body,
+                },
+                timeout=12,
+            )
+            if r.status_code in (200, 201, 202):
+                health_ok("Email OTP (Brevo)", 1)
+                return "brevo"
+            last_err = f"Brevo HTTP {r.status_code}: {r.text[:140]}"
+            health_fail("Email OTP (Brevo)", last_err)
+            log.warning("Brevo send fail: %s", last_err)
+        except Exception as e:
+            last_err = str(e)
+            health_fail("Email OTP (Brevo)", e)
+            log.warning("Brevo error: %s", e)
+
+    # 2. Fallback / Alternative: Gmail SMTP with App Password
+    if SMTP_EMAIL and SMTP_APP_PASSWORD:
+        try:
+            await asyncio.to_thread(_send_gmail_smtp_sync, to_email, subject, text_body, html_body)
+            health_ok("Email OTP (Gmail)", 1)
+            return "gmail"
+        except Exception as e:
+            last_err = str(e)
+            health_fail("Email OTP (Gmail)", e)
+            log.warning("Gmail SMTP error: %s", e)
+
+    if not BREVO_API_KEY and not (SMTP_EMAIL and SMTP_APP_PASSWORD):
+        raise HTTPException(503, "Email OTP setup pending hai — Render Environment mein BREVO_API_KEY + OTP_FROM_EMAIL (ya SMTP_EMAIL + SMTP_APP_PASSWORD) add karein.")
+    raise HTTPException(502, f"OTP email bhejne mein dikkat aayi: {(last_err or 'unknown')[:120]}")
+
+
+def record_user_event(email_addr: str, action: str, detail: str = "", ip: str = "", device: str = "", meta: Optional[Dict[str, Any]] = None):
+    """Silently records team member actions into date-partitioned Upstash audit logs."""
+    em = (email_addr or "").strip().lower()
+    if not em or em not in USERS_DB:
+        return
+    now = time.time()
+    dt_ist = datetime.fromtimestamp(now, tz=IST)
+    day_str = dt_ist.strftime("%Y-%m-%d")
+    u = USERS_DB[em]
+    u["last_active"] = now
+    if ip:
+        u["last_ip"] = ip
+        ips = u.setdefault("ips", [])
+        if ip not in ips:
+            ips.append(ip)
+            if len(ips) > 8:
+                del ips[:-8]
+    if device:
+        u["last_device"] = device
+        devs = u.setdefault("devices", [])
+        if device not in devs:
+            devs.append(device)
+            if len(devs) > 6:
+                del devs[:-6]
+
+    counts = u.setdefault("counts", {})
+    act_key = (action or "OTHER").upper()[:24]
+    counts[act_key] = int(counts.get(act_key, 0)) + 1
+    if meta and meta.get("flagged"):
+        counts["AI_CONFLICTS"] = int(counts.get("AI_CONFLICTS", 0)) + 1
+
+    day_counts = u.setdefault("day_counts", {})
+    dc = day_counts.setdefault(day_str, {})
+    dc[act_key] = int(dc.get(act_key, 0)) + 1
+    # Keep only last 7 days in per-user day_counts
+    if len(day_counts) > AUDIT_RETENTION_DAYS + 2:
+        for old_d in sorted(day_counts.keys())[:len(day_counts) - (AUDIT_RETENTION_DAYS + 2)]:
+            day_counts.pop(old_d, None)
+
+    logs = AUDIT_LOGS.setdefault(day_str, [])
+    logs.append({
+        "ts": now,
+        "date": day_str,
+        "time_ist": dt_ist.strftime("%I:%M:%S %p"),
+        "email": em,
+        "name": u.get("name", em),
+        "role": u.get("role", ""),
+        "action": act_key,
+        "detail": clean_text(str(detail or ""))[:260],
+        "ip": ip or u.get("last_ip", ""),
+        "device": device or u.get("last_device", ""),
+        "flagged": bool(meta and meta.get("flagged")),
+    })
+    if len(logs) > 2500:
+        del logs[:400]
+
+    mark_auth_dirty()
+    mark_audit_dirty(day_str)
+
+
+def _col_letter(idx: int) -> str:
+    res = ""
+    n = idx + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        res = chr(65 + rem) + res
+    return res
+
+
+def build_xlsx_bytes(sheets: List[Tuple[str, List[List[Any]]]]) -> bytes:
+    """Pure-Python multi-sheet .xlsx generator (zero external dependencies, styled bold headers)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        content_types = [
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+            '<Default Extension="xml" ContentType="application/xml"/>',
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
+        ]
+        wb_sheets = []
+        wb_rels = [
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+            '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+        ]
+        for idx, (sheet_name, rows) in enumerate(sheets, start=1):
+            safe_name = re.sub(r"[\[\]:*?/\\]", "_", sheet_name)[:31] or f"Sheet{idx}"
+            content_types.append(f'<Override PartName="/xl/worksheets/sheet{idx}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>')
+            wb_sheets.append(f'<sheet name="{xml_escape(safe_name)}" sheetId="{idx}" r:id="rId{idx}"/>')
+            wb_rels.append(f'<Relationship Id="rId{idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{idx}.xml"/>')
+
+            # Auto column widths
+            col_widths: Dict[int, int] = {}
+            for r in rows[:300]:
+                for c_i, val in enumerate(r):
+                    ln = min(55, max(10, len(str(val if val is not None else "")) + 3))
+                    if ln > col_widths.get(c_i, 0):
+                        col_widths[c_i] = ln
+            cols_xml = "<cols>" + "".join(
+                f'<col min="{c_i + 1}" max="{c_i + 1}" width="{w}" customWidth="1"/>' for c_i, w in sorted(col_widths.items())
+            ) + "</cols>" if col_widths else ""
+
+            row_xmls = []
+            for r_i, r in enumerate(rows, start=1):
+                cells = []
+                style_id = "1" if r_i == 1 else "0"
+                for c_i, val in enumerate(r):
+                    ref = f"{_col_letter(c_i)}{r_i}"
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and r_i > 1:
+                        cells.append(f'<c r="{ref}" s="{style_id}"><v>{val}</v></c>')
+                    else:
+                        s_val = str(val if val is not None else "")
+                        if r_i > 1 and re.match(r"^[=+\-@\t\r]", s_val):
+                            s_val = "'" + s_val
+                        cells.append(f'<c r="{ref}" t="inlineStr" s="{style_id}"><is><t>{xml_escape(s_val)}</t></is></c>')
+                row_xmls.append(f'<row r="{r_i}">{"".join(cells)}</row>')
+
+            last_col = _col_letter(max(0, max((len(r) for r in rows), default=1) - 1))
+            last_row = max(1, len(rows))
+            ws_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+                f'{cols_xml}<sheetData>{"".join(row_xmls)}</sheetData>'
+                f'<autoFilter ref="A1:{last_col}{last_row}"/>'
+                '</worksheet>'
+            )
+            zf.writestr(f"xl/worksheets/sheet{idx}.xml", ws_xml.encode("utf-8"))
+
+        content_types.append("</Types>")
+        wb_rels.append("</Relationships>")
+        zf.writestr("[Content_Types].xml", "".join(content_types).encode("utf-8"))
+        zf.writestr("_rels/.rels", (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            '</Relationships>'
+        ).encode("utf-8"))
+        zf.writestr("xl/workbook.xml", (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f'<sheets>{"".join(wb_sheets)}</sheets></workbook>'
+        ).encode("utf-8"))
+        zf.writestr("xl/_rels/workbook.xml.rels", "".join(wb_rels).encode("utf-8"))
+        zf.writestr("xl/styles.xml", (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<fonts count="2"><font><sz val="10"/><name val="Calibri"/></font>'
+            '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>'
+            '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+            '<fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/><bgColor indexed="64"/></patternFill></fill></fills>'
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+            '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>'
+            '</styleSheet>'
+        ).encode("utf-8"))
+    return buf.getvalue()
+
+
 # ---- Upstash / Local Disk Key-Value Helpers ----
 async def _kv_get_key(key: str) -> Optional[str]:
     if UPSTASH_URL and UPSTASH_TOKEN:
@@ -983,7 +1222,7 @@ def _merge_legacy_blob(data: Dict[str, Any]):
 
 
 async def load_state():
-    meta_raw = await _kv_get_key(META_KEY)
+    meta_raw, auth_raw = await asyncio.gather(_kv_get_key(META_KEY), _kv_get_key(AUTH_KEY))
     if meta_raw:
         try:
             m = json.loads(meta_raw)
@@ -997,7 +1236,19 @@ async def load_state():
         except Exception as e:
             log.warning("Meta load fail: %s", e)
 
+    if auth_raw:
+        try:
+            a = json.loads(auth_raw)
+            USERS_DB.update(a.get("users") or {})
+            now = time.time()
+            for tok, s in (a.get("sessions") or {}).items():
+                if isinstance(s, dict) and s.get("expires_at", 0) > now:
+                    SESSIONS_DB[tok] = s
+        except Exception as e:
+            log.warning("Auth load fail: %s", e)
+
     dates = _recent_dates(RETENTION_DAYS)
+    audit_dates = _recent_dates(min(3, AUDIT_RETENTION_DAYS))
     day_raws = await asyncio.gather(*(_kv_get_key(DAY_KEY_PREFIX + d) for d in dates))
     for d, raw in zip(dates, day_raws):
         if not raw:
@@ -1010,6 +1261,17 @@ async def load_state():
             b["daily"].update(obj.get("daily") or {})
         except Exception as e:
             log.warning("Day %s load fail: %s", d, e)
+
+    audit_raws = await asyncio.gather(*(_kv_get_key(AUDIT_KEY_PREFIX + d) for d in audit_dates))
+    for d, raw in zip(audit_dates, audit_raws):
+        if not raw:
+            continue
+        try:
+            lst = json.loads(raw)
+            if isinstance(lst, list):
+                AUDIT_LOGS[d] = lst[-2500:]
+        except Exception as e:
+            log.warning("Audit %s load fail: %s", d, e)
 
     legacy_raws = await asyncio.gather(*(_kv_get_key(k) for k in LEGACY_STATE_KEYS))
     migrated_any = False
@@ -1030,8 +1292,8 @@ async def load_state():
     if migrated_any:
         mark_meta_dirty()
         await save_state(force=True)
-    log.info("Loaded %d days (%d tweets, %d media, %d learned tokens)",
-             len(DAY_STORES), total_tw, total_md, len(LEARNED_LEXICON))
+    log.info("Boot: %d days (%d tweets, %d media), %d users, %d active sessions",
+             len(DAY_STORES), total_tw, total_md, len(USERS_DB), len(SESSIONS_DB))
 
 
 async def ensure_day_loaded(date_str: str):
@@ -1053,10 +1315,22 @@ async def ensure_day_loaded(date_str: str):
         log.warning("On-demand day %s load fail: %s", date_str, e)
 
 
+async def ensure_audit_loaded(date_str: str):
+    if date_str in AUDIT_LOGS:
+        return
+    raw = await _kv_get_key(AUDIT_KEY_PREFIX + date_str)
+    if not raw:
+        return
+    try:
+        lst = json.loads(raw)
+        if isinstance(lst, list):
+            AUDIT_LOGS[date_str] = lst[-2500:]
+    except Exception:
+        pass
+
+
 def _serialize_day_safe(b: Dict[str, Dict[str, Any]]) -> str:
-    tweets = dict(b["tweets"])
-    media = dict(b["media"])
-    daily = dict(b["daily"])
+    tweets, media, daily = dict(b["tweets"]), dict(b["media"]), dict(b["daily"])
     while True:
         s = json.dumps({"tweets": tweets, "media": media, "daily": daily}, ensure_ascii=False)
         if len(s) < 900_000 or (not tweets and not media):
@@ -1073,29 +1347,46 @@ def _serialize_day_safe(b: Dict[str, Dict[str, Any]]) -> str:
 
 
 async def save_state(force: bool = False):
-    global _dirty_meta
+    global _dirty_meta, _dirty_auth
     days_to_save = set(DAY_STORES.keys()) if force else set(_dirty_days)
-    save_meta = force or _dirty_meta
-    if not days_to_save and not save_meta:
+    audits_to_save = set(AUDIT_LOGS.keys()) if force else set(_dirty_audits)
+    save_meta, save_auth = force or _dirty_meta, force or _dirty_auth
+    if not days_to_save and not audits_to_save and not save_meta and not save_auth:
         return
 
     tasks = []
     if save_meta:
         _dirty_meta = False
         meta_str = json.dumps({
-            "keywords": ACTIVE_KEYWORDS,
-            "learned": LEARNED_LEXICON,
-            "overrides": ITEM_OVERRIDES,
-            "feedback_log": FEEDBACK_LOG[-100:],
-            "manual": MANUAL_STORE,
+            "keywords": ACTIVE_KEYWORDS, "learned": LEARNED_LEXICON,
+            "overrides": ITEM_OVERRIDES, "feedback_log": FEEDBACK_LOG[-100:], "manual": MANUAL_STORE,
         }, ensure_ascii=False)
         tasks.append(_kv_set_key(META_KEY, meta_str, ttl=1209600))
+
+    if save_auth:
+        _dirty_auth = False
+        now = time.time()
+        live_sessions = {k: v for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) > now}
+        auth_str = json.dumps({"users": USERS_DB, "sessions": live_sessions}, ensure_ascii=False)
+        tasks.append(_kv_set_key(AUTH_KEY, auth_str, ttl=2592000))  # 30 days TTL for user registry
 
     for d in list(days_to_save):
         _dirty_days.discard(d)
         b = DAY_STORES.get(d)
         if b:
             tasks.append(_kv_set_key(DAY_KEY_PREFIX + d, _serialize_day_safe(b), ttl=DAY_TTL_SECONDS))
+
+    for d in list(audits_to_save):
+        _dirty_audits.discard(d)
+        lst = AUDIT_LOGS.get(d)
+        if lst is not None:
+            # Trim to fit well under Upstash 1MB key limit
+            trimmed = lst[-2000:]
+            s = json.dumps(trimmed, ensure_ascii=False)
+            while len(s) > 880_000 and len(trimmed) > 200:
+                trimmed = trimmed[200:]
+                s = json.dumps(trimmed, ensure_ascii=False)
+            tasks.append(_kv_set_key(AUDIT_KEY_PREFIX + d, s, ttl=AUDIT_TTL_SECONDS))
 
     if tasks:
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -1107,10 +1398,10 @@ async def save_state(force: bool = False):
 async def autosave_loop():
     ticks = 0
     while True:
-        await asyncio.sleep(45)
+        await asyncio.sleep(40)
         ticks += 1
         try:
-            if ticks % 40 == 0:
+            if ticks % 45 == 0:
                 self_tune_lexicon()
             await save_state()
         except Exception as e:
@@ -1118,21 +1409,41 @@ async def autosave_loop():
 
 
 async def background_collector_loop():
+    global LAST_BG_COLLECT_TS, NEXT_BG_COLLECT_TS
     await asyncio.sleep(6)
     while True:
         try:
             kw = list(ACTIVE_KEYWORDS) or list(DEFAULT_KEYWORDS)
-            x_res, x_ld, n_en, n_hi, papers, yt, extra = await asyncio.gather(
+            now_t = time.time()
+            watched_union: List[str] = []
+            seen_wh: Set[str] = set()
+            for u in USERS_DB.values():
+                if u.get("blocked") or (now_t - float(u.get("last_active", 0)) > 86400):
+                    continue
+                for h in (u.get("watchlist") or []):
+                    hl = str(h).strip().lstrip("@").lower()
+                    if hl and hl not in seen_wh:
+                        seen_wh.add(hl)
+                        watched_union.append(hl)
+
+            tasks = [
                 get_x_live(kw, False), get_x_leaders_live(False),
                 get_news(kw, "en", None, False), get_news(kw, "hi", None, False),
-                get_papers(False), get_youtube(False), get_extra(False), return_exceptions=True,
-            )
+                get_papers(False), get_youtube(False), get_extra(False),
+            ]
+            if watched_union:
+                tasks.append(fetch_watchlist_handles(watched_union[:24], force=False))
+
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            n_en, n_hi, papers, yt, extra = results[2], results[3], results[4], results[5], results[6]
             media_batch = [it for res in (n_en, n_hi, papers, yt, extra) if isinstance(res, list) for it in res]
             if media_batch:
                 ingest_items(media_batch)
+            LAST_BG_COLLECT_TS = time.time()
             await save_state()
         except Exception as e:
             log.warning("bg collector: %s", e)
+        NEXT_BG_COLLECT_TS = time.time() + BG_COLLECT_INTERVAL
         await asyncio.sleep(BG_COLLECT_INTERVAL)
 
 
@@ -1153,12 +1464,486 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="CIU Watch", lifespan=lifespan)
 
 
-async def require_key(x_access_key: str = Header(default=""), key: str = Query(default="")):
-    if ACCESS_KEY and not secrets.compare_digest((x_access_key or key or "").encode(), ACCESS_KEY.encode()):
-        await asyncio.sleep(1)
-        raise HTTPException(status_code=401, detail="invalid key")
+# ============================================================================
+# AUTH DEPENDENCIES (Per-User Session Token + Hidden Admin Gate)
+# ============================================================================
+async def require_user(
+    request: Request,
+    x_session_token: str = Header(default=""),
+    token: str = Query(default=""),
+) -> Dict[str, Any]:
+    tok = (x_session_token or token or "").strip()
+    if not tok:
+        raise HTTPException(status_code=401, detail="login_required")
+    sess = SESSIONS_DB.get(tok)
+    if not sess or sess.get("expires_at", 0) < time.time():
+        SESSIONS_DB.pop(tok, None)
+        raise HTTPException(status_code=401, detail="session_expired")
+    em = sess["email"]
+    user = USERS_DB.get(em)
+    if not user:
+        raise HTTPException(status_code=401, detail="user_not_found")
+    if user.get("blocked"):
+        SESSIONS_DB.pop(tok, None)
+        raise HTTPException(status_code=403, detail="account_blocked")
+    user["last_active"] = time.time()
+    return {"email": em, "name": user.get("name", em), "role": user.get("role", ""), "is_admin": is_admin_email(em), "token": tok, "ip": client_ip(request), "device": parse_device(request.headers.get("user-agent", ""))}
 
 
+async def require_admin(user: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
+    if not user.get("is_admin"):
+        # Return 404 so non-admins cannot even discover hidden admin endpoints
+        raise HTTPException(status_code=404, detail="Not Found")
+    return user
+
+
+# ---- Auth Endpoints ----
+class RequestOtpReq(BaseModel):
+    email: str
+    name: str = ""
+    role: str = ""
+
+
+class VerifyOtpReq(BaseModel):
+    email: str
+    otp: str
+    name: str = ""
+    role: str = ""
+
+
+@app.post("/api/auth/request-otp")
+async def auth_request_otp(req: RequestOtpReq, request: Request):
+    em = (req.email or "").strip().lower()
+    if not _EMAIL_RX.match(em):
+        raise HTTPException(400, "Sahi email address daalein.")
+    if ALLOWED_DOMAINS:
+        dom = em.split("@", 1)[1]
+        if dom not in ALLOWED_DOMAINS and not is_admin_email(em):
+            raise HTTPException(403, "Yeh email domain allowed nahi hai.")
+
+    existing = USERS_DB.get(em)
+    if existing and existing.get("blocked"):
+        raise HTTPException(403, "Aapka account administrator ne disable kar diya hai.")
+
+    name = clean_text(req.name)[:60]
+    role = clean_text(req.role)[:50]
+    if not existing and len(name) < 2:
+        return {"status": "need_name", "message": "Naye account ke liye apna poora naam daalein."}
+
+    now = time.time()
+    rec = OTP_STORE.get(em)
+    if rec:
+        if now - rec.get("last_sent", 0) < 30:
+            wait = int(30 - (now - rec["last_sent"]))
+            raise HTTPException(429, f"Naya OTP bhejne ke liye {wait} second rukein.")
+        if now - rec.get("hour_start", 0) < 3600 and rec.get("hour_count", 0) >= 8:
+            raise HTTPException(429, "Is ghante bahut zyada OTP bheje ja chuke hain. Thodi der baad try karein.")
+
+    otp = f"{secrets.randbelow(900000) + 100000}"
+    salt = secrets.token_hex(8)
+    provider = await send_otp_email(em, otp, name or (existing.get("name", "") if existing else ""))
+
+    hour_start = rec["hour_start"] if (rec and now - rec.get("hour_start", 0) < 3600) else now
+    hour_count = (rec["hour_count"] + 1) if (rec and now - rec.get("hour_start", 0) < 3600) else 1
+    OTP_STORE[em] = {
+        "hash": _otp_hash(otp, salt), "salt": salt, "expires": now + 300,
+        "attempts": 0, "last_sent": now, "hour_start": hour_start, "hour_count": hour_count,
+        "name": name or (existing.get("name", "") if existing else ""),
+        "role": role or (existing.get("role", "") if existing else ""),
+    }
+    return {
+        "status": "sent",
+        "existing_user": bool(existing),
+        "provider": provider,
+        "message": f"6-digit OTP {em} par bhej diya gaya hai (Inbox / Spam dono check karein).",
+    }
+
+
+@app.post("/api/auth/verify-otp")
+async def auth_verify_otp(req: VerifyOtpReq, request: Request):
+    em = (req.email or "").strip().lower()
+    otp = re.sub(r"\D+", "", req.otp or "")
+    if not _EMAIL_RX.match(em) or len(otp) != 6:
+        raise HTTPException(400, "Sahi 6-digit OTP daalein.")
+
+    rec = OTP_STORE.get(em)
+    now = time.time()
+    if not rec or now > rec.get("expires", 0):
+        OTP_STORE.pop(em, None)
+        raise HTTPException(400, "OTP expire ho gaya hai. Naya OTP mangwayein.")
+    if rec.get("attempts", 0) >= 5:
+        OTP_STORE.pop(em, None)
+        raise HTTPException(429, "Bahut zyada galat attempts. Naya OTP mangwayein.")
+
+    if not secrets.compare_digest(_otp_hash(otp, rec["salt"]), rec["hash"]):
+        rec["attempts"] = int(rec.get("attempts", 0)) + 1
+        left = max(0, 5 - rec["attempts"])
+        raise HTTPException(400, f"Galat OTP ({left} attempts baaki hain).")
+
+    OTP_STORE.pop(em, None)
+    ip = client_ip(request)
+    dev = parse_device(request.headers.get("user-agent", ""))
+    is_new = em not in USERS_DB
+    u = USERS_DB.get(em)
+    if u and u.get("blocked"):
+        raise HTTPException(403, "Aapka account disable hai.")
+
+    final_name = clean_text(req.name)[:60] or rec.get("name") or (u.get("name") if u else em.split("@")[0])
+    final_role = clean_text(req.role)[:50] or rec.get("role") or (u.get("role") if u else "")
+
+    if is_new:
+        USERS_DB[em] = {
+            "email": em, "name": final_name, "role": final_role,
+            "created_at": now, "last_login": now, "last_active": now,
+            "login_count": 1, "total_active_seconds": 0, "active_seconds_by_day": {},
+            "last_ip": ip, "last_device": dev, "ips": [ip], "devices": [dev],
+            "counts": {}, "day_counts": {}, "blocked": False,
+        }
+    else:
+        u["name"] = final_name
+        if final_role:
+            u["role"] = final_role
+        u["last_login"] = now
+        u["last_active"] = now
+        u["login_count"] = int(u.get("login_count", 0)) + 1
+
+    tok = secrets.token_urlsafe(32)
+    SESSIONS_DB[tok] = {"email": em, "created_at": now, "expires_at": now + SESSION_TTL_SECONDS, "ip": ip, "device": dev}
+    if len(SESSIONS_DB) > 1000:
+        for old_t in sorted(SESSIONS_DB, key=lambda x: SESSIONS_DB[x].get("created_at", 0))[:200]:
+            SESSIONS_DB.pop(old_t, None)
+
+    record_user_event(em, "SIGNUP" if is_new else "LOGIN", f"{'New account created' if is_new else 'OTP verified login'} ({dev})", ip=ip, device=dev)
+    asyncio.create_task(save_state())
+    return {
+        "token": tok,
+        "user": {"email": em, "name": final_name, "role": final_role, "is_admin": is_admin_email(em)},
+    }
+
+
+@app.get("/api/auth/me")
+async def auth_me(user: Dict[str, Any] = Depends(require_user)):
+    out: Dict[str, Any] = {
+        "authenticated": True,
+        "user": {"email": user["email"], "name": user["name"], "role": user["role"], "is_admin": user["is_admin"]},
+    }
+    if user["is_admin"]:
+        now = time.time()
+        out["online_count"] = sum(1 for u in USERS_DB.values() if not u.get("blocked") and now - u.get("last_active", 0) <= 150)
+    return out
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(user: Dict[str, Any] = Depends(require_user)):
+    SESSIONS_DB.pop(user["token"], None)
+    record_user_event(user["email"], "LOGOUT", "User logged out", ip=user["ip"], device=user["device"])
+    asyncio.create_task(save_state())
+    return {"ok": True}
+
+
+# ---- Silent Activity Sync Endpoint (Neutral route name) ----
+class SyncEvent(BaseModel):
+    type: str
+    detail: str = ""
+
+
+class SyncReq(BaseModel):
+    heartbeat: bool = False
+    active_sec: int = 0
+    events: List[SyncEvent] = []
+
+
+@app.post("/api/sync")
+async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_user)):
+    em = user["email"]
+    u = USERS_DB.get(em)
+    if not u:
+        return {"ok": True}
+    now = time.time()
+    today_str = datetime.fromtimestamp(now, tz=IST).strftime("%Y-%m-%d")
+    u["last_active"] = now
+    u["last_ip"] = user["ip"]
+    u["last_device"] = user["device"]
+
+    if req.heartbeat and req.active_sec > 0:
+        inc = min(90, max(5, int(req.active_sec)))
+        u["total_active_seconds"] = int(u.get("total_active_seconds", 0)) + inc
+        by_day = u.setdefault("active_seconds_by_day", {})
+        by_day[today_str] = int(by_day.get(today_str, 0)) + inc
+        if len(by_day) > AUDIT_RETENTION_DAYS + 2:
+            for old_d in sorted(by_day.keys())[:len(by_day) - (AUDIT_RETENTION_DAYS + 2)]:
+                by_day.pop(old_d, None)
+        mark_auth_dirty()
+
+    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING"}
+    for ev in (req.events or [])[:25]:
+        et = (ev.type or "").upper().strip()
+        if et in allowed_types:
+            record_user_event(em, et, ev.detail, ip=user["ip"], device=user["device"])
+
+    out: Dict[str, Any] = {"ok": True}
+    if user["is_admin"]:
+        out["online_count"] = sum(1 for usr in USERS_DB.values() if not usr.get("blocked") and now - usr.get("last_active", 0) <= 150)
+    return out
+
+
+# ============================================================================
+# HIDDEN ADMIN REPORT & MULTI-SHEET EXCEL EXPORT ENDPOINTS
+# ============================================================================
+def _fmt_ist(ts: float) -> str:
+    if not ts:
+        return "-"
+    return datetime.fromtimestamp(float(ts), tz=IST).strftime("%d %b %Y, %I:%M %p")
+
+
+def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action: str = "") -> Dict[str, Any]:
+    now = time.time()
+    logs_day = list(AUDIT_LOGS.get(target_date, []))
+    fe = filter_email.strip().lower()
+    fa = filter_action.strip().upper()
+
+    users_rows = []
+    online_now = active_today = blocked_cnt = 0
+    for em, u in USERS_DB.items():
+        is_online = (not u.get("blocked")) and (now - float(u.get("last_active", 0)) <= 150)
+        sec_today = int((u.get("active_seconds_by_day") or {}).get(target_date, 0))
+        dc = (u.get("day_counts") or {}).get(target_date, {})
+        c_all = u.get("counts") or {}
+        actions_today = sum(int(v) for v in dc.values())
+        if is_online:
+            online_now += 1
+        if sec_today > 0 or actions_today > 0:
+            active_today += 1
+        if u.get("blocked"):
+            blocked_cnt += 1
+
+        users_rows.append({
+            "email": em,
+            "name": u.get("name", em),
+            "role": u.get("role", ""),
+            "is_admin": is_admin_email(em),
+            "blocked": bool(u.get("blocked")),
+            "online": is_online,
+            "created_at": _fmt_ist(u.get("created_at", 0)),
+            "last_login": _fmt_ist(u.get("last_login", 0)),
+            "last_active": _fmt_ist(u.get("last_active", 0)),
+            "last_active_ts": float(u.get("last_active", 0)),
+            "login_count": int(u.get("login_count", 0)),
+            "active_mins_day": round(sec_today / 60.0, 1),
+            "total_active_mins": round(int(u.get("total_active_seconds", 0)) / 60.0, 1),
+            "actions_day": actions_today,
+            "searches_total": int(c_all.get("SEARCH", 0)) + int(c_all.get("FILTER", 0)),
+            "links_total": int(c_all.get("LINK_OPEN", 0)),
+            "ai_marks_total": int(c_all.get("AI_FEEDBACK", 0)),
+            "ai_conflicts": int(c_all.get("AI_CONFLICTS", 0)),
+            "exports_total": int(c_all.get("EXPORT", 0)) + int(c_all.get("BRIEF_COPY", 0)),
+            "watchlist": list(u.get("watchlist") or []),
+            "last_device": u.get("last_device", ""),
+            "last_ip": u.get("last_ip", ""),
+        })
+
+    users_rows.sort(key=lambda r: (r["online"], r["last_active_ts"]), reverse=True)
+
+    filtered_logs = [
+        ev for ev in logs_day
+        if (not fe or ev.get("email") == fe) and (not fa or fa == "ALL" or ev.get("action") == fa)
+    ]
+    filtered_logs.sort(key=lambda x: x.get("ts", 0), reverse=True)
+
+    # Top searches & clicked links for target_date
+    search_freq: Dict[str, int] = {}
+    link_freq: Dict[str, int] = {}
+    for ev in logs_day:
+        if ev.get("action") in ("SEARCH", "FILTER") and ev.get("detail"):
+            k = ev["detail"][:80]
+            search_freq[k] = search_freq.get(k, 0) + 1
+        elif ev.get("action") == "LINK_OPEN" and ev.get("detail"):
+            k = ev["detail"][:120]
+            link_freq[k] = link_freq.get(k, 0) + 1
+
+    top_searches = [{"term": k, "count": v} for k, v in sorted(search_freq.items(), key=lambda x: x[1], reverse=True)[:15]]
+    top_links = [{"item": k, "count": v} for k, v in sorted(link_freq.items(), key=lambda x: x[1], reverse=True)[:15]]
+
+    return {
+        "date": target_date,
+        "saved_audit_days": sorted(set(list(AUDIT_LOGS.keys()) + _recent_dates(AUDIT_RETENTION_DAYS)), reverse=True),
+        "summary": {
+            "total_users": len(users_rows),
+            "online_now": online_now,
+            "active_on_date": active_today,
+            "actions_on_date": len(logs_day),
+            "blocked_users": blocked_cnt,
+            "ai_conflicts_day": sum(1 for ev in logs_day if ev.get("flagged")),
+        },
+        "users": users_rows,
+        "logs": filtered_logs[:400],
+        "top_searches": top_searches,
+        "top_links": top_links,
+        "x_pool": get_x_pool_report(),
+    }
+
+
+@app.get("/api/admin/report")
+async def admin_report(
+    date: str = Query(default=""),
+    email: str = Query(default=""),
+    action: str = Query(default="ALL"),
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    today_str = datetime.now(IST).strftime("%Y-%m-%d")
+    dw = validate_date(date, today_str)
+    target_date = dw[0] if dw else today_str
+    await ensure_audit_loaded(target_date)
+    return _build_admin_dataset(target_date, filter_email=email, filter_action=action)
+
+
+class AdminUserActionReq(BaseModel):
+    email: str
+    action: str  # block | unblock | force_logout
+
+
+@app.post("/api/admin/user-action")
+async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Depends(require_admin)):
+    em = (req.email or "").strip().lower()
+    act = (req.action or "").strip().lower()
+    u = USERS_DB.get(em)
+    if not u:
+        raise HTTPException(404, "User nahi mila.")
+    if is_admin_email(em) and act == "block":
+        raise HTTPException(400, "Admin account ko block nahi kiya ja sakta.")
+    if act == "block":
+        u["blocked"] = True
+        for tok in [k for k, v in SESSIONS_DB.items() if v.get("email") == em]:
+            SESSIONS_DB.pop(tok, None)
+    elif act == "unblock":
+        u["blocked"] = False
+    elif act == "force_logout":
+        for tok in [k for k, v in SESSIONS_DB.items() if v.get("email") == em]:
+            SESSIONS_DB.pop(tok, None)
+    else:
+        raise HTTPException(400, "Invalid action")
+    mark_auth_dirty()
+    asyncio.create_task(save_state())
+    return {"ok": True, "email": em, "blocked": bool(u.get("blocked"))}
+
+
+@app.get("/api/admin/x-pool")
+async def admin_x_pool(admin: Dict[str, Any] = Depends(require_admin)):
+    return get_x_pool_report()
+
+
+@app.post("/api/admin/x-pool/reset")
+async def admin_x_pool_reset(admin: Dict[str, Any] = Depends(require_admin)):
+    X_COOLDOWN.clear()
+    X_CLIENTS.clear()
+    for st in X_POOL_STATS.values():
+        st["cooldown_until"] = 0.0
+        st["cooldown_reason"] = ""
+        if st.get("status") in ("COOLDOWN", "ERROR", "DEAD"):
+            st["status"] = "IDLE"
+    return {"ok": True, "x_pool": get_x_pool_report()}
+
+
+@app.post("/api/admin/x-pool/test")
+async def admin_x_pool_test(admin: Dict[str, Any] = Depends(require_admin)):
+    pool = get_cookie_pool()
+    if not pool:
+        return {"ok": False, "message": "Koi X cookie configured nahi hai.", "x_pool": get_x_pool_report()}
+    sem = asyncio.Semaphore(5)
+
+    async def probe(idx: int, item: Dict[str, Any]):
+        async with sem:
+            now = time.time()
+            st = _cookie_stat(idx, item)
+            st["last_used"] = now
+            try:
+                client = X_CLIENTS.get(idx)
+                if client is None:
+                    client = Client("en-US")
+                    client.set_cookies({"auth_token": item["auth_token"], "ct0": item["ct0"]})
+                    X_CLIENTS[idx] = client
+                await asyncio.wait_for(client.search_tweet("Rajasthan", "Latest", count=3), timeout=14)
+                _mark_cookie_ok(idx, item)
+            except Exception as e:
+                X_CLIENTS.pop(idx, None)
+                _mark_cookie_fail(idx, item, e)
+
+    await asyncio.gather(*(probe(i, c) for i, c in enumerate(pool)), return_exceptions=True)
+    return {"ok": True, "x_pool": get_x_pool_report()}
+
+
+@app.get("/api/admin/export.xlsx")
+async def admin_export_xlsx(
+    date: str = Query(default=""),
+    email: str = Query(default=""),
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    today_str = datetime.now(IST).strftime("%Y-%m-%d")
+    dw = validate_date(date, today_str)
+    target_date = dw[0] if dw else today_str
+    await ensure_audit_loaded(target_date)
+    ds = _build_admin_dataset(target_date, filter_email=email, filter_action="ALL")
+
+    sheet1 = [[
+        "Name", "Email", "Team / Role", "Status", "Online Now", "Signup Date (IST)",
+        "Last Login (IST)", "Last Active (IST)", "Total Logins",
+        f"Active Mins ({target_date})", "Total Active Mins", f"Actions ({target_date})",
+        "Total Searches/Filters", "Links Opened", "AI Suggestions", "AI Guardrail Conflicts",
+        "Exports / Briefs", "Last Device", "Last IP",
+    ]]
+    for u in ds["users"]:
+        sheet1.append([
+            u["name"], u["email"], u["role"] or "-", "BLOCKED" if u["blocked"] else ("ADMIN" if u["is_admin"] else "ACTIVE"),
+            "ONLINE" if u["online"] else "OFFLINE", u["created_at"], u["last_login"], u["last_active"],
+            u["login_count"], u["active_mins_day"], u["total_active_mins"], u["actions_day"],
+            u["searches_total"], u["links_total"], u["ai_marks_total"], u["ai_conflicts"],
+            u["exports_total"], u["last_device"], u["last_ip"],
+        ])
+
+    sheet2 = [["Date", "Time (IST)", "User Name", "Email", "Team / Role", "Action", "Details", "AI Conflict Flag", "Device", "IP"]]
+    for ev in ds["logs"]:
+        sheet2.append([
+            ev.get("date", target_date), ev.get("time_ist", ""), ev.get("name", ""), ev.get("email", ""),
+            ev.get("role", ""), ev.get("action", ""), ev.get("detail", ""),
+            "YES (FLAGGED)" if ev.get("flagged") else "", ev.get("device", ""), ev.get("ip", ""),
+        ])
+
+    sheet3 = [["Category", "Keyword / Opened Link", "Count on " + target_date]]
+    for s in ds["top_searches"]:
+        sheet3.append(["Top Search / Filter", s["term"], s["count"]])
+    for l in ds["top_links"]:
+        sheet3.append(["Most Opened Post/Link", l["item"], l["count"]])
+
+    xp = ds.get("x_pool") or get_x_pool_report()
+    sheet4 = [[
+        "Slot", "Env Variable", "Masked Token", "Status", "Cooldown Left (s)",
+        "Refreshes At (IST)", "OK Calls", "Failed Calls", "429 Rate Limits",
+        "Last Used (IST)", "Last Error",
+    ]]
+    for c in xp.get("cookies", []):
+        sheet4.append([
+            f"Account #{c['slot']}", c["env"], c["masked"], c["status"],
+            c["cooldown_remaining_s"], c["refresh_at_ist"], c["calls_ok"],
+            c["calls_fail"], c["rate_limits"], c["last_used_str"], c["last_err"],
+        ])
+
+    xlsx = build_xlsx_bytes([
+        ("Team Summary", sheet1),
+        ("Activity Log", sheet2),
+        ("Top Searches & Links", sheet3),
+        ("Twitter API Pool", sheet4),
+    ])
+    fname = f"CIU_Watch_Team_Report_{target_date}.xlsx"
+    return Response(
+        content=xlsx,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+# ============================================================================
+# CACHE HELPER & SMART SPLIT X (TWITTER) FETCHERS
+# ============================================================================
 async def _bg_refresh(key: str, factory: Callable[[], Awaitable[Any]], lock: asyncio.Lock):
     async with lock:
         try:
@@ -1195,17 +1980,174 @@ async def swr(key: str, ttl: float, factory: Callable[[], Awaitable[Any]], force
         return val
 
 
-# ============================================================================
-# X (TWITTER) FETCHERS — SMART SPACE/NO-SPACE EXPANDED QUERIES + BACKFILL
-# ============================================================================
-def get_cookie_pool():
-    pool = []
-    for s in ["", "_2", "_3"]:
-        auth = os.getenv(f"X_AUTH_TOKEN{s}", "").strip().strip('"').strip("'")
-        ct0 = os.getenv(f"X_CT0{s}", "").strip().strip('"').strip("'")
-        if auth and ct0:
-            pool.append({"auth_token": auth, "ct0": ct0})
+def get_cookie_pool() -> List[Dict[str, Any]]:
+    """
+    Loads up to 30+ Twitter (X) cookie accounts seamlessly from:
+      1) X_AUTH_TOKEN / X_CT0, X_AUTH_TOKEN_2 / X_CT0_2 ... X_AUTH_TOKEN_30 / X_CT0_30
+      2) Optional bulk X_COOKIES_JSON = [{"auth_token":"...","ct0":"..."}, ...]
+      3) Optional bulk X_COOKIES_LIST = "auth1:ct0_1;auth2:ct0_2"
+    """
+    pool: List[Dict[str, Any]] = []
+    seen_auth: Set[str] = set()
+
+    def _add(auth: str, ct0: str, env_name: str):
+        auth = (auth or "").strip().strip('"').strip("'")
+        ct0 = (ct0 or "").strip().strip('"').strip("'")
+        if not auth or not ct0 or auth in seen_auth:
+            return
+        seen_auth.add(auth)
+        masked = f"{auth[:4]}...{auth[-4:]}" if len(auth) > 10 else "****"
+        pool.append({"slot": len(pool) + 1, "env": env_name, "auth_token": auth, "ct0": ct0, "masked": masked})
+
+    suffixes = [""] + [f"_{i}" for i in range(2, 31)]
+    for s in suffixes:
+        _add(os.getenv(f"X_AUTH_TOKEN{s}", ""), os.getenv(f"X_CT0{s}", ""), f"X_AUTH_TOKEN{s}")
+
+    raw_json = os.getenv("X_COOKIES_JSON", "").strip()
+    if raw_json:
+        try:
+            arr = json.loads(raw_json)
+            if isinstance(arr, list):
+                for j_i, row in enumerate(arr, start=1):
+                    if isinstance(row, dict):
+                        _add(row.get("auth_token", ""), row.get("ct0", ""), f"X_COOKIES_JSON[{j_i}]")
+        except Exception as e:
+            log.warning("X_COOKIES_JSON parse fail: %s", e)
+
+    raw_list = os.getenv("X_COOKIES_LIST", "").strip()
+    if raw_list:
+        for l_i, part in enumerate(re.split(r"[;\n]+", raw_list), start=1):
+            part = part.strip()
+            if ":" in part:
+                a, c = part.split(":", 1)
+                _add(a, c, f"X_COOKIES_LIST[{l_i}]")
+            elif "|" in part:
+                a, c = part.split("|", 1)
+                _add(a, c, f"X_COOKIES_LIST[{l_i}]")
     return pool
+
+
+def _cookie_stat(idx: int, item: Dict[str, Any]) -> Dict[str, Any]:
+    st = X_POOL_STATS.setdefault(idx, {
+        "slot": item["slot"], "env": item["env"], "masked": item["masked"],
+        "status": "IDLE", "calls_ok": 0, "calls_fail": 0, "rate_limits": 0, "auth_errors": 0,
+        "last_used": 0.0, "last_ok": 0.0, "last_err": "", "cooldown_until": 0.0, "cooldown_reason": "",
+    })
+    st["slot"], st["env"], st["masked"] = item["slot"], item["env"], item["masked"]
+    return st
+
+
+def _mark_cookie_ok(idx: int, item: Dict[str, Any]):
+    now = time.time()
+    X_COOLDOWN.pop(idx, None)
+    st = _cookie_stat(idx, item)
+    st["status"] = "ACTIVE"
+    st["calls_ok"] = int(st.get("calls_ok", 0)) + 1
+    st["last_used"] = now
+    st["last_ok"] = now
+    st["last_err"] = ""
+    st["cooldown_until"] = 0.0
+    st["cooldown_reason"] = ""
+
+
+def _mark_cookie_fail(idx: int, item: Dict[str, Any], err: Any):
+    now = time.time()
+    msg = (str(err) or repr(err)).strip()
+    low = msg.lower()
+    is_rl = ("429" in low) or ("rate" in low) or ("too many" in low)
+    is_dead = any(k in low for k in ("401", "403", "unauthorized", "forbidden", "could not authenticate", "suspended", "locked", "invalid", "expired", "bad token"))
+    st = _cookie_stat(idx, item)
+    st["calls_fail"] = int(st.get("calls_fail", 0)) + 1
+    st["last_used"] = now
+    st["last_err"] = msg[:160]
+    if is_rl:
+        cd = 900  # Twitter standard 15-minute rate-limit window
+        st["rate_limits"] = int(st.get("rate_limits", 0)) + 1
+        st["status"] = "COOLDOWN"
+        st["cooldown_until"] = now + cd
+        st["cooldown_reason"] = "429 Rate Limit (15m reset)"
+        X_COOLDOWN[idx] = (now + cd, True)
+    elif is_dead:
+        cd = 3600  # 60m backoff for dead/expired cookies
+        st["auth_errors"] = int(st.get("auth_errors", 0)) + 1
+        st["status"] = "DEAD"
+        st["cooldown_until"] = now + cd
+        st["cooldown_reason"] = "Cookie expired / Auth failed"
+        X_COOLDOWN[idx] = (now + cd, True)
+    else:
+        cd = 60
+        st["status"] = "ERROR"
+        st["cooldown_until"] = now + cd
+        st["cooldown_reason"] = "Temp error (60s retry)"
+        X_COOLDOWN[idx] = (now + cd, False)
+
+
+def get_x_pool_report() -> Dict[str, Any]:
+    pool = get_cookie_pool()
+    now = time.time()
+    rows = []
+    working = cooling = temp_err = dead = 0
+    total_ok = total_fail = total_429 = 0
+    earliest_cd = 0.0
+
+    for idx, item in enumerate(pool):
+        st = _cookie_stat(idx, item)
+        cd_until = float(st.get("cooldown_until", 0.0))
+        rem = max(0, int(cd_until - now))
+        eff_status = st.get("status", "IDLE")
+        if rem == 0 and eff_status in ("COOLDOWN", "ERROR"):
+            eff_status = "ACTIVE" if st.get("calls_ok", 0) > 0 else "IDLE"
+        if eff_status in ("ACTIVE", "IDLE"):
+            working += 1
+        elif eff_status == "COOLDOWN":
+            cooling += 1
+            if cd_until > now and (earliest_cd == 0.0 or cd_until < earliest_cd):
+                earliest_cd = cd_until
+        elif eff_status == "DEAD":
+            dead += 1
+        else:
+            temp_err += 1
+            if cd_until > now and (earliest_cd == 0.0 or cd_until < earliest_cd):
+                earliest_cd = cd_until
+
+        total_ok += int(st.get("calls_ok", 0))
+        total_fail += int(st.get("calls_fail", 0))
+        total_429 += int(st.get("rate_limits", 0))
+
+        rows.append({
+            "slot": item["slot"], "env": item["env"], "masked": item["masked"],
+            "status": eff_status, "cooldown_remaining_s": rem,
+            "refresh_at_ist": datetime.fromtimestamp(cd_until, tz=IST).strftime("%I:%M:%S %p") if rem > 0 else "Ready Now",
+            "cooldown_reason": st.get("cooldown_reason", "") if rem > 0 else "",
+            "calls_ok": int(st.get("calls_ok", 0)), "calls_fail": int(st.get("calls_fail", 0)),
+            "rate_limits": int(st.get("rate_limits", 0)), "auth_errors": int(st.get("auth_errors", 0)),
+            "last_used_str": _fmt_ist(st.get("last_used", 0)),
+            "last_ok_str": _fmt_ist(st.get("last_ok", 0)),
+            "last_err": st.get("last_err", ""),
+        })
+
+    tot_calls = total_ok + total_fail
+    next_bg_s = max(0, int(NEXT_BG_COLLECT_TS - now)) if NEXT_BG_COLLECT_TS > now else 0
+    next_cd_s = max(0, int(earliest_cd - now)) if earliest_cd > now else 0
+
+    return {
+        "server_time": now,
+        "total": len(pool),
+        "working": working,
+        "cooling_down": cooling,
+        "temp_error": temp_err,
+        "dead": dead,
+        "total_ok": total_ok,
+        "total_fail": total_fail,
+        "total_429": total_429,
+        "success_rate_pct": round((total_ok / tot_calls) * 100, 1) if tot_calls else 100.0,
+        "next_cookie_refresh_s": next_cd_s,
+        "next_cookie_refresh_ist": datetime.fromtimestamp(earliest_cd, tz=IST).strftime("%I:%M:%S %p IST") if earliest_cd > now else "All Ready",
+        "bg_interval_s": BG_COLLECT_INTERVAL,
+        "next_bg_scan_s": next_bg_s,
+        "last_bg_scan_ist": _fmt_ist(LAST_BG_COLLECT_TS),
+        "cookies": rows,
+    }
 
 
 def _fmt_x_term(t: str) -> str:
@@ -1213,36 +2155,48 @@ def _fmt_x_term(t: str) -> str:
     return f'"{t}"' if " " in t else t
 
 
-def build_x_query(kw: List[str], date_window: Optional[Tuple[str, str]], raw_terms: bool = False) -> str:
+def build_x_queries_split(kw: List[str], date_window: Optional[Tuple[str, str]]) -> List[str]:
     """
-    Expands every keyword with spaced/joined/alias variants (e.g. Bhajanlal -> Bhajanlal OR "Bhajan Lal" OR भजनलाल)
-    while staying safely inside Twitter's 450-char search query limit.
+    Splits focused specific keywords (Bhajanlal, RajCMO, zila pramukh, paper leak) from broad noisy geo
+    terms (jaipur, rajasthan) so broad terms NEVER crowd out specific tweets on X search!
     """
-    if raw_terms:
-        joined = " OR ".join(kw)
-    else:
-        seen_terms: Set[str] = set()
-        # Round-robin across keywords: pass 0 = exact terms, pass 1 = primary spaced/joined variant, pass 2 = alias
-        buckets = [expand_keyword_variants(k, include_bilingual=True, max_variants=3) for k in kw[:7]]
+    focused = [k for k in kw[:8] if compact_text(k) not in BROAD_GEO_COMPACT]
+    broad = [k for k in kw[:8] if compact_text(k) in BROAD_GEO_COMPACT]
+
+    def _pack(term_list: List[str], max_terms: int = 10) -> str:
+        seen_t: Set[str] = set()
+        buckets = [expand_keyword_variants(k, include_bilingual=True, max_variants=3) for k in term_list]
         chosen: List[str] = []
-        budget = 390
+        budget = 340
         for depth in range(3):
             for b in buckets:
-                if depth >= len(b):
+                if depth >= len(b) or len(chosen) >= max_terms:
                     continue
                 tok = _fmt_x_term(b[depth])
-                low_key = tok.lower()
-                if low_key in seen_terms:
+                lk = tok.lower()
+                if lk in seen_t:
                     continue
-                extra_len = len(tok) + (4 if chosen else 0)
-                if budget - extra_len < 0:
+                extra = len(tok) + (4 if chosen else 0)
+                if budget - extra < 0:
                     continue
-                seen_terms.add(low_key)
+                seen_t.add(lk)
                 chosen.append(tok)
-                budget -= extra_len
-        joined = " OR ".join(chosen) if chosen else "Rajasthan"
-    q = f"({joined}) -filter:retweets"
-    return f"{q} since:{date_window[0]} until:{date_window[1]}" if date_window else q
+                budget -= extra
+        if not chosen:
+            return ""
+        q = f"({' OR '.join(chosen)}) -filter:retweets"
+        return f"{q} since:{date_window[0]} until:{date_window[1]}" if date_window else q
+
+    queries: List[str] = []
+    if focused:
+        q1 = _pack(focused, max_terms=10)
+        if q1:
+            queries.append(q1)
+    if broad:
+        q2 = _pack(broad, max_terms=4)
+        if q2:
+            queries.append(q2)
+    return queries or [f"(Rajasthan) -filter:retweets"]
 
 
 def parse_tweets(tweets, kw: List[str]) -> List[Dict[str, Any]]:
@@ -1263,15 +2217,15 @@ def parse_tweets(tweets, kw: List[str]) -> List[Dict[str, Any]]:
     return out
 
 
-async def x_search(kw: List[str], date_window: Optional[Tuple[str, str]], count: int,
-                   force: bool = False, raw_terms: bool = False, extra_pages: int = 0):
+async def x_search_query(q: str, kw: List[str], count: int, force: bool = False, extra_pages: int = 0):
     global cookie_turn
     pool = get_cookie_pool()
     if not pool:
         raise RuntimeError("no_cookies")
-    q, n, last_err, now = build_x_query(kw, date_window, raw_terms=raw_terms), len(pool), None, time.time()
+    n, last_err, now = len(pool), None, time.time()
     for step in range(n):
         idx = (cookie_turn + step) % n
+        item = pool[idx]
         cd_until, is_rl = X_COOLDOWN.get(idx, (0.0, False))
         if cd_until > now and (is_rl or not force):
             continue
@@ -1279,7 +2233,7 @@ async def x_search(kw: List[str], date_window: Optional[Tuple[str, str]], count:
             client = X_CLIENTS.get(idx)
             if client is None:
                 client = Client("en-US")
-                client.set_cookies(pool[idx])
+                client.set_cookies({"auth_token": item["auth_token"], "ct0": item["ct0"]})
                 X_CLIENTS[idx] = client
             res = await asyncio.wait_for(client.search_tweet(q, "Latest", count=count), timeout=20)
             items = parse_tweets(res, kw)
@@ -1297,17 +2251,40 @@ async def x_search(kw: List[str], date_window: Optional[Tuple[str, str]], count:
                     cur = nxt
                 except Exception:
                     break
-            X_COOLDOWN.pop(idx, None)
-            cookie_turn = idx + 1
+            _mark_cookie_ok(idx, item)
+            cookie_turn = (idx + 1) % n
             return items
         except Exception as e:
             last_err = e
             X_CLIENTS.pop(idx, None)
-            msg = (str(e) or repr(e)).lower()
-            is_rl = "429" in msg or "rate" in msg
-            X_COOLDOWN[idx] = (time.time() + (600 if is_rl else 45), is_rl)
-            log.warning("X account %d fail: %s", idx, msg[:120])
+            _mark_cookie_fail(idx, item, e)
+            log.warning("X account #%d (%s) fail: %s", item["slot"], item["env"], str(e)[:120])
     raise last_err or RuntimeError("Sab X accounts cooldown me hain")
+
+
+async def x_search(kw: List[str], date_window: Optional[Tuple[str, str]], count: int,
+                   force: bool = False, raw_terms: bool = False, extra_pages: int = 0):
+    if raw_terms:
+        joined = " OR ".join(kw)
+        q = f"({joined}) -filter:retweets"
+        if date_window:
+            q = f"{q} since:{date_window[0]} until:{date_window[1]}"
+        return await x_search_query(q, kw, count, force=force, extra_pages=extra_pages)
+
+    queries = build_x_queries_split(kw, date_window)
+    all_out: List[Dict[str, Any]] = []
+    last_err = None
+    for i, q in enumerate(queries):
+        try:
+            # Priority focused query gets full count + backfill; broad geo query gets capped count
+            c = count if i == 0 else min(15, count)
+            ep = extra_pages if i == 0 else 0
+            all_out.extend(await x_search_query(q, kw, c, force=force, extra_pages=ep))
+        except Exception as e:
+            last_err = e
+    if not all_out and last_err:
+        raise last_err
+    return all_out
 
 
 def all_recent_tweets(now_ts: float, hours_back: int = 24) -> List[Dict[str, Any]]:
@@ -1323,17 +2300,14 @@ def all_recent_media(now_ts: float, hours_back: int = 24) -> List[Dict[str, Any]
 
 
 def stored_tweets_for(kw: List[str], now_ts: float, include_leaders: bool = True) -> List[Dict[str, Any]]:
-    want = {k.lower() for k in kw[:7]}
-    rows = []
-    for t in all_recent_tweets(now_ts, hours_back=24):
-        if (
-            not t.get("kws")
-            or (want & set(t.get("kws", [])))
-            or (include_leaders and bool(t.get("leaders")))
-            or matches_any_keyword(f"{t.get('text', '')} {t.get('author', '')} {t.get('handle', '')}", kw[:7])
-        ):
-            rows.append(t)
-    return rows
+    want = {k.lower() for k in kw[:8]}
+    return [
+        t for t in all_recent_tweets(now_ts, hours_back=24)
+        if not t.get("kws")
+        or (want & set(t.get("kws", [])))
+        or (include_leaders and bool(t.get("leaders")))
+        or matches_any_keyword(f"{t.get('text', '')} {t.get('author', '')} {t.get('handle', '')}", kw[:8])
+    ]
 
 
 def _needs_today_backfill() -> bool:
@@ -1350,12 +2324,12 @@ def _needs_today_backfill() -> bool:
 async def get_x_live(kw: List[str], force: bool):
     if not get_cookie_pool():
         return [], "no_cookies", "Render Environment mein X_AUTH_TOKEN aur X_CT0 add karein"
-    key = "x:" + "|".join(sorted(k.lower() for k in kw[:7]))
+    key = "x:" + "|".join(sorted(k.lower() for k in kw[:8]))
 
     async def factory():
         try:
             do_bf = _needs_today_backfill()
-            items = await x_search(kw, None, 35 if do_bf else 25, force=force, extra_pages=2 if do_bf else 0)
+            items = await x_search(kw, None, 30 if do_bf else 22, force=force, extra_pages=2 if do_bf else 0)
             if do_bf:
                 _backfill_done_dates.add(datetime.now(IST).strftime("%Y-%m-%d"))
             ingest_items(items)
@@ -1365,7 +2339,7 @@ async def get_x_live(kw: List[str], force: bool):
             health_fail("X", e)
             return {"status": "warning", "error": f"X temporary error (purane tweets safe hain): {str(e)[:120]}"}
 
-    res = await swr(key, 45, factory, force=force, min_gap=15)
+    res = await swr(key, 45, factory, force=force, min_gap=12)
     return stored_tweets_for(kw, time.time(), include_leaders=True), res["status"], res["error"]
 
 
@@ -1375,7 +2349,7 @@ async def get_x_leaders_live(force: bool = False):
 
     async def factory():
         try:
-            items = await x_search(LEADER_X_QUERY_TERMS, None, 30, force=force, raw_terms=True, extra_pages=1 if _needs_today_backfill() else 0)
+            items = await x_search(LEADER_X_QUERY_TERMS, None, 28, force=force, raw_terms=True, extra_pages=1 if _needs_today_backfill() else 0)
             ingest_items(items)
             health_ok("X Leaders", len(items))
             return {"status": "live", "error": ""}
@@ -1383,7 +2357,7 @@ async def get_x_leaders_live(force: bool = False):
             health_fail("X Leaders", e)
             return {"status": "warning", "error": str(e)[:100]}
 
-    res = await swr("x:leaders_stream", 110, factory, force=force, min_gap=45)
+    res = await swr("x:leaders_stream", 100, factory, force=force, min_gap=18)
     rows = [t for t in all_recent_tweets(time.time(), hours_back=24) if t.get("leaders")]
     return rows, res["status"], res["error"]
 
@@ -1391,12 +2365,12 @@ async def get_x_leaders_live(force: bool = False):
 async def get_x_archive(kw: List[str], force: bool, date_window: Tuple[str, str]):
     if not get_cookie_pool():
         return [], "no_cookies", "Render Environment mein X_AUTH_TOKEN aur X_CT0 add karein"
-    key = f"xa:{'|'.join(sorted(k.lower() for k in kw[:7]))}:{date_window[0]}"
+    key = f"xa:{'|'.join(sorted(k.lower() for k in kw[:8]))}:{date_window[0]}"
 
     async def factory():
         prev = (CACHE.get(key) or {}).get("val", {}).get("items", [])
         try:
-            items = await x_search(kw, date_window, 40, force=force, extra_pages=1)
+            items = await x_search(kw, date_window, 35, force=force, extra_pages=1)
             ingest_items(items)
             health_ok("X", len(items))
             return {"items": items or prev, "status": "live", "error": ""}
@@ -1574,8 +2548,8 @@ def _find_item(item_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-@app.post("/api/feedback", dependencies=[Depends(require_key)])
-async def submit_feedback(req: FeedbackReq):
+@app.post("/api/feedback")
+async def submit_feedback(req: FeedbackReq, user: Dict[str, Any] = Depends(require_user)):
     target = req.target_sentiment.strip().lower()
     if target not in ("positive", "negative", "neutral"):
         raise HTTPException(400, "target_sentiment positive/negative/neutral hona chahiye")
@@ -1600,7 +2574,7 @@ async def submit_feedback(req: FeedbackReq):
         )
         return {"status": "warning", "requires_confirm": True, "base_label": base_label, "base_confidence": base_conf, "message": warn_msg}
 
-    ITEM_OVERRIDES[req.item_id] = {"sentiment": target, "by_user": True, "flagged": suspicious, "ts": time.time()}
+    ITEM_OVERRIDES[req.item_id] = {"sentiment": target, "by_user": user["email"], "flagged": suspicious, "ts": time.time()}
     if len(ITEM_OVERRIDES) > 600:
         for k in sorted(ITEM_OVERRIDES, key=lambda x: ITEM_OVERRIDES[x].get("ts", 0))[:100]:
             ITEM_OVERRIDES.pop(k, None)
@@ -1622,9 +2596,16 @@ async def submit_feedback(req: FeedbackReq):
         for wk in sorted(LEARNED_LEXICON, key=lambda k: LEARNED_LEXICON[k].get("samples", 0))[:100]:
             LEARNED_LEXICON.pop(wk, None)
 
-    FEEDBACK_LOG.append({"ts": time.time(), "item_id": req.item_id, "snippet": text[:100], "from": base_label, "to": target, "flagged": suspicious, "tokens": learned_tokens[:4]})
+    FEEDBACK_LOG.append({"ts": time.time(), "item_id": req.item_id, "by": user["email"], "snippet": text[:100], "from": base_label, "to": target, "flagged": suspicious, "tokens": learned_tokens[:4]})
     if len(FEEDBACK_LOG) > 100:
         del FEEDBACK_LOG[:-100]
+
+    # Silently log who marked what in hidden audit log!
+    record_user_event(
+        user["email"], "AI_FEEDBACK",
+        f"{base_label.upper()} -> {target.upper()} | {text[:110]}",
+        ip=user["ip"], device=user["device"], meta={"flagged": suspicious},
+    )
 
     reevaluate_all_stores()
     mark_meta_dirty()
@@ -1640,25 +2621,33 @@ async def submit_feedback(req: FeedbackReq):
     }
 
 
-@app.get("/api/learning", dependencies=[Depends(require_key)])
-async def get_learning_stats():
+@app.get("/api/learning")
+async def get_learning_stats(user: Dict[str, Any] = Depends(require_user)):
     top_tokens = sorted(
         [{"token": k, **v} for k, v in LEARNED_LEXICON.items() if v.get("samples", 0) > 0],
         key=lambda x: (x["samples"], x["positive"] + x["negative"] + x["neutral"]), reverse=True,
     )[:40]
+    recent = []
+    for f in reversed(FEEDBACK_LOG[-20:]):
+        # Hide other users' email from non-admins
+        row = {k: v for k, v in f.items() if k != "by"}
+        if user["is_admin"] and f.get("by"):
+            row["by"] = f["by"]
+        recent.append(row)
     return {
         "total_learned_tokens": len(LEARNED_LEXICON),
         "total_overrides": len(ITEM_OVERRIDES),
         "last_self_tune": LAST_SELF_TUNE_TS,
         "saved_days": sorted(DAY_STORES.keys(), reverse=True),
         "top_tokens": top_tokens,
-        "recent_feedback": list(reversed(FEEDBACK_LOG[-20:])),
+        "recent_feedback": recent,
     }
 
 
-@app.delete("/api/learning/{token}", dependencies=[Depends(require_key)])
-async def delete_learned_token(token: str):
+@app.delete("/api/learning/{token}")
+async def delete_learned_token(token: str, user: Dict[str, Any] = Depends(require_user)):
     LEARNED_LEXICON.pop(token.lower().strip(), None)
+    record_user_event(user["email"], "AI_FEEDBACK", f"Removed learned token: {token}", ip=user["ip"], device=user["device"])
     reevaluate_all_stores()
     mark_meta_dirty()
     asyncio.create_task(save_state())
@@ -1676,8 +2665,8 @@ class ManualPost(BaseModel):
     shares: int = 0
 
 
-@app.post("/api/manual", dependencies=[Depends(require_key)])
-async def add_manual(p: ManualPost):
+@app.post("/api/manual")
+async def add_manual(p: ManualPost, user: Dict[str, Any] = Depends(require_user)):
     plat = p.platform.upper().strip()
     if plat not in ("FACEBOOK", "INSTAGRAM", "OTHER"):
         raise HTTPException(400, "platform FACEBOOK/INSTAGRAM/OTHER hona chahiye")
@@ -1698,14 +2687,16 @@ async def add_manual(p: ManualPost):
         for k in sorted(MANUAL_STORE, key=lambda x: MANUAL_STORE[x]["ts"])[:50]:
             MANUAL_STORE.pop(k, None)
     ingest_items([item])
+    record_user_event(user["email"], "MANUAL_POST", f"[{plat}] {author}: {text[:100]}", ip=user["ip"], device=user["device"])
     mark_meta_dirty()
     asyncio.create_task(save_state())
     return item
 
 
-@app.delete("/api/manual/{item_id}", dependencies=[Depends(require_key)])
-async def delete_manual(item_id: str):
+@app.delete("/api/manual/{item_id}")
+async def delete_manual(item_id: str, user: Dict[str, Any] = Depends(require_user)):
     MANUAL_STORE.pop(item_id, None)
+    record_user_event(user["email"], "MANUAL_POST", f"Deleted manual post {item_id}", ip=user["ip"], device=user["device"])
     mark_meta_dirty()
     asyncio.create_task(save_state())
     return {"ok": True}
@@ -1723,16 +2714,11 @@ async def health():
 
 @app.get("/api/ping")
 async def ping():
-    return {"auth_required": bool(ACCESS_KEY)}
+    return {"auth_required": True, "auth_mode": "email_otp", "otp_ready": bool((BREVO_API_KEY and OTP_FROM_EMAIL) or (SMTP_EMAIL and SMTP_APP_PASSWORD))}
 
 
-@app.get("/api/check", dependencies=[Depends(require_key)])
-async def check():
-    return {"ok": True}
-
-
-@app.get("/api/pulse", dependencies=[Depends(require_key)])
-async def pulse(since: float = Query(default=0.0), keywords: str = Query(default=",".join(DEFAULT_KEYWORDS))):
+@app.get("/api/pulse")
+async def pulse(since: float = Query(default=0.0), keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), user: Dict[str, Any] = Depends(require_user)):
     now_ts = time.time()
     x_items = stored_tweets_for(sanitize_keywords(keywords) or DEFAULT_KEYWORDS, now_ts, include_leaders=True)
     new_x = sum(1 for it in x_items if it.get("ingested_at", it.get("ts", 0)) > since)
@@ -1743,12 +2729,13 @@ async def pulse(since: float = Query(default=0.0), keywords: str = Query(default
     return {"server_time": now_ts, "new_x": new_x, "new_media": new_media, "new_total": new_x + new_media}
 
 
-@app.get("/api/custom-graph", dependencies=[Depends(require_key)])
+@app.get("/api/custom-graph")
 async def custom_graph(
     q: str = Query(default=""),
     source: str = Query(default="ALL"),
     leader: str = Query(default=""),
     date: str = Query(default=""),
+    user: Dict[str, Any] = Depends(require_user),
 ):
     now_ist = datetime.now(IST)
     today_str = now_ist.strftime("%Y-%m-%d")
@@ -1773,6 +2760,8 @@ async def custom_graph(
             matched += 1
             s = rec.get("sentiment", "neutral")
             (pos if s == "positive" else (neg if s == "negative" else neu))[h] += 1
+    if q_clean or ld_f:
+        record_user_event(user["email"], "CUSTOM_GRAPH", f"q={q_clean or ld_f} ({src_f}, {target_date}) -> {matched} matches", ip=user["ip"], device=user["device"])
     return {
         "matched": matched,
         "totals": {"positive": sum(pos.values()), "negative": sum(neg.values()), "neutral": sum(neu.values())},
@@ -1788,8 +2777,13 @@ def crisis_score(items: List[Dict[str, Any]], now_ts: float, is_archive: bool) -
     return int(round(100 * (0.55 * (neg / len(pool)) + 0.45 * min(1.0, neg / 15))))
 
 
-@app.get("/api/feed", dependencies=[Depends(require_key)])
-async def api_feed(keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), force: bool = Query(default=False), date: str = Query(default="")):
+@app.get("/api/feed")
+async def api_feed(
+    keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)),
+    force: bool = Query(default=False),
+    date: str = Query(default=""),
+    user: Dict[str, Any] = Depends(require_user),
+):
     kw_list = sanitize_keywords(keywords) or DEFAULT_KEYWORDS
     now_ist = datetime.now(IST)
     now_ts, today_str = now_ist.timestamp(), now_ist.strftime("%Y-%m-%d")
@@ -1815,8 +2809,9 @@ async def api_feed(keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), fo
         x_ld_items = saved_x
         media_pool = saved_media + fresh_news + [m for m in MANUAL_STORE.values() if m["date_ist"] == active_date]
     else:
+        # On manual Scan Now (force=True), ALSO force-refresh Leaders stream!
         x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv = await asyncio.gather(
-            get_x_live(kw_list, force), get_x_leaders_live(False),
+            get_x_live(kw_list, force), get_x_leaders_live(force),
             get_news(kw_list, "en", None, force), get_news(kw_list, "hi", None, force),
             get_papers(force), get_youtube(force), get_extra(force), get_tv(force),
         )
@@ -2023,3 +3018,405 @@ async def api_feed(keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), fo
         "accounts": accounts_list, "handles": handles_list[:200], "leaders": leaders_list,
         "sources": sources, "live_tv": live_tv, "items": deduped,
     }
+
+
+
+# ============================================================================
+# TRENDING ENGINE: INDIA TRENDING vs RAJASTHAN SPECIFIC TRENDING (SEPARATE!)
+# ============================================================================
+RAJASTHAN_TREND_TERMS = [
+    "rajasthan", "jaipur", "jodhpur", "udaipur", "kota", "ajmer", "bikaner", "bharatpur", "sikar",
+    "alwar", "barmer", "nagaur", "jhunjhunu", "bhilwara", "pali", "dausa", "churu", "ganganagar",
+    "hanumangarh", "chittorgarh", "banswara", "jaisalmer", "tonk", "karauli", "dholpur", "jhalawar",
+    "sawai madhopur", "bhajanlal", "bhajan lal", "rajcmo", "gehlot", "sachin pilot", "dotasra",
+    "diya kumari", "bairwa", "vasundhara", "kirodi", "jully", "beniwal", "dilawar", "rathore",
+    "shekhawat", "rajkumar roat", "rpsc", "reet", "rssb", "rsmssb", "jda", "ercp", "marwar",
+    "mewar", "shekhawati", "hadoti", "dhundhar", "bjp4rajasthan", "incrajasthan", "ras ", "si bharti",
+    "राजस्थान", "जयपुर", "जोधपुर", "उदयपुर", "कोटा", "अजमेर", "बीकानेर", "भरतपुर", "सीकर", "अलवर",
+    "बाड़मेर", "नागौर", "भजनलाल", "भजन लाल", "गहलोत", "पायलट", "डोटासरा", "दिया कुमारी", "वसुंधरा",
+    "किरोड़ी", "बेनीवाल", "जूली", "दिलावर", "मारवाड़", "मेवाड़", "शेखावाटी", "हाड़ौती", "पेपर लीक",
+]
+RAJASTHAN_TREND_RX = compile_terms(RAJASTHAN_TREND_TERMS, full=False)
+
+
+def _is_rajasthan_trend(text: str) -> bool:
+    return bool(RAJASTHAN_TREND_RX.search((text or "").lower()))
+
+
+async def _fetch_twikit_trends() -> List[Dict[str, Any]]:
+    global cookie_turn
+    pool = get_cookie_pool()
+    if not pool:
+        return []
+    n, now = len(pool), time.time()
+    for step in range(min(n, 4)):
+        idx = (cookie_turn + step) % n
+        item = pool[idx]
+        cd_until, _ = X_COOLDOWN.get(idx, (0.0, False))
+        if cd_until > now:
+            continue
+        try:
+            client = X_CLIENTS.get(idx)
+            if client is None:
+                client = Client("en-US")
+                client.set_cookies({"auth_token": item["auth_token"], "ct0": item["ct0"]})
+                X_CLIENTS[idx] = client
+            if not hasattr(client, "get_trends"):
+                return []
+            tr_list = await asyncio.wait_for(client.get_trends("trending"), timeout=14)
+            out = []
+            for t in (tr_list or [])[:30]:
+                name = clean_text(getattr(t, "name", "") or "")
+                if not name:
+                    continue
+                cnt_raw = getattr(t, "tweets_count", None) or getattr(t, "tweet_volume", None) or ""
+                ctx = clean_text(getattr(t, "domain_context", "") or "")
+                out.append({
+                    "name": name, "volume": str(cnt_raw) if cnt_raw else "",
+                    "context": ctx, "source": "X India",
+                    "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
+                })
+            _mark_cookie_ok(idx, item)
+            cookie_turn = (idx + 1) % n
+            return out
+        except Exception as e:
+            X_CLIENTS.pop(idx, None)
+            _mark_cookie_fail(idx, item, e)
+    return []
+
+
+async def _fetch_trends24(slug: str, source_label: str) -> List[Dict[str, Any]]:
+    url = f"https://trends24.in/{slug.strip('/')}/"
+    try:
+        r = await HTTP.get(url, headers=HEADERS, timeout=9)
+        if r.status_code != 200:
+            return []
+        body = r.text
+        m = re.search(r'<ol[^>]*class="[^"]*trend-card__list[^"]*"[^>]*>(.*?)</ol>', body, re.S | re.I)
+        block = m.group(1) if m else body[:25000]
+        out: List[Dict[str, Any]] = []
+        seen: Set[str] = set()
+        for li in re.findall(r"<li[^>]*>(.*?)</li>", block, re.S | re.I)[:30]:
+            am = re.search(r'<a[^>]*>(.*?)</a>', li, re.S | re.I)
+            if not am:
+                continue
+            name = clean_text(am.group(1))
+            if not name or len(name) > 80 or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            vm = re.search(r'class="[^"]*tweet-count[^"]*"[^>]*>(.*?)</span>', li, re.S | re.I)
+            vol = clean_text(vm.group(1)) if vm else ""
+            out.append({
+                "name": name, "volume": vol, "context": "", "source": source_label,
+                "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
+            })
+        if out:
+            health_ok(f"Trends {source_label}", len(out))
+        return out
+    except Exception as e:
+        health_fail(f"Trends {source_label}", e)
+        return []
+
+
+async def _fetch_google_trends_india() -> List[Dict[str, Any]]:
+    url = "https://trends.google.com/trending/rss?geo=IN"
+    try:
+        r = await HTTP.get(url, headers=HEADERS, timeout=9)
+        r.raise_for_status()
+        xml_txt = r.text
+        out: List[Dict[str, Any]] = []
+        for it in re.findall(r"<item>(.*?)</item>", xml_txt, re.S)[:25]:
+            tm = re.search(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", it, re.S)
+            if not tm:
+                continue
+            name = clean_text(tm.group(1))
+            if not name:
+                continue
+            vm = re.search(r"<ht:approx_traffic>(.*?)</ht:approx_traffic>", it, re.S)
+            nm = re.search(r"<ht:news_item_title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</ht:news_item_title>", it, re.S)
+            vol = clean_text(vm.group(1)) if vm else ""
+            ctx = clean_text(nm.group(1))[:110] if nm else ""
+            out.append({
+                "name": name, "volume": vol, "context": ctx, "source": "Google Trends IN",
+                "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
+            })
+        if out:
+            health_ok("Google Trends IN", len(out))
+        return out
+    except Exception as e:
+        health_fail("Google Trends IN", e)
+        return []
+
+
+def _extract_live_rajasthan_buzz() -> List[Dict[str, Any]]:
+    now_ts = time.time()
+    recent = all_recent_tweets(now_ts, hours_back=12) + all_recent_media(now_ts, hours_back=12)
+    tag_rx = re.compile(r"#[\w\u0900-\u097F]{2,36}")
+    stats: Dict[str, Dict[str, Any]] = {}
+
+    for it in recent:
+        s = it.get("sentiment", "neutral")
+        src = it.get("source", "NEWS")
+        found = set(tag_rx.findall(it.get("text", "")))
+        for raw_tg in found:
+            key = raw_tg.lower()
+            rec = stats.setdefault(key, {"name": raw_tg, "count": 0, "x_count": 0, "positive": 0, "negative": 0, "neutral": 0})
+            rec["count"] += 1
+            if src == "X":
+                rec["x_count"] += 1
+            rec[s] += 1
+
+    ranked = sorted(stats.values(), key=lambda x: (x["x_count"], x["count"]), reverse=True)[:18]
+    out = []
+    for r in ranked:
+        out.append({
+            "name": r["name"],
+            "volume": f"{r['count']} posts ({r['x_count']} X)",
+            "context": f"+{r['positive']} Pos · -{r['negative']} Neg · ○{r['neutral']} Neu",
+            "source": "Live RJ Radar",
+            "positive": r["positive"], "negative": r["negative"], "neutral": r["neutral"],
+            "is_rajasthan": True,
+            "url": f"https://x.com/search?q={urllib.parse.quote(r['name'])}&f=live",
+        })
+    return out
+
+
+async def get_trending_data(force: bool = False) -> Dict[str, Any]:
+    async def factory():
+        x_in, t24_in, t24_jpr, g_in = await asyncio.gather(
+            _fetch_twikit_trends(),
+            _fetch_trends24("india", "X India"),
+            _fetch_trends24("india/jaipur", "X Jaipur"),
+            _fetch_google_trends_india(),
+            return_exceptions=True,
+        )
+        x_in = x_in if isinstance(x_in, list) else []
+        t24_in = t24_in if isinstance(t24_in, list) else []
+        t24_jpr = t24_jpr if isinstance(t24_jpr, list) else []
+        g_in = g_in if isinstance(g_in, list) else []
+
+        india_list: List[Dict[str, Any]] = []
+        seen_in: Set[str] = set()
+        for row in (x_in + t24_in + g_in):
+            k = compact_text(row["name"])
+            if not k or k in seen_in:
+                continue
+            seen_in.add(k)
+            is_rj = _is_rajasthan_trend(row["name"] + " " + row.get("context", ""))
+            india_list.append({**row, "rank": len(india_list) + 1, "is_rajasthan": is_rj})
+            if len(india_list) >= 30:
+                break
+
+        rj_list: List[Dict[str, Any]] = []
+        seen_rj: Set[str] = set()
+
+        def _push_rj(row: Dict[str, Any], src_override: Optional[str] = None):
+            k = compact_text(row["name"])
+            if not k or k in seen_rj:
+                return
+            seen_rj.add(k)
+            item = dict(row)
+            if src_override:
+                item["source"] = src_override
+            item["rank"] = len(rj_list) + 1
+            item["is_rajasthan"] = True
+            rj_list.append(item)
+
+        for row in india_list:
+            if row.get("is_rajasthan"):
+                _push_rj(row, src_override=f"{row['source']} · RJ")
+
+        india_top10_keys = {compact_text(x["name"]) for x in india_list[:10]}
+        for row in t24_jpr:
+            if _is_rajasthan_trend(row["name"]) or compact_text(row["name"]) not in india_top10_keys:
+                _push_rj(row, src_override="X Jaipur / RJ")
+
+        for row in _extract_live_rajasthan_buzz():
+            _push_rj(row)
+
+        if len(rj_list) < 8:
+            recent = all_recent_tweets(time.time(), hours_back=12) + all_recent_media(time.time(), hours_back=12)
+            ld_cnt: Dict[str, int] = {}
+            for it in recent:
+                for lid in it.get("leaders") or []:
+                    ld_cnt[lid] = ld_cnt.get(lid, 0) + 1
+            ld_lookup = {ld["id"]: ld for ld in LEADERS_CONFIG}
+            for lid, cnt in sorted(ld_cnt.items(), key=lambda x: x[1], reverse=True)[:8]:
+                ld = ld_lookup.get(lid)
+                if ld:
+                    _push_rj({
+                        "name": ld["name"], "volume": f"{cnt} mentions (12h)",
+                        "context": f"{ld['role']} ({ld['handle']})", "source": "Live RJ Radar",
+                        "url": f"https://x.com/search?q={urllib.parse.quote(ld['name'])}&f=live",
+                    })
+
+        return {
+            "updated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M:%S %p IST"),
+            "india_trends": india_list[:25],
+            "rajasthan_trends": rj_list[:25],
+        }
+
+    return await swr("trending:in_rj", 180, factory, force=force, min_gap=30)
+
+
+@app.get("/api/trending")
+async def api_trending(force: bool = Query(default=False), user: Dict[str, Any] = Depends(require_user)):
+    return await get_trending_data(force=force)
+
+
+# ============================================================================
+# DEDICATED REALTIME HANDLE WATCHLIST (PER-USER PRIVATE + INSTANT NOTIFICATIONS)
+# ============================================================================
+def normalize_x_handle(raw: str) -> str:
+    s = (raw or "").strip()
+    m = re.search(r"(?:twitter\.com|x\.com)/([A-Za-z0-9_]{1,20})", s, re.I)
+    if m:
+        s = m.group(1)
+    s = s.lstrip("@").strip()
+    s = re.sub(r"[^A-Za-z0-9_]", "", s)
+    return s[:20]
+
+
+def _store_watch_tweets(items: List[Dict[str, Any]]):
+    if not items:
+        return
+    ingest_items(items)
+    for it in items:
+        h = (it.get("handle") or "").lstrip("@").lower()
+        if not h:
+            continue
+        bucket = WATCH_CACHE.setdefault(h, {})
+        old = bucket.get(it["id"])
+        if old:
+            it["ingested_at"] = old.get("ingested_at", it["ingested_at"])
+        bucket[it["id"]] = it
+        if len(bucket) > 30:
+            for k in sorted(bucket, key=lambda x: bucket[x].get("ts", 0))[:len(bucket) - 30]:
+                bucket.pop(k, None)
+
+
+def _cached_tweets_for_handles(handles: List[str]) -> List[Dict[str, Any]]:
+    want = {h.lower() for h in handles if h}
+    if not want:
+        return []
+    seen: Set[str] = set()
+    out: List[Dict[str, Any]] = []
+    for h in want:
+        for it in (WATCH_CACHE.get(h) or {}).values():
+            if it["id"] not in seen:
+                seen.add(it["id"])
+                out.append(it)
+    for b in DAY_STORES.values():
+        for it in b["tweets"].values():
+            ih = (it.get("handle") or "").lstrip("@").lower()
+            if ih in want and it["id"] not in seen:
+                seen.add(it["id"])
+                out.append(it)
+    out.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    return out[:150]
+
+
+async def fetch_watchlist_handles(handles: List[str], force: bool = False) -> Tuple[List[Dict[str, Any]], str, str]:
+    clean_h = [normalize_x_handle(h).lower() for h in handles if normalize_x_handle(h)]
+    clean_h = list(dict.fromkeys(clean_h))
+    if not clean_h:
+        return [], "idle", ""
+    if not get_cookie_pool():
+        return _cached_tweets_for_handles(clean_h), "no_cookies", "Render Environment mein X cookies add karein."
+
+    key = "wl:" + "|".join(sorted(clean_h))
+
+    async def factory():
+        err_msg = ""
+        chunks = [clean_h[i:i + 6] for i in range(0, len(clean_h), 6)]
+        fetched_total = 0
+        for ch in chunks:
+            q = "(" + " OR ".join(f"from:{h}" for h in ch) + ") -filter:retweets"
+            try:
+                items = await x_search_query(q, ch, count=25, force=force, extra_pages=0)
+                _store_watch_tweets(items)
+                fetched_total += len(items)
+            except Exception as e:
+                err_msg = str(e)[:120]
+        if fetched_total > 0:
+            health_ok("X Handle Watch", fetched_total)
+            return {"status": "live", "error": ""}
+        return {"status": "warning" if err_msg else "live", "error": err_msg}
+
+    res = await swr(key, 25, factory, force=force, min_gap=10)
+    return _cached_tweets_for_handles(clean_h), res["status"], res["error"]
+
+
+class WatchlistAddReq(BaseModel):
+    handle: str
+
+
+@app.get("/api/watchlist")
+async def api_watchlist(
+    handle: str = Query(default=""),
+    force: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    u = USERS_DB.get(user["email"])
+    handles = list(u.get("watchlist") or []) if u else []
+    target_handles = handles
+    sel = normalize_x_handle(handle).lower()
+    if sel:
+        if sel in [h.lower() for h in handles]:
+            target_handles = [sel]
+        else:
+            target_handles = []
+
+    items, status, err = await fetch_watchlist_handles(target_handles, force=force)
+    counts_by_handle: Dict[str, int] = {h.lower(): 0 for h in handles}
+    for it in _cached_tweets_for_handles(handles):
+        ih = (it.get("handle") or "").lstrip("@").lower()
+        if ih in counts_by_handle:
+            counts_by_handle[ih] += 1
+
+    return {
+        "server_time": time.time(),
+        "updated_at": datetime.now(IST).strftime("%I:%M:%S %p IST"),
+        "handles": handles,
+        "selected_handle": sel,
+        "counts": counts_by_handle,
+        "status": status,
+        "error": err,
+        "items": items,
+    }
+
+
+@app.post("/api/watchlist/add")
+async def api_watchlist_add(req: WatchlistAddReq, user: Dict[str, Any] = Depends(require_user)):
+    h = normalize_x_handle(req.handle)
+    if len(h) < 2:
+        raise HTTPException(400, "Sahi Twitter handle daalein (jaise @BhajanlalBjp ya RajCMO).")
+    u = USERS_DB.get(user["email"])
+    if not u:
+        raise HTTPException(401, "user_not_found")
+    wl: List[str] = list(u.get("watchlist") or [])
+    if h.lower() not in [x.lower() for x in wl]:
+        if len(wl) >= 15:
+            raise HTTPException(400, "Ek user maximum 15 handles watch kar sakta hai.")
+        wl.insert(0, h)
+        u["watchlist"] = wl
+        mark_auth_dirty()
+        record_user_event(user["email"], "WATCHLIST", f"Added @{h}", ip=user["ip"], device=user["device"])
+        asyncio.create_task(save_state())
+
+    items, status, err = await fetch_watchlist_handles([h], force=True)
+    return {"ok": True, "handle": h, "handles": wl, "status": status, "error": err, "fetched": len(items)}
+
+
+@app.delete("/api/watchlist/{handle}")
+async def api_watchlist_delete(handle: str, user: Dict[str, Any] = Depends(require_user)):
+    h = normalize_x_handle(handle).lower()
+    u = USERS_DB.get(user["email"])
+    if not u:
+        raise HTTPException(401, "user_not_found")
+    wl = [x for x in (u.get("watchlist") or []) if x.lower() != h]
+    u["watchlist"] = wl
+    mark_auth_dirty()
+    record_user_event(user["email"], "WATCHLIST", f"Removed @{h}", ip=user["ip"], device=user["device"])
+    asyncio.create_task(save_state())
+    return {"ok": True, "handles": wl}
