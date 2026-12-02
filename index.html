@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="hi">
 <head>
@@ -53,24 +54,65 @@
       100% { box-shadow: 0 0 0 1px #1e293b; background: #0f172a; }
     }
     .new-flash { animation: flashNew 4s ease-out; }
-    .field { background: #020617; border: 1px solid #334155; border-radius: .5rem; padding: .42rem .65rem; font-size: .75rem; color: #fff; width: 100%; }
+    .field { background: #020617; border: 1px solid #334155; border-radius: .5rem; padding: .48rem .7rem; font-size: .78rem; color: #fff; width: 100%; }
     .field:focus { outline: none; border-color: #38bdf8; }
     .chip-toggle { transition: all 0.15s ease; }
   </style>
 </head>
 <body class="min-h-screen">
 
-  <!-- LOGIN -->
-  <div id="loginBox" class="fixed inset-0 z-[60] hidden bg-[#050914]/95 backdrop-blur flex items-center justify-center p-4">
-    <div class="glass-accent rounded-2xl p-6 w-full max-w-sm space-y-3">
-      <div class="flex items-center gap-2">
-        <span class="h-3 w-3 rounded-full bg-orange-500"></span>
-        <h2 class="text-lg font-extrabold text-white">CIU <span class="text-sky-400">WATCH</span></h2>
+  <!-- EMAIL OTP LOGIN GATE -->
+  <div id="loginBox" class="fixed inset-0 z-[60] bg-[#050914]/98 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="glass-accent rounded-2xl p-6 w-full max-w-md space-y-4">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <span class="h-3.5 w-3.5 rounded-full bg-sky-400 ring-4 ring-sky-400/20"></span>
+          <div>
+            <h2 class="text-xl font-extrabold tracking-wider text-white leading-none">CIU <span class="text-sky-400">WATCH</span></h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">Team Access · Email OTP Verification</p>
+          </div>
+        </div>
+        <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-bold">SECURE</span>
       </div>
-      <p class="text-xs text-slate-400">Command Center Access Key डालिए</p>
-      <input id="loginInput" type="password" class="field" placeholder="Access key" />
-      <p id="loginErr" class="text-xs text-red-400 hidden">गलत key</p>
-      <button onclick="submitLogin()" class="w-full py-2 rounded-lg bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg">Enter Dashboard</button>
+
+      <!-- STEP 1: Email (+ Name for new accounts) -->
+      <div id="otpStep1" class="space-y-2.5">
+        <div>
+          <label class="block text-[11px] text-slate-300 font-semibold mb-1">Email Address</label>
+          <input id="loginEmail" type="email" autocomplete="email" class="field" placeholder="name@example.com" />
+        </div>
+        <div id="newAccountFields" class="space-y-2">
+          <div>
+            <label class="block text-[11px] text-slate-300 font-semibold mb-1">Full Name <span id="nameHint" class="text-slate-500 font-normal">(नए अकाउंट के लिए ज़रूरी)</span></label>
+            <input id="loginName" type="text" autocomplete="name" class="field" placeholder="अपना पूरा नाम लिखें" maxlength="60" />
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-300 font-semibold mb-1">Team / Designation <span class="text-slate-500 font-normal">(वैकल्पिक)</span></label>
+            <input id="loginRole" type="text" class="field" placeholder="e.g. Research, Social Desk, Jaipur" maxlength="50" />
+          </div>
+        </div>
+        <p id="loginErr" class="text-xs text-red-400 hidden"></p>
+        <p id="loginInfo" class="text-xs text-emerald-300 hidden"></p>
+        <button id="sendOtpBtn" onclick="requestOtp()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg transition">Send 6-Digit OTP →</button>
+      </div>
+
+      <!-- STEP 2: Verify 6-Digit OTP -->
+      <div id="otpStep2" class="hidden space-y-3">
+        <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-xs text-slate-300">
+          OTP भेजा गया है: <b id="otpSentEmail" class="text-sky-300"></b>
+          <div class="text-[11px] text-slate-500 mt-0.5">Inbox या Spam folder चेक करें (5 मिनट तक valid)।</div>
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-300 font-semibold mb-1">6-Digit OTP Code</label>
+          <input id="loginOtp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" class="field text-center text-xl font-extrabold tracking-[0.45em] text-emerald-300" placeholder="••••••" />
+        </div>
+        <p id="otpErr" class="text-xs text-red-400 hidden"></p>
+        <button id="verifyOtpBtn" onclick="verifyOtp()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-sm shadow-lg transition">Verify &amp; Enter Dashboard</button>
+        <div class="flex items-center justify-between text-[11px] pt-1">
+          <button onclick="backToEmailStep()" class="text-slate-400 hover:text-white">← Change Email</button>
+          <button id="resendOtpBtn" onclick="requestOtp(true)" class="text-sky-400 hover:underline font-semibold">Resend OTP</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -91,7 +133,7 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5 text-xs">
-        <!-- Quick Hide/Unhide Workspace Controls -->
+        <!-- Quick Hide/Unhide Controls -->
         <div class="flex items-center gap-1 bg-slate-900/90 border border-slate-700/80 rounded-lg p-0.5">
           <button id="toggleFiltersBtn" onclick="toggleSection('filtersBar')" title="Filters Bar छुपाएँ/दिखाएँ" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-500/20 text-amber-300 hover:bg-amber-500/30">Filters: ON</button>
           <button id="toggleTabsBtn" onclick="toggleSection('tabsBar')" title="Navigation Tabs छुपाएँ/दिखाएँ" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-sky-500/20 text-sky-300 hover:bg-sky-500/30">Tabs: ON</button>
@@ -124,6 +166,15 @@
         <button onclick="openBriefModal()" class="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50 font-semibold">Brief</button>
         <button onclick="exportCSV()" class="px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-400/50 font-semibold">Excel</button>
         <button onclick="manualScanNow()" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-sky-600 to-cyan-600 hover:from-sky-500 hover:to-cyan-500 text-white font-bold shadow">Scan Now</button>
+
+        <!-- HIDDEN ADMIN REPORT BUTTON (Rendered ONLY for ADMIN_EMAILS) -->
+        <button id="adminReportBtn" onclick="openAdminModal()" class="hidden px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/50 font-bold">👥 Team Report</button>
+
+        <!-- Current User Pill + Logout -->
+        <div id="userPill" class="hidden flex items-center gap-1.5 bg-slate-900/90 border border-slate-700/80 rounded-lg px-2 py-1">
+          <span id="userNameLbl" class="text-[11px] font-semibold text-slate-200 max-w-[110px] truncate"></span>
+          <button onclick="logoutUser()" title="Logout" class="text-[10px] text-slate-400 hover:text-red-300 font-bold pl-1 border-l border-slate-700">Logout</button>
+        </div>
       </div>
     </div>
 
@@ -166,6 +217,8 @@
             <button data-src="SEARCH" data-off="bg-slate-800/90 text-slate-200 border border-slate-700" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-sky-600 text-white">🔍 Main (Filter)</button>
             <button data-src="ALL" data-off="bg-emerald-950/70 border border-emerald-600/40 text-emerald-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-emerald-950/70 border border-emerald-600/40 text-emerald-200">All Live</button>
             <button data-src="LEADERS" data-off="bg-indigo-500/20 border border-indigo-400/50 text-indigo-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-indigo-500/20 border border-indigo-400/50 text-indigo-200">👑 CMO &amp; Leaders X</button>
+            <button data-src="TRENDING" data-off="bg-orange-500/20 border border-orange-400/50 text-orange-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-orange-500/20 border border-orange-400/50 text-orange-200">🔥 Trending (RJ / IN)</button>
+            <button data-src="WATCHLIST" data-off="bg-cyan-500/20 border border-cyan-400/50 text-cyan-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-cyan-500/20 border border-cyan-400/50 text-cyan-200">🎯 Handle Watch<span id="watchNewBadge" class="hidden ml-1 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-extrabold animate-pulse"></span></button>
             <button data-src="X" data-off="bg-slate-800 text-slate-300" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-slate-800 text-slate-300">X (Twitter)</button>
             <button data-src="HANDLES" data-off="bg-sky-500/20 border border-sky-400/50 text-sky-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-sky-500/20 border border-sky-400/50 text-sky-200">Handles</button>
             <button data-src="ACCOUNTS" data-off="bg-amber-500/20 border border-amber-400/50 text-amber-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-amber-500/20 border border-amber-400/50 text-amber-200">Accounts</button>
@@ -298,13 +351,84 @@
           </div>
         </div>
 
+                <!-- TRENDING VIEW: RAJASTHAN SPECIFIC vs INDIA TRENDING (ALAG-ALAG!) -->
+        <div id="trendingView" class="hidden space-y-3">
+          <div class="glass-accent rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-extrabold text-white flex items-center gap-2">
+                <span>🔥 Live Trending — Rajasthan vs India</span>
+              </h2>
+              <p class="text-[11px] text-slate-400"><span id="trendUpdated">Loading live trends...</span> · किसी भी trend पर क्लिक करके तुरंत Feed Filter या Graph देखें</p>
+            </div>
+            <button onclick="loadTrending(true)" class="px-3 py-1.5 rounded-lg bg-orange-500/25 hover:bg-orange-500/35 border border-orange-400/50 text-orange-200 text-xs font-bold">↻ Refresh Trends</button>
+          </div>
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-3 items-start">
+            <!-- Rajasthan Specific Trending -->
+            <div class="glass rounded-xl p-3.5 border-orange-500/40 space-y-2.5">
+              <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                <div>
+                  <h3 class="text-xs font-extrabold text-orange-300 uppercase tracking-wider">🟠 Rajasthan Specific Trending</h3>
+                  <p class="text-[10px] text-slate-400">Jaipur / Rajasthan X Trends + India में राजस्थान के मुद्दे + Live RJ Hashtags</p>
+                </div>
+                <span id="rjTrendCount" class="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-200 text-[10px] font-bold">0</span>
+              </div>
+              <div id="rjTrendsList" class="space-y-1.5"></div>
+            </div>
+
+            <!-- India Wide Trending -->
+            <div class="glass rounded-xl p-3.5 border-sky-500/35 space-y-2.5">
+              <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                <div>
+                  <h3 class="text-xs font-extrabold text-sky-300 uppercase tracking-wider">🇮🇳 India Trending</h3>
+                  <p class="text-[10px] text-slate-400">देश भर में X (Twitter) और Google Trends पर सबसे ज़्यादा चर्चा</p>
+                </div>
+                <span id="inTrendCount" class="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 text-[10px] font-bold">0</span>
+              </div>
+              <div id="inTrendsList" class="space-y-1.5"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DEDICATED HANDLE WATCHLIST VIEW (REALTIME SPECIFIC PERSON MONITOR + INSTANT ALERT) -->
+        <div id="watchlistView" class="hidden space-y-3">
+          <div class="glass-accent rounded-xl p-3.5 space-y-3 border-cyan-500/45">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-sm font-extrabold text-white flex items-center gap-2">
+                  <span>🎯 Handle Watch — Realtime Specific Person Alerts</span>
+                  <span class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 font-bold">PRIVATE WATCHLIST</span>
+                </h2>
+                <p class="text-[11px] text-slate-400">जिन Twitter handles को यहाँ जोड़ेंगे, उनका नया tweet आते ही तुरंत 🔔 Alert Sound + Popup बजेगा (किसी एक handle पर क्लिक करके सिर्फ़ उसी के tweets देखें)</p>
+              </div>
+              <div class="flex items-center gap-1.5 text-xs">
+                <button id="watchAlertBtn" onclick="toggleWatchAlert()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 border border-emerald-500/45 text-emerald-200 font-bold">🔔 Alert: ON</button>
+                <button onclick="loadWatchlist(true)" class="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold">↻ Check Now</button>
+              </div>
+            </div>
+
+            <form onsubmit="addWatchHandle(event)" class="flex flex-wrap items-center gap-2">
+              <input id="watchInput" type="text" placeholder="@handle या x.com/handle लिखें (e.g. @BhajanlalBjp, @ashokgehlot51)..." class="bg-slate-950 border border-cyan-500/50 rounded-lg px-3 py-1.5 text-xs text-white flex-1 min-w-[220px] focus:outline-none focus:border-cyan-400" />
+              <button id="watchAddBtn" type="submit" class="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white text-xs font-bold">+ Watch Handle</button>
+            </form>
+
+            <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/80">
+              <span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold mr-1">Watching:</span>
+              <div id="watchChips" class="flex flex-wrap gap-1.5"></div>
+            </div>
+            <div id="watchMetaBar" class="text-[11px] text-slate-400 flex items-center justify-between gap-2">
+              <span id="watchStatusText">कोई handle नहीं जुड़ा है। ऊपर @handle जोड़कर शुरू करें।</span>
+              <span id="watchPollInfo" class="text-[10px] text-cyan-400 font-semibold">Auto-check: 25s</span>
+            </div>
+          </div>
+          <div id="watchFeed" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        </div>
+
         <div id="liveTvWall" class="hidden grid grid-cols-1 md:grid-cols-2 gap-3"></div>
         <div id="feed" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
       </section>
 
       <!-- RIGHT ANALYTICS & GRAPHS PANE -->
       <aside id="graphPane" class="lg:col-span-4 pane-scroll thin-scroll space-y-3 pl-0.5 pr-1">
-        <!-- KPI Strip -->
         <div class="grid grid-cols-4 gap-1.5">
           <div class="glass rounded-xl p-2 border-red-500/35 text-center cursor-pointer hover:border-red-400" onclick="setSentFilter('negative')">
             <div class="text-[9px] text-red-400 font-bold uppercase">Neg</div>
@@ -328,7 +452,7 @@
           </div>
         </div>
 
-        <!-- WIDGET 1: ADVANCED HOURLY SENTIMENT + CUSTOM FILTER GRAPH -->
+        <!-- WIDGET 1: HOURLY SENTIMENT + CUSTOM FILTER GRAPH -->
         <div class="glass-accent rounded-xl p-3 space-y-2 chart-card">
           <div class="flex items-center justify-between gap-1.5">
             <div class="min-w-0">
@@ -424,6 +548,157 @@
     </div>
   </main>
 
+  <!-- HIDDEN ADMIN TEAM REPORT MODAL (Only usable by ADMIN_EMAILS) -->
+  <div id="adminModal" class="fixed inset-0 z-[65] hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-3">
+    <div class="glass-accent rounded-2xl max-w-6xl w-full p-5 space-y-3.5 max-h-[92vh] flex flex-col">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+        <div>
+          <h3 class="text-base font-extrabold text-rose-300 flex items-center gap-2">
+            <span>👥 Team Activity &amp; Usage Intelligence</span>
+            <span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-200">ADMIN ONLY</span>
+          </h3>
+          <p class="text-[11px] text-slate-400">हर टीम मेंबर का लाइव स्टेटस, एक्टिव टाइम, सर्च, खोले गए लिंक और AI टैगिंग रिपोर्ट (यूज़र्स को अदृश्य)</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <input id="adminDate" type="date" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white" />
+          <button onclick="loadAdminReport()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">↻ Refresh</button>
+          <button onclick="downloadAdminExcel()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow">📥 Download Excel (.xlsx)</button>
+          <button onclick="closeModal('adminModal')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">✕</button>
+        </div>
+      </div>
+
+      <!-- Admin KPI Strip -->
+      <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center">
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2"><div class="text-[10px] text-slate-400">Registered</div><div id="admTotalUsers" class="text-lg font-extrabold text-white">0</div></div>
+        <div class="bg-emerald-950/40 border border-emerald-500/35 rounded-xl p-2"><div class="text-[10px] text-emerald-300">Online Now</div><div id="admOnline" class="text-lg font-extrabold text-emerald-400">0</div></div>
+        <div class="bg-sky-950/40 border border-sky-500/35 rounded-xl p-2"><div class="text-[10px] text-sky-300">Active (Date)</div><div id="admActiveDay" class="text-lg font-extrabold text-sky-300">0</div></div>
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2"><div class="text-[10px] text-slate-400">Actions (Date)</div><div id="admActions" class="text-lg font-extrabold text-amber-300">0</div></div>
+        <div class="bg-amber-950/40 border border-amber-500/35 rounded-xl p-2"><div class="text-[10px] text-amber-300">AI Conflicts</div><div id="admConflicts" class="text-lg font-extrabold text-amber-400">0</div></div>
+        <div class="bg-red-950/40 border border-red-500/35 rounded-xl p-2"><div class="text-[10px] text-red-300">Blocked</div><div id="admBlocked" class="text-lg font-extrabold text-red-400">0</div></div>
+      </div>
+
+      <!-- Admin Sub-Tabs + Filters -->
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex items-center gap-1.5">
+          <button id="admTabUsers" onclick="setAdminTab('users')" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold">1. Team Members</button>
+          <button id="admTabLogs" onclick="setAdminTab('logs')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold">2. Activity Timeline &amp; Top Searches</button>
+          <button id="admTabXPool" onclick="setAdminTab('xpool')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-300 font-semibold">3. 🔑 Twitter API Pool (<span id="admXPoolPill">0/0</span>)</button>
+        </div>
+        <div id="admLogFilters" class="hidden flex flex-wrap items-center gap-1.5">
+          <select id="admUserSelect" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"><option value="">All Users</option></select>
+          <select id="admActionSelect" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-sky-300">
+            <option value="ALL">All Actions</option>
+            <option value="LOGIN">Logins</option>
+            <option value="SIGNUP">New Signups</option>
+            <option value="SEARCH">Searches</option>
+            <option value="FILTER">Filters</option>
+            <option value="LINK_OPEN">Opened Links</option>
+            <option value="AI_FEEDBACK">AI Suggestions</option>
+            <option value="EXPORT">Exports</option>
+            <option value="CUSTOM_GRAPH">Custom Graphs</option>
+            <option value="TAB_VIEW">Tab Views</option>
+            <option value="WATCHLIST">Handle Watch</option>
+            <option value="TRENDING">Trending</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Scrollable Body -->
+      <div class="flex-1 overflow-y-auto thin-scroll space-y-3 pr-1">
+        <!-- View 1: Users Directory -->
+        <div id="admUsersPane" class="overflow-x-auto bg-slate-950/70 rounded-xl border border-slate-800">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                <th class="py-2.5 px-3">User / Email</th>
+                <th class="py-2.5 px-2 text-center">Status</th>
+                <th class="py-2.5 px-2 text-center">Active Mins</th>
+                <th class="py-2.5 px-2 text-center">Logins</th>
+                <th class="py-2.5 px-2 text-center">Searches</th>
+                <th class="py-2.5 px-2 text-center">Links</th>
+                <th class="py-2.5 px-2 text-center">AI Tags</th>
+                <th class="py-2.5 px-2 text-center">Exports</th>
+                <th class="py-2.5 px-3">Last Active / Device &amp; IP</th>
+                <th class="py-2.5 px-3 text-right">Control</th>
+              </tr>
+            </thead>
+            <tbody id="admUsersBody" class="divide-y divide-slate-800/80"></tbody>
+          </table>
+        </div>
+
+        <!-- View 2: Activity Timeline + Team Insights -->
+        <div id="admLogsPane" class="hidden space-y-3">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
+              <div class="text-[11px] font-bold text-amber-300 uppercase mb-1.5">Top Searches / Filters (Selected Date)</div>
+              <div id="admTopSearches" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+            </div>
+            <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3">
+              <div class="text-[11px] font-bold text-sky-300 uppercase mb-1.5">Most Opened Posts / Links</div>
+              <div id="admTopLinks" class="space-y-1 text-[11px]"></div>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto bg-slate-950/70 rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                  <th class="py-2 px-3">Time (IST)</th>
+                  <th class="py-2 px-3">User</th>
+                  <th class="py-2 px-2">Action</th>
+                  <th class="py-2 px-3">Details</th>
+                  <th class="py-2 px-3">Device / IP</th>
+                </tr>
+              </thead>
+              <tbody id="admLogsBody" class="divide-y divide-slate-800/70"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- View 3: Twitter API 20-Cookie Pool Live Health & Cooldown Refresh Timer -->
+        <div id="admXPoolPane" class="hidden space-y-3">
+          <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center">
+            <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2"><div class="text-[10px] text-slate-400">Total Cookies</div><div id="xpTotal" class="text-lg font-extrabold text-white">0</div></div>
+            <div class="bg-emerald-950/40 border border-emerald-500/35 rounded-xl p-2"><div class="text-[10px] text-emerald-300">Working / Ready</div><div id="xpWorking" class="text-lg font-extrabold text-emerald-400">0</div></div>
+            <div class="bg-amber-950/40 border border-amber-500/35 rounded-xl p-2"><div class="text-[10px] text-amber-300">Cooling (429)</div><div id="xpCooling" class="text-lg font-extrabold text-amber-400">0</div></div>
+            <div class="bg-red-950/40 border border-red-500/35 rounded-xl p-2"><div class="text-[10px] text-red-300">Dead / Expired</div><div id="xpDead" class="text-lg font-extrabold text-red-400">0</div></div>
+            <div class="bg-sky-950/40 border border-sky-500/35 rounded-xl p-2"><div class="text-[10px] text-sky-300">Success Rate</div><div id="xpRate" class="text-lg font-extrabold text-sky-300">100%</div></div>
+            <div class="bg-violet-950/40 border border-violet-500/35 rounded-xl p-2"><div class="text-[10px] text-violet-300">Next Refresh</div><div id="xpNextRefresh" class="text-sm font-extrabold text-violet-200 pt-1">All Ready</div></div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 text-xs">
+            <div class="text-[11px] text-slate-300">
+              <span id="xpBgInfo">Background auto-scan: 60s</span> · <span class="text-slate-400">Env format: <code class="text-sky-300">X_AUTH_TOKEN</code> / <code class="text-sky-300">X_CT0</code> ... <code class="text-sky-300">_2</code> से <code class="text-sky-300">_30</code> या <code class="text-amber-300">X_COOKIES_LIST</code></span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button id="xpTestBtn" onclick="testAdminXPool()" class="px-2.5 py-1 rounded-lg bg-sky-600/25 hover:bg-sky-600/40 border border-sky-400/50 text-sky-200 font-bold">🧪 Test All Cookies</button>
+              <button onclick="resetAdminXPool()" class="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 font-bold">↺ Reset Cooldowns</button>
+              <button onclick="loadAdminXPool()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">↻ Refresh</button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto bg-slate-950/70 rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                  <th class="py-2 px-3">Slot &amp; Env Var</th>
+                  <th class="py-2 px-2 text-center">Status</th>
+                  <th class="py-2 px-3">Refresh / Cooldown Timer</th>
+                  <th class="py-2 px-2 text-center text-emerald-400">OK</th>
+                  <th class="py-2 px-2 text-center text-red-400">Fail</th>
+                  <th class="py-2 px-2 text-center text-amber-400">429s</th>
+                  <th class="py-2 px-3">Last Used (IST)</th>
+                  <th class="py-2 px-3">Last Error / Reason</th>
+                </tr>
+              </thead>
+              <tbody id="admXPoolBody" class="divide-y divide-slate-800/70"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- AI GUARDRAIL CONFLICT MODAL -->
   <div id="conflictModal" class="fixed inset-0 z-[65] hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass rounded-2xl max-w-md w-full p-5 space-y-3 border-amber-500/60">
@@ -501,6 +776,9 @@
   let isPaused = (scanInterval === 0);
 
   let uiHidden = JSON.parse(localStorage.getItem("ciuwatch_ui_hidden") || "{}") || {};
+  let currentUser = null, isBooted = false, adminTab = "users", adminReportData = null, xPoolData = null, xPoolFetchedAt = 0;
+  let trendingData = null, watchHandles = [], watchSelected = "", watchItems = [], watchSeenIds = new Set(), watchInitDone = false;
+  let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
   let currentSource = "SEARCH", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
   let activeKeywordFilter = null, allKeywordsActive = false, sentFilter = null;
@@ -513,6 +791,9 @@
   let lastHourlySig = "", lastDonutSig = "", lastLeaderChartSig = "", lastBuzzSig = "";
   let inFlight = false, activeCtrl = null, lastOkTs = 0, lastServerTime = 0, failCount = 0, feedSig = "", tvSig = "", audioCtx = null;
   let missedX = 0, missedMedia = 0, pulseTick = 0, toastTimer = null;
+
+  // Silent background sync queue (zero UI indicators)
+  let _syncQueue = [], _syncTimer = null, _searchLogTimer = null, _activeSecAcc = 0;
 
   const SOURCE_BADGES = {
     X:         { short: "X",     full: "X LIVE",    cls: "bg-sky-500/20 text-sky-300 border-sky-500/35" },
@@ -530,7 +811,35 @@
     BAP:  "bg-teal-500/20 text-teal-300 border-teal-500/40",
   };
 
-  // ---------- Smart Space/Punctuation/Bilingual Matching Engine ----------
+  // ---------- Silent Activity Recorder ----------
+  function queueEvent(type, detail = "") {
+    if (!currentUser || !localStorage.getItem("ciuwatch_token")) return;
+    _syncQueue.push({ type, detail: String(detail || "").slice(0, 240) });
+    if (_syncQueue.length >= 6) flushSync(false);
+    else if (!_syncTimer) _syncTimer = setTimeout(() => flushSync(false), 12000);
+  }
+  async function flushSync(isHeartbeat = false) {
+    if (_syncTimer) { clearTimeout(_syncTimer); _syncTimer = null; }
+    const tok = localStorage.getItem("ciuwatch_token") || "";
+    if (!tok || !currentUser) return;
+    const events = _syncQueue.splice(0, 20);
+    const activeSec = isHeartbeat ? _activeSecAcc : 0;
+    if (isHeartbeat) _activeSecAcc = 0;
+    if (!events.length && !activeSec) return;
+    try {
+      const r = await fetch("/api/sync", {
+        method: "POST", keepalive: true,
+        headers: { "Content-Type": "application/json", "X-Session-Token": tok },
+        body: JSON.stringify({ heartbeat: isHeartbeat, active_sec: activeSec, events })
+      });
+      if (r.ok && currentUser && currentUser.is_admin) {
+        const j = await r.json();
+        if (typeof j.online_count === "number") $("adminReportBtn").textContent = `👥 Team (${j.online_count} online)`;
+      }
+    } catch (e) {}
+  }
+
+  // ---------- Smart Space/Punctuation/Bilingual Matching ----------
   const ALIAS_GROUPS = [
     ["bhajanlal", "bhajan lal", "भजनलाल", "भजन लाल"],
     ["rajcmo", "raj cmo", "cmo rajasthan"],
@@ -557,9 +866,7 @@
     ["vidhan sabha", "vidhansabha", "विधानसभा", "विधान सभा"],
     ["nagar nigam", "nagarnigam", "नगर निगम"],
   ];
-  function normCompact(s) {
-    return String(s || "").toLowerCase().replace(/[\s\-_.,#@/\\|'"`]+/g, "");
-  }
+  function normCompact(s) { return String(s || "").toLowerCase().replace(/[\s\-_.,#@/\\|'"`]+/g, ""); }
   const ALIAS_MAP = new Map();
   ALIAS_GROUPS.forEach(grp => grp.forEach(item => ALIAS_MAP.set(normCompact(item), grp)));
 
@@ -575,14 +882,12 @@
     if (grp) grp.forEach(g => out.add(g));
     return Array.from(out);
   }
-
   function matchesText(it, rawQ) {
     const q = (rawQ || "").trim().toLowerCase();
     if (!q) return true;
     const hay = ((it.text || "") + " " + (it.author || "") + " " + (it.handle || "") + " " + (it.district || "") + " " + (it.department || "")).toLowerCase();
     const hayComp = normCompact(hay);
-    const variants = expandQueryTerms(q);
-    for (const v of variants) {
+    for (const v of expandQueryTerms(q)) {
       if (hay.includes(v)) return true;
       const vc = normCompact(v);
       if (vc.length >= 3 && hayComp.includes(vc)) return true;
@@ -629,9 +934,7 @@
   window.addEventListener("resize", syncHeaderHeight);
 
   // ---------- helpers ----------
-  function esc(s) {
-    return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
   function safeUrl(u) { return /^https?:\/\//i.test(u || "") ? u : "#"; }
   function showToast(msg, tone = "sky") {
     const el = $("toast");
@@ -671,12 +974,25 @@
     return true;
   }
 
-  // ---------- auth / api ----------
-  function authHeaders() { const k = localStorage.getItem("ciuwatch_key") || ""; return k ? { "X-Access-Key": k } : {}; }
+  // ---------- EMAIL OTP AUTH & API ----------
+  function authHeaders() {
+    const t = localStorage.getItem("ciuwatch_token") || "";
+    return t ? { "X-Session-Token": t } : {};
+  }
   async function api(path, opts = {}) {
     opts.headers = Object.assign({}, opts.headers || {}, authHeaders());
     const r = await fetch(path, opts);
-    if (r.status === 401) { showLogin(); throw new Error("401"); }
+    if (r.status === 401 || r.status === 403) {
+      let detail = "";
+      try { const j = await r.json(); detail = j.detail || ""; } catch (e) {}
+      if (r.status === 401 || detail === "account_blocked") {
+        localStorage.removeItem("ciuwatch_token");
+        currentUser = null;
+        showLogin(detail === "account_blocked" ? "आपका अकाउंट एडमिन द्वारा बंद कर दिया गया है।" : "");
+        throw new Error("401");
+      }
+      throw new Error(detail || "Forbidden");
+    }
     if (!r.ok) {
       let msg = "HTTP " + r.status;
       try { const j = await r.json(); if (j.detail) msg = j.detail; } catch (e) {}
@@ -684,13 +1000,289 @@
     }
     return r.json();
   }
-  function showLogin() { $("loginBox").classList.remove("hidden"); $("loginInput").focus(); }
-  async function submitLogin() {
-    localStorage.setItem("ciuwatch_key", $("loginInput").value.trim());
-    try { await api("/api/check"); $("loginBox").classList.add("hidden"); $("loginErr").classList.add("hidden"); fetchFeed(true); }
-    catch (e) { $("loginErr").classList.remove("hidden"); }
+  function showLogin(errMsg = "") {
+    $("loginBox").classList.remove("hidden");
+    $("otpStep1").classList.remove("hidden");
+    $("otpStep2").classList.add("hidden");
+    $("userPill").classList.add("hidden");
+    $("adminReportBtn").classList.add("hidden");
+    if (errMsg) { $("loginErr").textContent = errMsg; $("loginErr").classList.remove("hidden"); }
+    else $("loginErr").classList.add("hidden");
+    $("loginInfo").classList.add("hidden");
+    setTimeout(() => $("loginEmail").focus(), 50);
   }
-  $("loginInput").addEventListener("keydown", e => { if (e.key === "Enter") submitLogin(); });
+  function backToEmailStep() {
+    $("otpStep2").classList.add("hidden");
+    $("otpStep1").classList.remove("hidden");
+    $("otpErr").classList.add("hidden");
+  }
+  async function requestOtp(isResend = false) {
+    const email = $("loginEmail").value.trim(), name = $("loginName").value.trim(), role = $("loginRole").value.trim();
+    const errEl = isResend ? $("otpErr") : $("loginErr");
+    errEl.classList.add("hidden"); $("loginInfo").classList.add("hidden");
+    if (!email || !email.includes("@")) { errEl.textContent = "कृपया सही Email Address डालें।"; errEl.classList.remove("hidden"); return; }
+    const btn = isResend ? $("resendOtpBtn") : $("sendOtpBtn");
+    const oldTxt = btn.textContent; btn.disabled = true; btn.textContent = "Sending OTP...";
+    try {
+      const r = await fetch("/api/auth/request-otp", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, name, role })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { errEl.textContent = data.detail || "OTP नहीं भेजा जा सका।"; errEl.classList.remove("hidden"); return; }
+      if (data.status === "need_name") {
+        $("nameHint").textContent = "(कृपया अपना पूरा नाम लिखें)";
+        $("nameHint").className = "text-amber-400 font-bold";
+        $("loginName").focus();
+        errEl.textContent = data.message || "नए अकाउंट के लिए अपना पूरा नाम डालें।";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      $("otpSentEmail").textContent = email;
+      $("otpStep1").classList.add("hidden");
+      $("otpStep2").classList.remove("hidden");
+      $("loginOtp").value = "";
+      $("loginOtp").focus();
+      showToast(data.message || "OTP आपके email पर भेज दिया गया है!", "emerald");
+    } catch (e) {
+      errEl.textContent = "सर्वर से संपर्क नहीं हो पाया।"; errEl.classList.remove("hidden");
+    } finally { btn.disabled = false; btn.textContent = oldTxt; }
+  }
+  async function verifyOtp() {
+    const email = $("loginEmail").value.trim(), otp = $("loginOtp").value.trim();
+    const name = $("loginName").value.trim(), role = $("loginRole").value.trim();
+    const errEl = $("otpErr"); errEl.classList.add("hidden");
+    if (otp.replace(/\D+/g, "").length !== 6) { errEl.textContent = "6 अंकों का OTP डालें।"; errEl.classList.remove("hidden"); return; }
+    const btn = $("verifyOtpBtn"); btn.disabled = true; btn.textContent = "Verifying...";
+    try {
+      const r = await fetch("/api/auth/verify-otp", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, otp, name, role })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { errEl.textContent = data.detail || "गलत OTP।"; errEl.classList.remove("hidden"); return; }
+      localStorage.setItem("ciuwatch_token", data.token);
+      onAuthSuccess(data.user, 1);
+      showToast("स्वागत है, " + (data.user.name || data.user.email) + "!", "emerald");
+    } catch (e) {
+      errEl.textContent = "Verify नहीं हो पाया, फिर से कोशिश करें।"; errEl.classList.remove("hidden");
+    } finally { btn.disabled = false; btn.textContent = "Verify & Enter Dashboard"; }
+  }
+  function onAuthSuccess(user, onlineCount = null) {
+    currentUser = user;
+    $("loginBox").classList.add("hidden");
+    $("userNameLbl").textContent = user.name || user.email;
+    $("userPill").classList.remove("hidden");
+    if (user.is_admin) {
+      $("adminReportBtn").classList.remove("hidden");
+      $("adminReportBtn").textContent = typeof onlineCount === "number" ? `👥 Team (${onlineCount} online)` : "👥 Team Report";
+    } else {
+      $("adminReportBtn").classList.add("hidden");
+    }
+    syncHeaderHeight();
+    fetchFeed(true);
+    watchInitDone = false; watchSeenIds.clear(); watchUnread = 0; updateWatchBadge();
+    loadWatchlist(false, true);
+  }
+  async function logoutUser() {
+    try { await flushSync(true); await api("/api/auth/logout", { method: "POST" }); } catch (e) {}
+    localStorage.removeItem("ciuwatch_token");
+    currentUser = null;
+    allItems = [];
+    showLogin();
+  }
+  $("loginEmail").addEventListener("keydown", e => { if (e.key === "Enter") requestOtp(false); });
+  $("loginName").addEventListener("keydown", e => { if (e.key === "Enter") requestOtp(false); });
+  $("loginOtp").addEventListener("keydown", e => { if (e.key === "Enter") verifyOtp(); });
+
+  // ---------- HIDDEN ADMIN TEAM REPORT PANEL ----------
+  function openAdminModal() {
+    if (!currentUser || !currentUser.is_admin) return;
+    if (!$("adminDate").value && latestPayload && latestPayload.today_date) $("adminDate").value = latestPayload.today_date;
+    $("adminModal").classList.remove("hidden");
+    loadAdminReport();
+  }
+  function setAdminTab(tab) {
+    adminTab = tab;
+    $("admTabUsers").className = tab === "users" ? "px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold";
+    $("admTabLogs").className = tab === "logs" ? "px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold";
+    $("admTabXPool").className = tab === "xpool" ? "px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-extrabold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-amber-300 font-semibold";
+    $("admUsersPane").classList.toggle("hidden", tab !== "users");
+    $("admLogsPane").classList.toggle("hidden", tab !== "logs");
+    $("admXPoolPane").classList.toggle("hidden", tab !== "xpool");
+    $("admLogFilters").classList.toggle("hidden", tab !== "logs");
+    if (tab === "xpool") loadAdminXPool();
+  }
+  function fmtSec(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    if (s <= 0) return "Ready";
+    const m = Math.floor(s / 60), r = s % 60;
+    return m > 0 ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
+  }
+  function renderAdminXPool(xp) {
+    if (!xp) return;
+    xPoolData = xp;
+    xPoolFetchedAt = Date.now();
+    $("admXPoolPill").textContent = `${xp.working || 0}/${xp.total || 0}`;
+    $("xpTotal").textContent = xp.total || 0;
+    $("xpWorking").textContent = xp.working || 0;
+    $("xpCooling").textContent = (xp.cooling_down || 0) + (xp.temp_error || 0);
+    $("xpDead").textContent = xp.dead || 0;
+    $("xpRate").textContent = (xp.success_rate_pct != null ? xp.success_rate_pct : 100) + "%";
+    $("xpNextRefresh").textContent = xp.next_cookie_refresh_s > 0 ? `${fmtSec(xp.next_cookie_refresh_s)}` : "All Ready";
+    $("xpBgInfo").textContent = `Next BG scan: ${fmtSec(xp.next_bg_scan_s)} (interval ${xp.bg_interval_s || 60}s · last: ${xp.last_bg_scan_ist || "-"})`;
+
+    const badge = st => {
+      if (st === "ACTIVE") return '<span class="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]">● WORKING</span>';
+      if (st === "IDLE") return '<span class="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-bold text-[10px]">● READY</span>';
+      if (st === "COOLDOWN") return '<span class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold text-[10px]">⏳ 429 COOLDOWN</span>';
+      if (st === "DEAD") return '<span class="px-2 py-0.5 rounded bg-red-600/30 border border-red-500/50 text-red-200 font-bold text-[10px]">✕ DEAD / EXPIRED</span>';
+      return '<span class="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 font-bold text-[10px]">⚠ TEMP ERR</span>';
+    };
+    $("admXPoolBody").innerHTML = (xp.cookies || []).map((c, i) => {
+      const cdHtml = c.cooldown_remaining_s > 0
+        ? `<span data-xp-cd="${i}" class="font-extrabold text-amber-300">${fmtSec(c.cooldown_remaining_s)}</span> <span class="text-[10px] text-slate-400">(${esc(c.refresh_at_ist)})</span>`
+        : '<span class="text-emerald-400 font-semibold">Ready Now</span>';
+      return `<tr class="hover:bg-slate-900/70 align-top">
+        <td class="py-2 px-3"><div class="font-bold text-white">Account #${c.slot} <span class="text-[10px] text-sky-400 font-normal">(${esc(c.env)})</span></div><div class="text-[10px] text-slate-500 font-mono">${esc(c.masked)}</div></td>
+        <td class="py-2 px-2 text-center whitespace-nowrap">${badge(c.status)}</td>
+        <td class="py-2 px-3 whitespace-nowrap">${cdHtml}</td>
+        <td class="py-2 px-2 text-center font-bold text-emerald-400">${c.calls_ok}</td>
+        <td class="py-2 px-2 text-center font-bold text-red-400">${c.calls_fail}</td>
+        <td class="py-2 px-2 text-center font-bold text-amber-300">${c.rate_limits}</td>
+        <td class="py-2 px-3 text-[10px] text-slate-300 whitespace-nowrap">${esc(c.last_used_str)}</td>
+        <td class="py-2 px-3 text-[10px] text-slate-400 break-words max-w-xs">${esc(c.last_err || c.cooldown_reason || "—")}</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="8" class="py-8 text-center text-slate-500">Render Environment में कोई X cookie नहीं मिली। X_AUTH_TOKEN / X_CT0 से लेकर _20 तक add करें।</td></tr>';
+  }
+  function tickAdminXPoolTimers() {
+    if (!xPoolData || $("adminModal").classList.contains("hidden")) return;
+    const elapsed = Math.floor((Date.now() - xPoolFetchedAt) / 1000);
+    if (xPoolData.next_cookie_refresh_s > 0) {
+      const rem = Math.max(0, xPoolData.next_cookie_refresh_s - elapsed);
+      $("xpNextRefresh").textContent = rem > 0 ? fmtSec(rem) : "Refreshing...";
+    }
+    if (xPoolData.next_bg_scan_s > 0) {
+      const bgRem = Math.max(0, xPoolData.next_bg_scan_s - elapsed);
+      $("xpBgInfo").textContent = `Next BG scan: ${fmtSec(bgRem)} (interval ${xPoolData.bg_interval_s || 60}s · last: ${xPoolData.last_bg_scan_ist || "-"})`;
+    }
+    document.querySelectorAll("[data-xp-cd]").forEach(el => {
+      const c = (xPoolData.cookies || [])[+el.dataset.xpCd];
+      if (!c) return;
+      const rem = Math.max(0, c.cooldown_remaining_s - elapsed);
+      el.textContent = rem > 0 ? fmtSec(rem) : "Ready Now";
+    });
+  }
+  async function loadAdminXPool() {
+    if (!currentUser || !currentUser.is_admin) return;
+    try { renderAdminXPool(await api("/api/admin/x-pool")); }
+    catch (e) { showToast("X Pool error: " + e.message, "amber"); }
+  }
+  async function resetAdminXPool() {
+    if (!currentUser || !currentUser.is_admin) return;
+    try {
+      const r = await api("/api/admin/x-pool/reset", { method: "POST" });
+      if (r.x_pool) renderAdminXPool(r.x_pool);
+      showToast("सभी Twitter cookies के cooldowns reset हो गए!", "emerald");
+    } catch (e) { showToast("Reset fail: " + e.message, "amber"); }
+  }
+  async function testAdminXPool() {
+    if (!currentUser || !currentUser.is_admin) return;
+    const btn = $("xpTestBtn"); const old = btn.textContent;
+    btn.disabled = true; btn.textContent = "Testing cookies...";
+    try {
+      const r = await api("/api/admin/x-pool/test", { method: "POST" });
+      if (r.x_pool) renderAdminXPool(r.x_pool);
+      showToast(`Test पूरा: ${r.x_pool.working}/${r.x_pool.total} cookies काम कर रही हैं।`, r.x_pool.dead > 0 ? "amber" : "emerald");
+    } catch (e) { showToast("Test fail: " + e.message, "amber"); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  }
+  async function loadAdminReport() {
+    if (!currentUser || !currentUser.is_admin) return;
+    const dt = $("adminDate").value || "", em = $("admUserSelect").value || "", act = $("admActionSelect").value || "ALL";
+    try {
+      const d = await api(`/api/admin/report?date=${encodeURIComponent(dt)}&email=${encodeURIComponent(em)}&action=${encodeURIComponent(act)}`);
+      adminReportData = d;
+      if (!$("adminDate").value && d.date) $("adminDate").value = d.date;
+      const sm = d.summary || {};
+      $("admTotalUsers").textContent = sm.total_users || 0;
+      $("admOnline").textContent = sm.online_now || 0;
+      $("admActiveDay").textContent = sm.active_on_date || 0;
+      $("admActions").textContent = sm.actions_on_date || 0;
+      $("admConflicts").textContent = sm.ai_conflicts_day || 0;
+      $("admBlocked").textContent = sm.blocked_users || 0;
+      $("adminReportBtn").textContent = `👥 Team (${sm.online_now || 0} online)`;
+      if (d.x_pool) renderAdminXPool(d.x_pool);
+
+      // Populate user dropdown preserving selection
+      const prevEm = $("admUserSelect").value;
+      $("admUserSelect").innerHTML = '<option value="">All Users</option>' + (d.users || []).map(u => `<option value="${esc(u.email)}">${esc(u.name)} (${esc(u.email)})</option>`).join("");
+      $("admUserSelect").value = prevEm;
+
+      $("admUsersBody").innerHTML = (d.users || []).map(u => {
+        const stBadge = u.blocked
+          ? '<span class="px-2 py-0.5 rounded bg-red-600/30 border border-red-500/50 text-red-200 font-bold text-[10px]">BLOCKED</span>'
+          : u.online
+            ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>ONLINE</span>'
+            : '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">OFFLINE</span>';
+        const roleTag = u.is_admin ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">ADMIN</span>' : (u.role ? `<span class="ml-1 text-[10px] text-slate-400">· ${esc(u.role)}</span>` : "");
+        const confPill = u.ai_conflicts > 0 ? `<div class="text-[9px] text-amber-400 font-bold">⚠ ${u.ai_conflicts} flag</div>` : "";
+        const blockBtn = u.is_admin ? "" : (u.blocked
+          ? `<button data-act="admunblock" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">Unblock</button>`
+          : `<button data-act="admblock" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300 text-[10px] font-bold">Block</button>`);
+        return `<tr class="hover:bg-slate-900/70 align-top">
+          <td class="py-2.5 px-3"><div class="font-bold text-white">${esc(u.name)}${roleTag}</div><div class="text-[10px] text-sky-400">${esc(u.email)}</div><div class="text-[9px] text-slate-500">Joined: ${esc(u.created_at)}</div></td>
+          <td class="py-2.5 px-2 text-center">${stBadge}</td>
+          <td class="py-2.5 px-2 text-center"><div class="font-extrabold text-white">${u.active_mins_day}m</div><div class="text-[9px] text-slate-500">Tot: ${u.total_active_mins}m</div></td>
+          <td class="py-2.5 px-2 text-center font-bold text-slate-200">${u.login_count}</td>
+          <td class="py-2.5 px-2 text-center font-bold text-amber-300">${u.searches_total}</td>
+          <td class="py-2.5 px-2 text-center font-bold text-sky-300">${u.links_total}</td>
+          <td class="py-2.5 px-2 text-center font-bold text-violet-300">${u.ai_marks_total}${confPill}</td>
+          <td class="py-2.5 px-2 text-center font-bold text-emerald-300">${u.exports_total}</td>
+          <td class="py-2.5 px-3 text-[10px]"><div class="text-slate-200">${esc(u.last_active)}</div><div class="text-slate-400">${esc(u.last_device)} · ${esc(u.last_ip)}</div></td>
+          <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
+            <button data-act="admtimeline" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-sky-600/25 border border-sky-500/40 text-sky-200 text-[10px] font-bold">Log</button>
+            <button data-act="admkick" data-val="${esc(u.email)}" title="Force Logout" class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">Kick</button>
+            ${blockBtn}
+          </td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="10" class="py-8 text-center text-slate-500">अभी कोई यूज़र रजिस्टर्ड नहीं है।</td></tr>';
+
+      $("admTopSearches").innerHTML = (d.top_searches || []).map(s => `<span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200">${esc(s.term)} <b>×${s.count}</b></span>`).join("") || '<span class="text-slate-500">इस तारीख पर कोई सर्च नहीं</span>';
+      $("admTopLinks").innerHTML = (d.top_links || []).map(l => `<div class="flex items-center justify-between gap-2 text-slate-300"><span class="truncate">${esc(l.item)}</span><b class="text-sky-400 shrink-0">×${l.count}</b></div>`).join("") || '<span class="text-slate-500">इस तारीख पर कोई लिंक नहीं खोला गया</span>';
+
+      const actCls = a => a === "AI_FEEDBACK" ? "bg-violet-500/25 text-violet-200" : (a === "LINK_OPEN" ? "bg-sky-500/25 text-sky-200" : (a === "EXPORT" || a === "BRIEF_COPY" ? "bg-emerald-500/25 text-emerald-200" : (a === "LOGIN" || a === "SIGNUP" ? "bg-amber-500/25 text-amber-200" : "bg-slate-800 text-slate-300")));
+      $("admLogsBody").innerHTML = (d.logs || []).map(ev => `<tr class="hover:bg-slate-900/60 align-top">
+        <td class="py-2 px-3 whitespace-nowrap text-emerald-300 font-semibold">${esc(ev.time_ist)}</td>
+        <td class="py-2 px-3"><div class="font-semibold text-white">${esc(ev.name)}</div><div class="text-[10px] text-slate-400">${esc(ev.email)}</div></td>
+        <td class="py-2 px-2 whitespace-nowrap"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${actCls(ev.action)}">${esc(ev.action)}</span>${ev.flagged ? ' <span class="text-amber-400 font-bold text-[10px]">⚠</span>' : ""}</td>
+        <td class="py-2 px-3 text-slate-200 break-words max-w-md">${esc(ev.detail)}</td>
+        <td class="py-2 px-3 text-[10px] text-slate-400 whitespace-nowrap">${esc(ev.device)}<br>${esc(ev.ip)}</td>
+      </tr>`).join("") || '<tr><td colspan="5" class="py-8 text-center text-slate-500">इस फ़िल्टर/तारीख पर कोई गतिविधि नहीं मिली।</td></tr>';
+    } catch (e) { showToast("Admin report load error: " + e.message, "amber"); }
+  }
+  async function adminUserAct(email, action) {
+    if (action === "block" && !confirm(`${email} को ब्लॉक करना है? वह तुरंत लॉगआउट हो जाएगा।`)) return;
+    try {
+      await api("/api/admin/user-action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, action }) });
+      showToast(`Action '${action}' applied on ${email}`, "emerald");
+      loadAdminReport();
+    } catch (e) { showToast("Error: " + e.message, "amber"); }
+  }
+  async function downloadAdminExcel() {
+    if (!currentUser || !currentUser.is_admin) return;
+    const dt = $("adminDate").value || "", em = $("admUserSelect").value || "";
+    try {
+      const r = await fetch(`/api/admin/export.xlsx?date=${encodeURIComponent(dt)}&email=${encodeURIComponent(em)}`, { headers: authHeaders() });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const blob = await r.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `CIU_Watch_Team_Report_${dt || "today"}.xlsx`;
+      a.click();
+      showToast("Multi-Sheet Excel (.xlsx) डाउनलोड हो गई!", "emerald");
+    } catch (e) { showToast("Excel download fail: " + e.message, "amber"); }
+  }
 
   // ---------- sound / notifications ----------
   function playBeep(isAlert) {
@@ -702,6 +1294,22 @@
       osc.type = isAlert ? "sawtooth" : "sine"; osc.frequency.value = isAlert ? 880 : 620; gain.gain.value = 0.08;
       osc.connect(gain); gain.connect(audioCtx.destination); osc.start();
       setTimeout(() => osc.stop(), isAlert ? 320 : 160);
+    } catch (e) {}
+  }
+  function playWatchChime() {
+    if (!watchAlertOn && !soundOn) return;
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      const now = audioCtx.currentTime;
+      [880, 1175, 1397].forEach((freq, idx) => {
+        const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+        osc.type = "triangle"; osc.frequency.value = freq;
+        g.gain.setValueAtTime(0.14, now + idx * 0.14);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.22);
+        osc.connect(g); g.connect(audioCtx.destination);
+        osc.start(now + idx * 0.14); osc.stop(now + idx * 0.14 + 0.23);
+      });
     } catch (e) {}
   }
   function toggleSound() {
@@ -746,15 +1354,20 @@
     else { lastActiveInterval = scanInterval; const w = isPaused; isPaused = false; countdown = scanInterval; missedX = 0; missedMedia = 0; if (w) fetchFeed(true); }
     updatePauseUI();
   }
-  function togglePause() { if (isPaused) resumeNow(); else { isPaused = true; pulseTick = 0; updatePauseUI(); } }
+  function togglePause() {
+    if (isPaused) resumeNow();
+    else { isPaused = true; pulseTick = 0; queueEvent("PAUSE_RESUME", "Paused feed"); updatePauseUI(); }
+  }
   function resumeNow() {
     isPaused = false;
     if (scanInterval === 0) { scanInterval = lastActiveInterval || 30; localStorage.setItem("ciuwatch_interval", String(scanInterval)); }
-    countdown = scanInterval; missedX = 0; missedMedia = 0; updatePauseUI(); fetchFeed(true);
+    countdown = scanInterval; missedX = 0; missedMedia = 0;
+    queueEvent("PAUSE_RESUME", "Resumed live feed");
+    updatePauseUI(); fetchFeed(true);
   }
   function manualScanNow() { missedX = 0; missedMedia = 0; if (isPaused) updatePauseUI(); fetchFeed(true); }
   async function checkPausedPulse() {
-    if (!isPaused || selectedDate || !lastServerTime) return;
+    if (!isPaused || selectedDate || !lastServerTime || !currentUser) return;
     try {
       const p = await api(`/api/pulse?since=${encodeURIComponent(lastServerTime)}&keywords=${encodeURIComponent(keywords.join(","))}`);
       missedX = p.new_x || 0; missedMedia = p.new_media || 0; updatePauseUI();
@@ -763,6 +1376,7 @@
   function onDateChange() {
     const val = $("datePicker").value, today = latestPayload && latestPayload.today_date ? latestPayload.today_date : "";
     selectedDate = (val && val !== today) ? val : "";
+    queueEvent("DATE_VIEW", selectedDate ? `Archive date: ${selectedDate}` : "Live today");
     resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; updatePauseUI(); fetchFeed(true);
   }
   function resetToLive() {
@@ -787,7 +1401,7 @@
   }
   function toggleAllKeywordsFilter() {
     allKeywordsActive = !allKeywordsActive;
-    if (allKeywordsActive) activeKeywordFilter = null;
+    if (allKeywordsActive) { activeKeywordFilter = null; queueEvent("FILTER", "All Filters (" + keywords.join(", ") + ")"); }
     renderKeywords(); feedSig = ""; renderRadars(); renderFeed();
   }
   function addKeyword(e) {
@@ -796,12 +1410,16 @@
     if (val && val.length <= 40 && !val.includes(":") && !keywords.includes(val)) {
       keywords.unshift(val);
       localStorage.setItem("rajwatch_kw", JSON.stringify(keywords));
+      queueEvent("FILTER", "Added keyword: " + val);
       renderKeywords(); fetchFeed(true);
     }
     inp.value = "";
   }
   function onSearchInput() {
-    $("clearSearchBtn").classList.toggle("hidden", !$("instantSearch").value.trim());
+    const q = $("instantSearch").value.trim();
+    $("clearSearchBtn").classList.toggle("hidden", !q);
+    clearTimeout(_searchLogTimer);
+    if (q.length >= 2) _searchLogTimer = setTimeout(() => queueEvent("SEARCH", q), 1400);
     feedSig = ""; renderRadars(); renderFeed();
   }
   function clearAllFilters() {
@@ -814,6 +1432,7 @@
   // ---------- tabs, sentiment & chart controls ----------
   function setSource(src) {
     currentSource = src;
+    queueEvent("TAB_VIEW", src);
     document.querySelectorAll(".src-btn").forEach(b => {
       b.className = "src-btn px-2.5 py-1.5 rounded-lg font-semibold " + (b.dataset.src === src ? "bg-sky-600 text-white shadow" : b.dataset.off);
     });
@@ -851,6 +1470,7 @@
   }
   function setSentFilter(mode) {
     sentFilter = (sentFilter === mode && mode !== null) ? null : mode;
+    if (sentFilter) queueEvent("FILTER", "Sentiment: " + sentFilter.toUpperCase());
     syncSentButtons(); feedSig = ""; renderRadars(); renderFeed();
   }
 
@@ -901,8 +1521,9 @@
 
       $("brainLogBox").innerHTML = (d.recent_feedback || []).map(f => {
         const badge = f.flagged ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold text-[10px]">⚠ Guardrail Quarantined</span>' : '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">Learned</span>';
+        const byTag = f.by ? ` <span class="text-[10px] text-rose-300">(${esc(f.by)})</span>` : "";
         return `<div class="p-2 rounded-lg bg-slate-950 border border-slate-800 flex items-start justify-between gap-2">
-          <div><span class="text-slate-400">${esc(f.from)} →</span> <b class="text-sky-300">${esc(f.to)}</b> ${badge}<div class="text-slate-300 mt-0.5">${esc(f.snippet)}</div></div>
+          <div><span class="text-slate-400">${esc(f.from)} →</span> <b class="text-sky-300">${esc(f.to)}</b> ${badge}${byTag}<div class="text-slate-300 mt-0.5">${esc(f.snippet)}</div></div>
         </div>`;
       }).join("") || '<span class="text-xs text-slate-500">कोई हालिया suggestion नहीं।</span>';
     } catch (e) { $("brainTokensBox").innerHTML = '<span class="text-xs text-red-400">Load नहीं हुआ</span>'; }
@@ -939,8 +1560,13 @@
     if (q) runCustomGraph(q, currentSource === "X" ? "X" : "ALL");
   }
 
-  // ---------- click delegation ----------
+  // ---------- click delegation (including silent link-open capture) ----------
   document.addEventListener("click", e => {
+    const linkEl = e.target.closest("a[data-open-meta]");
+    if (linkEl) {
+      queueEvent("LINK_OPEN", linkEl.dataset.openMeta || linkEl.href);
+      flushSync(false);
+    }
     const sb = e.target.closest(".src-btn");
     if (sb) { setSource(sb.dataset.src); return; }
     const el = e.target.closest("[data-act]");
@@ -951,6 +1577,7 @@
       case "kwfilter": {
         const k = keywords[+v]; allKeywordsActive = false;
         activeKeywordFilter = activeKeywordFilter === k ? null : k;
+        if (activeKeywordFilter) queueEvent("FILTER", "Keyword: " + activeKeywordFilter);
         renderKeywords(); feedSig = ""; renderRadars(); renderFeed(); break;
       }
       case "kwremove": {
@@ -960,17 +1587,40 @@
         localStorage.setItem("rajwatch_kw", JSON.stringify(keywords));
         renderKeywords(); fetchFeed(true); break;
       }
-      case "district": selectedDistrict = selectedDistrict === v ? null : v; feedSig = ""; renderRadars(); renderFeed(); break;
-      case "dept": selectedDept = selectedDept === v ? null : v; feedSig = ""; renderRadars(); renderFeed(); break;
-      case "account": selectedAccount = (selectedAccount === v ? null : v); selectedHandle = null; feedSig = ""; renderRadars(); if (currentSource !== "SEARCH") setSource("ALL"); else renderFeed(); break;
-      case "handle": selectedHandle = (selectedHandle === v ? null : v); selectedAccount = null; feedSig = ""; renderRadars(); if (currentSource !== "SEARCH") setSource("X"); else renderFeed(); break;
-      case "leaderchart": selectLeaderChart(v); break;
-      case "leadertweets": selectedLeaderId = v; selectedHandle = null; selectedAccount = null; feedSig = ""; renderRadars(); setSource("X"); break;
-      case "leaderquick": leaderChartFocusId = v; setSource("LEADERS"); break;
+      case "district": selectedDistrict = selectedDistrict === v ? null : v; if (selectedDistrict) queueEvent("FILTER", "District: " + selectedDistrict); feedSig = ""; renderRadars(); renderFeed(); break;
+      case "dept": selectedDept = selectedDept === v ? null : v; if (selectedDept) queueEvent("FILTER", "Dept: " + selectedDept); feedSig = ""; renderRadars(); renderFeed(); break;
+      case "account": selectedAccount = (selectedAccount === v ? null : v); selectedHandle = null; if (selectedAccount) queueEvent("FILTER", "Account: " + selectedAccount); feedSig = ""; renderRadars(); if (currentSource !== "SEARCH") setSource("ALL"); else renderFeed(); break;
+      case "handle": selectedHandle = (selectedHandle === v ? null : v); selectedAccount = null; if (selectedHandle) queueEvent("FILTER", "Handle: " + selectedHandle); feedSig = ""; renderRadars(); if (currentSource !== "SEARCH") setSource("X"); else renderFeed(); break;
+      case "leaderchart": queueEvent("LEADER_VIEW", "Graph: " + v); selectLeaderChart(v); break;
+      case "leadertweets": queueEvent("LEADER_VIEW", "Tweets: " + v); selectedLeaderId = v; selectedHandle = null; selectedAccount = null; feedSig = ""; renderRadars(); setSource("X"); break;
+      case "leaderquick": queueEvent("LEADER_VIEW", "Quick: " + v); leaderChartFocusId = v; setSource("LEADERS"); break;
       case "reclass": sendFeedback(el.dataset.id, v, false); break;
       case "deltoken": api("/api/learning/" + encodeURIComponent(v), { method: "DELETE" }).then(() => { openBrainModal(); fetchFeed(false); }); break;
       case "delmanual": if (confirm("यह पोस्ट हटानी है?")) api("/api/manual/" + encodeURIComponent(v), { method: "DELETE" }).then(() => fetchFeed(true)); break;
       case "playtv": playTv(+v); break;
+      case "admtimeline": $("admUserSelect").value = v; setAdminTab("logs"); loadAdminReport(); break;
+      case "admblock": adminUserAct(v, "block"); break;
+      case "admunblock": adminUserAct(v, "unblock"); break;
+      case "admkick": adminUserAct(v, "force_logout"); break;
+      case "trendsearch": {
+        queueEvent("TRENDING", "Search trend: " + v);
+        $("instantSearch").value = v;
+        $("clearSearchBtn").classList.remove("hidden");
+        setSource("SEARCH");
+        break;
+      }
+      case "trendgraph": {
+        queueEvent("TRENDING", "Graph trend: " + v);
+        runCustomGraph(v, "ALL");
+        break;
+      }
+      case "watchsel": {
+        watchSelected = (watchSelected === v ? "" : v);
+        renderWatchChips();
+        loadWatchlist(false, false);
+        break;
+      }
+      case "watchdel": removeWatchHandle(v); break;
     }
   });
 
@@ -1235,11 +1885,7 @@
     if (q.length >= 2) rawTerms.push(q);
     if (activeKeywordFilter) rawTerms.push(activeKeywordFilter);
     const expanded = new Set();
-    rawTerms.forEach(t => {
-      if (t && t.length >= 2) {
-        expandQueryTerms(t).forEach(v => { if (v.length >= 2) expanded.add(v); });
-      }
-    });
+    rawTerms.forEach(t => { if (t && t.length >= 2) expandQueryTerms(t).forEach(v => { if (v.length >= 2) expanded.add(v); }); });
     const ks = Array.from(expanded).sort((a, b) => b.length - a.length).map(k =>
       k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "[\\s\\-_]*")
     );
@@ -1290,7 +1936,7 @@
       const topics = (h.topics || []).map(t => `<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-500/30">${esc(t.name)} ×${t.count}</span>`).join(" ");
       const dists = (h.districts || []).map(t => `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30">${esc(t.name)} ×${t.count}</span>`).join(" ");
       const tags = (h.hashtags || []).map(t => `<span class="text-fuchsia-300">${esc(t.name)} <span class="text-slate-500">×${t.count}</span></span>`).join("<br>") || '<span class="text-slate-600">—</span>';
-      const worst = h.worst ? `<a href="${esc(safeUrl(h.worst.url))}" target="_blank" rel="noopener noreferrer" title="${esc(h.worst.text)}" class="block text-[10px] text-red-300 hover:underline mt-1">सबसे तीखा tweet ↗</a>` : "";
+      const worst = h.worst ? `<a data-open-meta="${esc('[X] ' + h.handle + ' | ' + h.worst.url)}" href="${esc(safeUrl(h.worst.url))}" target="_blank" rel="noopener noreferrer" title="${esc(h.worst.text)}" class="block text-[10px] text-red-300 hover:underline mt-1">सबसे तीखा tweet ↗</a>` : "";
       return `<tr class="hover:bg-slate-800/50 transition align-top">
         <td class="py-2.5 px-3"><div class="font-semibold text-sky-300">${esc(h.handle)}</div><div class="text-[10px] text-slate-500">${esc(h.name)}</div></td>
         <td class="py-2.5 px-2 text-center font-extrabold text-white">${h.total}</td>
@@ -1365,12 +2011,224 @@
   }
 
   function showView(name) {
-    ["feed", "accountsView", "handlesView", "leadersView", "liveTvWall"].forEach(id => $(id).classList.toggle("hidden", id !== name));
+    ["feed", "accountsView", "handlesView", "leadersView", "trendingView", "watchlistView", "liveTvWall"].forEach(id => $(id).classList.toggle("hidden", id !== name));
     if (name !== "feed") $("searchHandlesBox").classList.add("hidden");
+  }
+
+  // ---------- TRENDING (INDIA vs RAJASTHAN SPECIFIC) ----------
+  async function loadTrending(force = false) {
+    if (!currentUser) return;
+    if (!trendingData) {
+      $("rjTrendsList").innerHTML = '<div class="text-xs text-slate-400 py-4 text-center">Loading Rajasthan trends...</div>';
+      $("inTrendsList").innerHTML = '<div class="text-xs text-slate-400 py-4 text-center">Loading India trends...</div>';
+    }
+    try {
+      trendingData = await api(`/api/trending?force=${force}`);
+      renderTrending();
+    } catch (e) {
+      $("rjTrendsList").innerHTML = `<div class="text-xs text-red-400 py-4">Load error: ${esc(e.message)}</div>`;
+    }
+  }
+  function renderTrendRow(item, isRjCol) {
+    const srcCls = (item.source || "").includes("Live RJ") ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/35"
+      : (item.source || "").includes("Jaipur") ? "bg-orange-500/20 text-orange-300 border-orange-500/35"
+      : (item.source || "").includes("Google") ? "bg-blue-500/20 text-blue-300 border-blue-500/35"
+      : "bg-sky-500/20 text-sky-300 border-sky-500/35";
+    const rjPill = (!isRjCol && item.is_rajasthan) ? '<span class="px-1.5 py-0.5 rounded bg-orange-500/25 border border-orange-400/50 text-orange-200 text-[9px] font-extrabold">RJ</span>' : "";
+    return `<div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800/90 hover:border-sky-500/50 transition flex items-start justify-between gap-2">
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="text-[10px] font-extrabold text-slate-500 w-5">#${item.rank}</span>
+          <span class="text-xs font-extrabold text-white break-words">${esc(item.name)}</span>
+          ${rjPill}
+          <span class="px-1.5 py-0.5 rounded border text-[9px] font-bold ${srcCls}">${esc(item.source || "Trend")}</span>
+        </div>
+        <div class="pl-6 mt-0.5 text-[10px] text-slate-400 flex flex-wrap gap-2">
+          ${item.volume ? `<span class="text-amber-300 font-semibold">${esc(item.volume)}</span>` : ""}
+          ${item.context ? `<span class="truncate max-w-[280px]">${esc(item.context)}</span>` : ""}
+        </div>
+      </div>
+      <div class="flex items-center gap-1 shrink-0 text-[10px]">
+        <button data-act="trendsearch" data-val="${esc(item.name)}" class="px-2 py-1 rounded bg-sky-600/25 hover:bg-sky-600/40 border border-sky-500/40 text-sky-200 font-bold">Feed</button>
+        <button data-act="trendgraph" data-val="${esc(item.name)}" class="px-2 py-1 rounded bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/40 text-indigo-200 font-bold">📈</button>
+        <a data-open-meta="${esc('[TREND] ' + item.name + ' | ' + item.url)}" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold">X ↗</a>
+      </div>
+    </div>`;
+  }
+  function renderTrending() {
+    if (!trendingData) { loadTrending(false); return; }
+    const rj = trendingData.rajasthan_trends || [], ind = trendingData.india_trends || [];
+    $("trendUpdated").textContent = "Updated: " + (trendingData.updated_at || "");
+    $("rjTrendCount").textContent = rj.length + " trends";
+    $("inTrendCount").textContent = ind.length + " trends";
+    $("postCount").textContent = `${rj.length} RJ · ${ind.length} IN`;
+    $("rjTrendsList").innerHTML = rj.map(t => renderTrendRow(t, true)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">अभी राजस्थान-स्पेसिफिक trends लोड हो रहे हैं — Refresh दबाएँ।</div>';
+    $("inTrendsList").innerHTML = ind.map(t => renderTrendRow(t, false)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">India trends अभी उपलब्ध नहीं हैं — Refresh दबाएँ।</div>';
+  }
+
+  // ---------- DEDICATED HANDLE WATCHLIST (PRIVATE REALTIME MONITOR) ----------
+  function syncWatchAlertUI() {
+    const b = $("watchAlertBtn");
+    if (!b) return;
+    b.textContent = watchAlertOn ? "🔔 Alert: ON" : "🔕 Alert: OFF";
+    b.className = watchAlertOn
+      ? "px-2.5 py-1.5 rounded-lg bg-emerald-600/25 border border-emerald-500/45 text-emerald-200 font-bold"
+      : "px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 font-semibold";
+  }
+  function toggleWatchAlert() {
+    watchAlertOn = !watchAlertOn;
+    localStorage.setItem("ciuwatch_watch_alert", watchAlertOn ? "1" : "0");
+    syncWatchAlertUI();
+    if (watchAlertOn) playWatchChime();
+  }
+  function updateWatchBadge() {
+    const b = $("watchNewBadge");
+    if (!b) return;
+    if (watchUnread > 0 && currentSource !== "WATCHLIST") {
+      b.textContent = "+" + watchUnread;
+      b.classList.remove("hidden");
+    } else {
+      b.classList.add("hidden");
+    }
+  }
+  function renderWatchChips(counts = {}) {
+    const box = $("watchChips");
+    if (!box) return;
+    if (!watchHandles.length) {
+      box.innerHTML = '<span class="text-[11px] text-slate-500">कोई handle नहीं</span>';
+      return;
+    }
+    const allCls = !watchSelected ? "bg-cyan-500 text-slate-950 border-cyan-300 font-extrabold" : "bg-slate-800 text-cyan-200 border-slate-700 hover:border-cyan-400";
+    let html = `<button data-act="watchsel" data-val="" class="px-2.5 py-1 rounded-full text-xs border transition ${allCls}">All My Handles (${watchHandles.length})</button>`;
+    html += watchHandles.map(h => {
+      const hl = h.toLowerCase(), active = watchSelected === hl, cnt = counts[hl] || 0;
+      const cls = active ? "bg-amber-500 text-slate-950 border-amber-300 font-extrabold shadow" : "bg-slate-900 text-slate-200 border-slate-700 hover:border-cyan-400";
+      return `<span data-act="watchsel" data-val="${esc(hl)}" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs cursor-pointer border transition ${cls}">@${esc(h)} <span class="opacity-75 text-[10px]">(${cnt})</span><button data-act="watchdel" data-val="${esc(hl)}" title="हटाएँ" class="ml-0.5 text-[10px] opacity-70 hover:opacity-100 font-bold">✕</button></span>`;
+    }).join("");
+    box.innerHTML = html;
+  }
+  async function addWatchHandle(e) {
+    e.preventDefault();
+    const inp = $("watchInput"), val = inp.value.trim();
+    if (!val) return;
+    const btn = $("watchAddBtn"); btn.disabled = true; btn.textContent = "Adding...";
+    try {
+      const res = await api("/api/watchlist/add", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ handle: val })
+      });
+      inp.value = "";
+      watchHandles = res.handles || [];
+      watchSelected = (res.handle || "").toLowerCase();
+      showToast(`@${res.handle} जुड़ गया! (${res.fetched || 0} tweets मिले)`, "emerald");
+      await loadWatchlist(false, false);
+    } catch (err) { showToast("Add fail: " + err.message, "amber"); }
+    finally { btn.disabled = false; btn.textContent = "+ Watch Handle"; }
+  }
+  async function removeWatchHandle(h) {
+    try {
+      const res = await api("/api/watchlist/" + encodeURIComponent(h), { method: "DELETE" });
+      watchHandles = res.handles || [];
+      if (watchSelected === h.toLowerCase()) watchSelected = "";
+      showToast(`@${h} हटा दिया गया।`, "sky");
+      await loadWatchlist(false, false);
+    } catch (err) { showToast("Remove fail: " + err.message, "amber"); }
+  }
+  async function loadWatchlist(force = false, silentBg = false) {
+    if (!currentUser) return;
+    try {
+      const hParam = (!silentBg && watchSelected) ? `&handle=${encodeURIComponent(watchSelected)}` : "";
+      const data = await api(`/api/watchlist?force=${force}${hParam}`);
+      watchHandles = data.handles || [];
+      const items = data.items || [];
+      const newTweets = [];
+      items.forEach(it => {
+        if (!watchSeenIds.has(it.id)) {
+          watchSeenIds.add(it.id);
+          if (watchInitDone) newTweets.push(it);
+        }
+      });
+      watchInitDone = true;
+
+      if (newTweets.length > 0) {
+        if (watchAlertOn) playWatchChime();
+        const top = newTweets[0];
+        if (currentSource !== "WATCHLIST") {
+          watchUnread += newTweets.length;
+          updateWatchBadge();
+        }
+        showToast(`🎯 NEW TWEET ${top.handle || top.author}: ${top.text.slice(0, 95)}`, "amber");
+        if ("Notification" in window && Notification.permission === "granted") {
+          const n = new Notification(`🎯 ${top.handle || top.author} tweeted!`, { body: top.text.slice(0, 140) });
+          if (top.url) n.onclick = () => window.open(top.url, "_blank");
+        }
+      }
+
+      if (!silentBg || currentSource === "WATCHLIST") {
+        watchItems = items;
+        renderWatchChips(data.counts || {});
+        renderWatchFeed(data, new Set(newTweets.map(x => x.id)));
+      }
+    } catch (e) {
+      if (!silentBg && currentSource === "WATCHLIST") $("watchStatusText").textContent = "Error: " + e.message;
+    }
+  }
+  function renderWatchFeed(data, newIdSet = new Set()) {
+    syncWatchAlertUI();
+    const box = $("watchFeed"), items = data ? (data.items || []) : watchItems;
+    const label = watchSelected ? `@${watchSelected}` : `All ${watchHandles.length} Watched Handles`;
+    $("watchStatusText").textContent = watchHandles.length
+      ? `Showing ONLY ${label} · ${items.length} tweets · Last checked: ${(data && data.updated_at) || "just now"}${data && data.error ? " · ⚠ " + data.error : ""}`
+      : "अभी कोई handle नहीं जुड़ा है। ऊपर किसी का भी @handle जोड़ें (e.g. @BhajanlalBjp, @RajCMO)।";
+    if (currentSource === "WATCHLIST") $("postCount").textContent = items.length + " watch tweets";
+
+    if (!watchHandles.length) {
+      box.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-xs">ऊपर किसी Twitter handle को जोड़ें — जैसे ही वह नया tweet करेगा, तुरंत notification और sound बजेगा।</div>';
+      return;
+    }
+    if (!items.length) {
+      box.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-xs">इस handle के अभी कोई ताज़ा tweets नहीं मिले। Check Now दबाएँ या कुछ सेकंड प्रतीक्षा करें।</div>';
+      return;
+    }
+    box.innerHTML = items.map(it => {
+      const isNew = newIdSet.has(it.id);
+      const sent = it.sentiment === "negative" ? '<span class="px-2 py-0.5 rounded bg-red-600 text-white font-bold">NEGATIVE</span>'
+        : it.sentiment === "positive" ? '<span class="px-2 py-0.5 rounded bg-emerald-600/90 text-white font-bold">POSITIVE</span>'
+        : '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 font-bold">NEUTRAL</span>';
+      const border = isNew ? "border-cyan-400 ring-2 ring-cyan-400/50" : (it.sentiment === "negative" ? "border-red-500/55" : it.sentiment === "positive" ? "border-emerald-500/50" : "border-slate-800");
+      const openMeta = `[WATCH] ${it.handle || it.author} | ${it.url}`;
+      const rBtn = (mode, lbl, activeCls) => `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" class="px-1.5 py-0.5 rounded text-[9px] font-bold border transition ${it.sentiment === mode ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white"}">${lbl}</button>`;
+      return `<article class="glass rounded-xl p-4 border ${border} hover:border-cyan-400/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
+        <div>
+          <div class="flex items-center justify-between gap-2 text-[10px] mb-2">
+            <div class="flex items-center gap-1 flex-wrap"><span class="px-2 py-0.5 rounded border font-bold bg-cyan-500/20 text-cyan-200 border-cyan-400/40">🎯 WATCH</span> ${sent} ${isNew ? '<span class="px-2 py-0.5 rounded bg-rose-500 text-white font-extrabold animate-pulse">LIVE NEW</span>' : ""}</div>
+            <span class="text-emerald-300 font-semibold whitespace-nowrap">${timeLabel(it)}</span>
+          </div>
+          <p class="text-xs font-bold text-cyan-300 mb-1">${esc(it.author)}</p>
+          <p class="text-[13px] text-slate-100 leading-relaxed mb-2.5 break-words">${esc(it.text)}</p>
+        </div>
+        <div class="space-y-1.5 pt-2 border-t border-slate-800/80">
+          <div class="flex items-center justify-between gap-2 text-[10px]">
+            <div class="flex items-center gap-1">
+              <span class="text-slate-500 mr-0.5">Suggest:</span>
+              ${rBtn("positive", "+Pos", "bg-emerald-600/30 border-emerald-500 text-emerald-200")}
+              ${rBtn("negative", "-Neg", "bg-red-600/30 border-red-500 text-red-200")}
+              ${rBtn("neutral", "○Neu", "bg-slate-600/50 border-slate-400 text-white")}
+            </div>
+            <span class="text-slate-500">${esc(it.date_label)} ${esc(it.time_str)}</span>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-slate-400">
+            <span>❤ ${it.likes || 0} &nbsp; 🔁 ${it.retweets || 0}</span>
+            ${it.url ? `<a data-open-meta="${esc(openMeta)}" href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-cyan-300 hover:underline font-semibold">Open on X ↗</a>` : ""}
+          </div>
+        </div>
+      </article>`;
+    }).join("");
   }
   function playTv(i) {
     const s = ((latestPayload && latestPayload.live_tv) || [])[i], box = $("tvbox" + i);
     if (!s || !box || !/^https:\/\/www\.youtube\.com\//.test(s.embed_url)) return;
+    queueEvent("TAB_VIEW", "Live TV Play: " + s.source);
     box.innerHTML = `<iframe class="w-full h-full" src="${esc(s.embed_url)}" frameborder="0" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
   }
   function srcBadge(it) {
@@ -1379,6 +2237,8 @@
   }
 
   function renderFeed(newIdSet = new Set()) {
+    if (currentSource === "TRENDING") { showView("trendingView"); renderTrending(); return; }
+    if (currentSource === "WATCHLIST") { watchUnread = 0; updateWatchBadge(); showView("watchlistView"); loadWatchlist(false, false); return; }
     if (currentSource === "LEADERS") { showView("leadersView"); renderLeaders(); return; }
     if (currentSource === "ACCOUNTS") { showView("accountsView"); renderAccounts(); return; }
     if (currentSource === "HANDLES") { showView("handlesView"); renderHandles(); return; }
@@ -1390,7 +2250,7 @@
       if (sig !== tvSig) {
         tvSig = sig;
         $("liveTvWall").innerHTML = streams.map((s, i) => {
-          const open = `<a href="${esc(safeUrl(s.watch_url))}" target="_blank" rel="noopener noreferrer"`;
+          const open = `<a data-open-meta="${esc('[LIVE TV] ' + s.source + ' | ' + s.watch_url)}" href="${esc(safeUrl(s.watch_url))}" target="_blank" rel="noopener noreferrer"`;
           return `<div class="glass rounded-xl overflow-hidden flex flex-col">
             <div id="tvbox${i}" class="aspect-video bg-black flex items-center justify-center relative">
               ${s.thumb ? `<img src="${esc(s.thumb)}" class="absolute inset-0 w-full h-full object-cover opacity-60" alt="">` : ""}
@@ -1471,6 +2331,7 @@
       const eng = (it.source === "X" || it.source === "FACEBOOK" || it.source === "INSTAGRAM") ? `❤ ${it.likes} &nbsp; 🔁 ${it.retweets}` : esc(it.department);
       const del = it.manual ? `<button data-act="delmanual" data-val="${esc(it.id)}" class="ml-2 text-slate-500 hover:text-red-400" title="हटाएँ">🗑</button>` : "";
       const trainTag = it.user_corrected ? (it.flagged_conflict ? '<span class="text-[9px] text-amber-300 font-bold">⚠ Override</span>' : '<span class="text-[9px] text-violet-300 font-bold">🧠 Learned</span>') : "";
+      const openMeta = `[${it.source}] ${it.author} | ${it.url}`;
 
       const rBtn = (mode, label, activeCls) => {
         const isOn = it.sentiment === mode;
@@ -1498,7 +2359,7 @@
           </div>
           <div class="flex items-center justify-between text-[11px] text-slate-400">
             <span>${eng} · ${esc(it.date_label)} ${esc(it.time_str)}${del}</span>
-            ${it.url ? `<a href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-semibold">Open ↗</a>` : ""}
+            ${it.url ? `<a data-open-meta="${esc(openMeta)}" href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-semibold">Open ↗</a>` : ""}
           </div>
         </div>
       </article>`;
@@ -1528,23 +2389,28 @@
   }
   function copyBrief() {
     const ta = $("briefText"); ta.select();
+    queueEvent("BRIEF_COPY", `WhatsApp Brief (${(latestPayload && latestPayload.active_date) || "today"})`);
+    flushSync(false);
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(() => showToast("WhatsApp Brief copy हो गया!", "emerald"));
     else { document.execCommand("copy"); showToast("WhatsApp Brief copy हो गया!", "emerald"); }
   }
   function exportCSV() {
     if (!allItems.length) return;
+    queueEvent("EXPORT", `Full Feed Excel (${allItems.length} rows)`); flushSync(false);
     const rows = [["Date", "Time (IST)", "Source", "Author", "Language", "Sentiment", "Confidence", "District", "Department", "Text", "Link"]];
     allItems.forEach(i => rows.push([i.date_ist, i.time_str, i.source, i.author, i.language, i.sentiment, i.confidence, i.district, i.department, i.text, i.url]));
     downloadCSV(`CIU_Watch_Feed_${(latestPayload && latestPayload.active_date) || "report"}.csv`, rows);
   }
   function exportFilteredCSV() {
     if (!lastFilteredItems.length) return;
+    queueEvent("EXPORT", `Filtered Excel (${lastFilteredItems.length} rows)`); flushSync(false);
     const rows = [["Date", "Time (IST)", "Source", "Author", "Handle", "Sentiment", "District", "Department", "Text", "Link"]];
     lastFilteredItems.forEach(i => rows.push([i.date_ist, i.time_str, i.source, i.author, i.handle || "", i.sentiment, i.district, i.department, i.text, i.url]));
     downloadCSV(`CIU_Watch_Filtered_${(latestPayload && latestPayload.active_date) || "report"}.csv`, rows);
   }
   function exportAccountsCSV() {
     if (!latestPayload || !latestPayload.accounts) return;
+    queueEvent("EXPORT", `Accounts Excel (${latestPayload.accounts.length} rows)`); flushSync(false);
     const rows = [["Account", "Source", "Total", "Positive", "Pos %", "Negative", "Neg %", "Neutral", "Stance"]];
     latestPayload.accounts.forEach(a => rows.push([a.author, a.source, a.total, a.positive, a.pos_pct, a.negative, a.neg_pct, a.neutral, a.stance]));
     downloadCSV(`CIU_Watch_Accounts_${latestPayload.active_date}.csv`, rows);
@@ -1555,6 +2421,7 @@
       ? computeHandlesFromTweets(allItems.filter(it => it.source === "X" && (!q || matchesText(it, q)) && matchesKeywordSelection(it)))
       : ((latestPayload && latestPayload.handles) || []);
     if (!list.length) return;
+    queueEvent("EXPORT", `Handles Excel (${list.length} rows)`); flushSync(false);
     const rows = [["Handle", "Name", "Tweets", "Positive", "Pos %", "Negative", "Neg %", "Neutral", "Likes", "Retweets"]];
     list.forEach(h => rows.push([h.handle, h.name, h.total, h.positive, h.pos_pct, h.negative, h.neg_pct, h.neutral, h.likes, h.retweets]));
     downloadCSV(`CIU_Watch_Handles_${(latestPayload && latestPayload.active_date) || "report"}.csv`, rows);
@@ -1572,6 +2439,7 @@
   }
 
   async function fetchFeed(force = false) {
+    if (!currentUser) return;
     if (inFlight && !force) return;
     if (activeCtrl) { try { activeCtrl.abort(); } catch (e) {} }
     activeCtrl = new AbortController();
@@ -1650,22 +2518,47 @@
     firstLoad = false;
   }
 
-  // ---------- boot ----------
-  initIntervalUI(); updatePauseUI(); syncSentButtons(); renderKeywords(); applyUiPrefs(); renderFeed();
-  fetchFeed(false);
+  // ---------- boot & session restore ----------
+  async function boot() {
+    initIntervalUI(); updatePauseUI(); syncSentButtons(); renderKeywords(); applyUiPrefs(); renderFeed();
+    const tok = localStorage.getItem("ciuwatch_token") || "";
+    if (!tok) { showLogin(); return; }
+    try {
+      const me = await api("/api/auth/me");
+      if (me && me.authenticated && me.user) onAuthSuccess(me.user, me.online_count);
+      else showLogin();
+    } catch (e) { showLogin(); }
+  }
+  boot();
 
+  // Timers + Silent 60s Active-Time Heartbeat
+  let _hbTick = 0;
   setInterval(() => {
     updateConn();
-    if (selectedDate) return;
+    tickAdminXPoolTimers();
+    if (currentUser && !document.hidden) {
+      _activeSecAcc++;
+      _hbTick++;
+      if (_hbTick >= 45) { _hbTick = 0; flushSync(true); }
+    }
+    if (currentUser && watchHandles.length > 0 && !selectedDate) {
+      watchTick++;
+      if (watchTick >= 25) { watchTick = 0; loadWatchlist(false, currentSource !== "WATCHLIST"); }
+    }
+    if (!currentUser || selectedDate) return;
     if (isPaused || scanInterval === 0) { pulseTick++; if (pulseTick >= 20) { pulseTick = 0; checkPausedPulse(); } return; }
     countdown--;
     if (countdown <= 0) fetchFeed(false);
     const t = $("timer"); if (t) t.textContent = Math.max(countdown, 0);
   }, 1000);
+
   setInterval(() => {
-    if (selectedDate) return;
+    if (!currentUser || selectedDate) return;
     document.querySelectorAll("[data-ago]").forEach(el => { el.textContent = timeAgo(+el.dataset.ago); });
   }, 30000);
+
+  window.addEventListener("beforeunload", () => { flushSync(true); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flushSync(true); });
 </script>
 </body>
 </html>
