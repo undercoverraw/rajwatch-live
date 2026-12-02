@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="hi">
 <head>
@@ -156,7 +155,7 @@
         </div>
 
         <button id="pauseBtn" onclick="togglePause()" class="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold">⏸ Pause</button>
-        <span id="xBadge" class="px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700">Connecting...</span>
+        <button id="xBadge" onclick="openAdminXPool()" title="Admin Only: Live Twitter API Pool & Cooldown Timer" class="hidden px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-bold cursor-pointer hover:brightness-110">🔑 X API</button>
         <span id="crisisBadge" class="px-2.5 py-1 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-600/40 font-bold">Crisis: 0/100</span>
 
         <button id="brainBtn" onclick="openBrainModal()" class="px-2.5 py-1.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/50 font-semibold">🧠 AI Brain (0)</button>
@@ -368,7 +367,7 @@
               <div class="flex items-center justify-between border-b border-slate-800 pb-2">
                 <div>
                   <h3 class="text-xs font-extrabold text-orange-300 uppercase tracking-wider">🟠 Rajasthan Specific Trending</h3>
-                  <p class="text-[10px] text-slate-400">Jaipur / Rajasthan X Trends + India में राजस्थान के मुद्दे + Live RJ Hashtags</p>
+                  <p class="text-[10px] text-slate-400">Jaipur X Local Trends + India X में राजस्थान + Live RJ Hashtags &amp; Local News</p>
                 </div>
                 <span id="rjTrendCount" class="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-200 text-[10px] font-bold">0</span>
               </div>
@@ -379,8 +378,8 @@
             <div class="glass rounded-xl p-3.5 border-sky-500/35 space-y-2.5">
               <div class="flex items-center justify-between border-b border-slate-800 pb-2">
                 <div>
-                  <h3 class="text-xs font-extrabold text-sky-300 uppercase tracking-wider">🇮🇳 India Trending</h3>
-                  <p class="text-[10px] text-slate-400">देश भर में X (Twitter) और Google Trends पर सबसे ज़्यादा चर्चा</p>
+                  <h3 class="text-xs font-extrabold text-sky-300 uppercase tracking-wider">🇮🇳 India Twitter (X) Trending</h3>
+                  <p class="text-[10px] text-slate-400">सीधे Twitter (X) API से देश भर के लाइव ट्रेंडिंग टॉपिक्स <span id="trendSrcBadge" class="hidden ml-1 px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[9px] font-bold"></span></p>
                 </div>
                 <span id="inTrendCount" class="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 text-[10px] font-bold">0</span>
               </div>
@@ -536,8 +535,8 @@
           <div id="deptStrip" class="flex flex-wrap gap-1.5"></div>
         </div>
 
-        <!-- WIDGET 6: SOURCE HEALTH -->
-        <div class="glass rounded-xl p-3">
+        <!-- WIDGET 6: SOURCE HEALTH (ADMIN ONLY) -->
+        <div id="sourceHealthCard" class="hidden glass rounded-xl p-3">
           <div class="flex items-center justify-between mb-2">
             <h3 class="text-xs font-bold uppercase tracking-wide text-slate-300">Source Health</h3>
             <button onclick="toggleWidget('sourcesBox')" id="wBtn_sourcesBox" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold">Hide</button>
@@ -835,6 +834,7 @@
       if (r.ok && currentUser && currentUser.is_admin) {
         const j = await r.json();
         if (typeof j.online_count === "number") $("adminReportBtn").textContent = `👥 Team (${j.online_count} online)`;
+        if (j.x_pool) renderAdminXPool(j.x_pool);
       }
     } catch (e) {}
   }
@@ -1006,6 +1006,10 @@
     $("otpStep2").classList.add("hidden");
     $("userPill").classList.add("hidden");
     $("adminReportBtn").classList.add("hidden");
+    $("xBadge").classList.add("hidden");
+    $("xErrorBox").classList.add("hidden");
+    $("connBox").classList.add("hidden");
+    $("sourceHealthCard").classList.add("hidden");
     if (errMsg) { $("loginErr").textContent = errMsg; $("loginErr").classList.remove("hidden"); }
     else $("loginErr").classList.add("hidden");
     $("loginInfo").classList.add("hidden");
@@ -1068,7 +1072,7 @@
       errEl.textContent = "Verify नहीं हो पाया, फिर से कोशिश करें।"; errEl.classList.remove("hidden");
     } finally { btn.disabled = false; btn.textContent = "Verify & Enter Dashboard"; }
   }
-  function onAuthSuccess(user, onlineCount = null) {
+  function onAuthSuccess(user, onlineCount = null, xPool = null) {
     currentUser = user;
     $("loginBox").classList.add("hidden");
     $("userNameLbl").textContent = user.name || user.email;
@@ -1076,8 +1080,15 @@
     if (user.is_admin) {
       $("adminReportBtn").classList.remove("hidden");
       $("adminReportBtn").textContent = typeof onlineCount === "number" ? `👥 Team (${onlineCount} online)` : "👥 Team Report";
+      $("xBadge").classList.remove("hidden");
+      $("sourceHealthCard").classList.remove("hidden");
+      if (xPool) renderAdminXPool(xPool);
     } else {
       $("adminReportBtn").classList.add("hidden");
+      $("xBadge").classList.add("hidden");
+      $("xErrorBox").classList.add("hidden");
+      $("connBox").classList.add("hidden");
+      $("sourceHealthCard").classList.add("hidden");
     }
     syncHeaderHeight();
     fetchFeed(true);
@@ -1096,12 +1107,14 @@
   $("loginOtp").addEventListener("keydown", e => { if (e.key === "Enter") verifyOtp(); });
 
   // ---------- HIDDEN ADMIN TEAM REPORT PANEL ----------
-  function openAdminModal() {
+  function openAdminModal(initialTab = null) {
     if (!currentUser || !currentUser.is_admin) return;
     if (!$("adminDate").value && latestPayload && latestPayload.today_date) $("adminDate").value = latestPayload.today_date;
     $("adminModal").classList.remove("hidden");
+    if (initialTab) setAdminTab(initialTab);
     loadAdminReport();
   }
+  function openAdminXPool() { openAdminModal("xpool"); }
   function setAdminTab(tab) {
     adminTab = tab;
     $("admTabUsers").className = tab === "users" ? "px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold";
@@ -1123,6 +1136,8 @@
     if (!xp) return;
     xPoolData = xp;
     xPoolFetchedAt = Date.now();
+    _xpAutoRefreshSent = false;
+    updateAdminHeaderXBadge(0);
     $("admXPoolPill").textContent = `${xp.working || 0}/${xp.total || 0}`;
     $("xpTotal").textContent = xp.total || 0;
     $("xpWorking").textContent = xp.working || 0;
@@ -1155,12 +1170,59 @@
       </tr>`;
     }).join("") || '<tr><td colspan="8" class="py-8 text-center text-slate-500">Render Environment में कोई X cookie नहीं मिली। X_AUTH_TOKEN / X_CT0 से लेकर _20 तक add करें।</td></tr>';
   }
+  let _xpAutoRefreshSent = false;
+  function updateAdminHeaderXBadge(elapsed = 0) {
+    if (!currentUser || !currentUser.is_admin) return;
+    const xb = $("xBadge"), xe = $("xErrorBox");
+    xb.classList.remove("hidden");
+    if (!xPoolData) {
+      xb.textContent = "🔑 X API: ...";
+      xb.className = "px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-bold cursor-pointer";
+      return;
+    }
+    const tot = xPoolData.total || 0, wrk = xPoolData.working || 0;
+    const rem = Math.max(0, (xPoolData.next_cookie_refresh_s || 0) - elapsed);
+    const hasCd = (xPoolData.cooling_down || 0) + (xPoolData.temp_error || 0) > 0;
+    const dead = xPoolData.dead || 0;
+
+    if (tot === 0) {
+      xb.textContent = "🔑 X API: 0 Cookies";
+      xb.className = "px-2.5 py-1 rounded-full bg-red-950/80 text-red-200 border border-red-500 font-bold cursor-pointer";
+    } else if (wrk === 0 && rem > 0) {
+      xb.textContent = `🔑 X API: 0/${tot} · ⏳ ${fmtSec(rem)}`;
+      xb.className = "px-2.5 py-1 rounded-full bg-red-950/85 text-red-200 border border-red-500/80 font-bold cursor-pointer animate-pulse";
+    } else if (hasCd && rem > 0) {
+      xb.textContent = `🔑 X API: ${wrk}/${tot} · ⏳ ${fmtSec(rem)}`;
+      xb.className = "px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/60 font-bold cursor-pointer";
+    } else if (dead > 0) {
+      xb.textContent = `🔑 X API: ${wrk}/${tot} (${dead} dead)`;
+      xb.className = "px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/60 font-bold cursor-pointer";
+    } else {
+      xb.textContent = `🔑 X API: ${wrk}/${tot} Ready`;
+      xb.className = "px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/45 font-bold cursor-pointer";
+    }
+
+    // Update live countdown inside Admin-Only X Alert Banner if visible
+    const cdSpan = $("xErrCountdown");
+    if (cdSpan && rem > 0) {
+      cdSpan.textContent = fmtSec(rem);
+    } else if (cdSpan && rem === 0 && hasCd && !_xpAutoRefreshSent) {
+      _xpAutoRefreshSent = true;
+      cdSpan.textContent = "Refreshing now...";
+      loadAdminXPool();
+      fetchFeed(true);
+    }
+  }
   function tickAdminXPoolTimers() {
-    if (!xPoolData || $("adminModal").classList.contains("hidden")) return;
+    if (!currentUser || !currentUser.is_admin || !xPoolData) return;
     const elapsed = Math.floor((Date.now() - xPoolFetchedAt) / 1000);
+    updateAdminHeaderXBadge(elapsed);
+
+    if ($("adminModal").classList.contains("hidden")) return;
     if (xPoolData.next_cookie_refresh_s > 0) {
       const rem = Math.max(0, xPoolData.next_cookie_refresh_s - elapsed);
       $("xpNextRefresh").textContent = rem > 0 ? fmtSec(rem) : "Refreshing...";
+      if (rem === 0 && !_xpAutoRefreshSent) { _xpAutoRefreshSent = true; loadAdminXPool(); }
     }
     if (xPoolData.next_bg_scan_s > 0) {
       const bgRem = Math.max(0, xPoolData.next_bg_scan_s - elapsed);
@@ -2026,7 +2088,9 @@
       trendingData = await api(`/api/trending?force=${force}`);
       renderTrending();
     } catch (e) {
-      $("rjTrendsList").innerHTML = `<div class="text-xs text-red-400 py-4">Load error: ${esc(e.message)}</div>`;
+      $("rjTrendsList").innerHTML = currentUser && currentUser.is_admin
+        ? `<div class="text-xs text-red-400 py-4">Admin Alert — Trends load error: ${esc(e.message)}</div>`
+        : '<div class="text-xs text-slate-400 py-4 text-center">ट्रेंड्स अपडेट हो रहे हैं, कृपया कुछ सेकंड बाद Refresh दबाएँ।</div>';
     }
   }
   function renderTrendRow(item, isRjCol) {
@@ -2059,11 +2123,20 @@
     if (!trendingData) { loadTrending(false); return; }
     const rj = trendingData.rajasthan_trends || [], ind = trendingData.india_trends || [];
     $("trendUpdated").textContent = "Updated: " + (trendingData.updated_at || "");
+    const tsb = $("trendSrcBadge");
+    if (tsb) {
+      if (currentUser && currentUser.is_admin && trendingData.x_trend_source) {
+        tsb.textContent = trendingData.x_trend_source;
+        tsb.classList.remove("hidden");
+      } else {
+        tsb.classList.add("hidden");
+      }
+    }
     $("rjTrendCount").textContent = rj.length + " trends";
     $("inTrendCount").textContent = ind.length + " trends";
     $("postCount").textContent = `${rj.length} RJ · ${ind.length} IN`;
-    $("rjTrendsList").innerHTML = rj.map(t => renderTrendRow(t, true)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">अभी राजस्थान-स्पेसिफिक trends लोड हो रहे हैं — Refresh दबाएँ।</div>';
-    $("inTrendsList").innerHTML = ind.map(t => renderTrendRow(t, false)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">India trends अभी उपलब्ध नहीं हैं — Refresh दबाएँ।</div>';
+    $("rjTrendsList").innerHTML = rj.map(t => renderTrendRow(t, true)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">राजस्थान के लोकल ट्रेंड्स लोड हो रहे हैं — थोड़ी देर में Refresh दबाएँ।</div>';
+    $("inTrendsList").innerHTML = ind.map(t => renderTrendRow(t, false)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">Twitter (X) India trends अभी लोड हो रहे हैं — Refresh दबाएँ।</div>';
   }
 
   // ---------- DEDICATED HANDLE WATCHLIST (PRIVATE REALTIME MONITOR) ----------
@@ -2177,8 +2250,9 @@
     syncWatchAlertUI();
     const box = $("watchFeed"), items = data ? (data.items || []) : watchItems;
     const label = watchSelected ? `@${watchSelected}` : `All ${watchHandles.length} Watched Handles`;
+    const showWlErr = Boolean(currentUser && currentUser.is_admin && data && data.error);
     $("watchStatusText").textContent = watchHandles.length
-      ? `Showing ONLY ${label} · ${items.length} tweets · Last checked: ${(data && data.updated_at) || "just now"}${data && data.error ? " · ⚠ " + data.error : ""}`
+      ? `Showing ONLY ${label} · ${items.length} tweets · Last checked: ${(data && data.updated_at) || "just now"}${showWlErr ? " · ⚠ " + data.error : ""}`
       : "अभी कोई handle नहीं जुड़ा है। ऊपर किसी का भी @handle जोड़ें (e.g. @BhajanlalBjp, @RajCMO)।";
     if (currentSource === "WATCHLIST") $("postCount").textContent = items.length + " watch tweets";
 
@@ -2457,8 +2531,10 @@
       if (e.name === "AbortError" || myCtrl !== activeCtrl) return;
       if (e.message !== "401") {
         failCount++;
-        $("connBox").textContent = "सर्वर से जवाब नहीं आ रहा (" + e.message + "). 30-50 सेकंड रुककर Scan Now दबाइए।";
-        $("connBox").classList.remove("hidden");
+        if (currentUser && currentUser.is_admin) {
+          $("connBox").textContent = "Admin Alert — सर्वर से जवाब नहीं आ रहा (" + e.message + "). 30-50 सेकंड रुककर Scan Now दबाइए।";
+          $("connBox").classList.remove("hidden");
+        }
       }
     } finally { if (myCtrl === activeCtrl) { inFlight = false; updateConn(); } }
   }
@@ -2484,15 +2560,32 @@
     if (data.learning) $("brainBtn").textContent = `🧠 AI Brain (${data.learning.tokens})`;
 
     const xb = $("xBadge"), xe = $("xErrorBox");
-    if (data.x_status === "live") {
-      xb.textContent = `X: ${isArchive ? "ARCHIVE" : "LIVE"} (${s.x_count})`;
-      xb.className = "px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold";
+    const isAdmin = Boolean(currentUser && currentUser.is_admin);
+    if (!isAdmin) {
+      xb.classList.add("hidden");
       xe.classList.add("hidden");
+      $("sourceHealthCard").classList.add("hidden");
     } else {
-      xb.textContent = `X: Cached (${s.x_count})`;
-      xb.className = "px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold";
-      xe.textContent = data.x_error || "Render Environment में X_AUTH_TOKEN और X_CT0 जाँचिए।";
-      xe.classList.remove("hidden");
+      $("sourceHealthCard").classList.remove("hidden");
+      if (data.x_pool) renderAdminXPool(data.x_pool);
+      else updateAdminHeaderXBadge(0);
+
+      const xp = data.x_pool || xPoolData;
+      const showAlert = (data.x_status !== "live") || (xp && (xp.working === 0 || xp.dead > 0));
+      if (showAlert) {
+        const remS = xp ? (xp.next_cookie_refresh_s || 0) : 0;
+        const wrk = xp ? (xp.working || 0) : 0, tot = xp ? (xp.total || 0) : 0, dead = xp ? (xp.dead || 0) : 0;
+        const cdPart = remS > 0 ? ` · Next refresh in <b id="xErrCountdown" class="text-white">${fmtSec(remS)}</b> (${esc(xp.next_cookie_refresh_ist || "")})` : "";
+        const deadPart = dead > 0 ? ` · <span class="text-red-300 font-bold">${dead} expired/dead</span>` : "";
+        const errTxt = data.x_error ? ` — ${esc(data.x_error)}` : "";
+        xe.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2">
+          <span>🔑 <b>Admin X API Alert:</b> ${wrk}/${tot} cookies active${cdPart}${deadPart}${errTxt}</span>
+          <button onclick="openAdminXPool()" class="px-2.5 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 text-amber-100 font-bold text-[11px] whitespace-nowrap">Open API Pool →</button>
+        </div>`;
+        xe.classList.remove("hidden");
+      } else {
+        xe.classList.add("hidden");
+      }
     }
 
     const cb = $("crisisBadge"), cs = s.crisis_score;
@@ -2525,7 +2618,7 @@
     if (!tok) { showLogin(); return; }
     try {
       const me = await api("/api/auth/me");
-      if (me && me.authenticated && me.user) onAuthSuccess(me.user, me.online_count);
+      if (me && me.authenticated && me.user) onAuthSuccess(me.user, me.online_count, me.x_pool || null);
       else showLogin();
     } catch (e) { showLogin(); }
   }
