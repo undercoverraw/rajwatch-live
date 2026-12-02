@@ -1470,9 +1470,9 @@ app = FastAPI(title="CIU Watch", lifespan=lifespan)
 async def require_user(
     request: Request,
     x_session_token: str = Header(default=""),
-    token: str = Query(default=""),
+    session_token: str = Query(default=""),
 ) -> Dict[str, Any]:
-    tok = (x_session_token or token or "").strip()
+    tok = (x_session_token or session_token or "").strip()
     if not tok:
         raise HTTPException(status_code=401, detail="login_required")
     sess = SESSIONS_DB.get(tok)
