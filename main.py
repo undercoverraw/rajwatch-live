@@ -44,6 +44,8 @@ YT_LIVE_HEADERS = {
 DEFAULT_KEYWORDS = ["Bhajanlal", "RajCMO", "Rajasthan govt", "Jaipur", "paper leak", "RPSC"]
 UPSTASH_URL = os.getenv("UPSTASH_REDIS_REST_URL", "").strip().rstrip("/")
 UPSTASH_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
+GSHEET_WEBHOOK_URL = os.getenv("GSHEET_WEBHOOK_URL", "").strip()
+GSHEET_SECRET = os.getenv("GSHEET_SECRET", "").strip()
 
 # ============================================================================
 # AUTH, OTP EMAIL & HIDDEN ADMIN CONFIGURATION (Render Environment Variables)
@@ -748,11 +750,22 @@ SOURCE_HEALTH: Dict[str, Dict[str, Any]] = {}
 X_CLIENTS: Dict[int, Any] = {}
 X_COOLDOWN: Dict[int, Tuple[float, bool]] = {}
 X_POOL_STATS: Dict[int, Dict[str, Any]] = {}
+X_CALL_LOCK: Optional[asyncio.Lock] = None
+X_LAST_CALL_TS: float = 0.0
+X_CF_PAUSE_UNTIL: float = 0.0
+X_MIN_CALL_GAP: float = max(1.5, float(os.getenv("X_MIN_CALL_GAP", "2.2")))
 WATCH_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}  # handle_lower -> {tweet_id: item}
 LAST_BG_COLLECT_TS: float = 0.0
 NEXT_BG_COLLECT_TS: float = 0.0
 LAST_GOOD_X_INDIA_TRENDS: List[Dict[str, Any]] = []
 LAST_GOOD_X_JAIPUR_TRENDS: List[Dict[str, Any]] = []
+GSHEET_PENDING: Dict[str, Dict[str, Any]] = {}   # tweet_id -> item waiting to sync to Google Sheet
+GSHEET_SYNCED_IDS: Set[str] = set()              # tweet_ids already confirmed in Google Sheet
+GSHEET_STATE: Dict[str, Any] = {
+    "configured": bool(GSHEET_WEBHOOK_URL), "ok": False, "sheet_url": "", "export_url": "",
+    "synced_session": 0, "sheet_total": 0, "sheet_pos": 0, "sheet_neg": 0, "sheet_neu": 0,
+    "last_sync_ts": 0.0, "last_err": "",
+}
 cookie_turn = 0
 
 # Auth & Silent Telemetry Stores
@@ -832,6 +845,11 @@ def ingest_items(items: List[Dict[str, Any]]):
                 it["kws"] = sorted(set(old.get("kws", [])) | set(it.get("kws", [])))
             it["ingested_at"] = old.get("ingested_at", it.get("ingested_at", time.time()))
         target[it["id"]] = it
+        if it.get("source") == "X" and GSHEET_WEBHOOK_URL and it["id"] not in GSHEET_SYNCED_IDS:
+            GSHEET_PENDING[it["id"]] = it
+            if len(GSHEET_PENDING) > 1500:
+                for drop_k in list(GSHEET_PENDING)[:300]:
+                    GSHEET_PENDING.pop(drop_k, None)
         rec = _daily_rec(it)
         if b["daily"].get(it["id"]) != rec or not old:
             b["daily"][it["id"]] = rec
@@ -1406,16 +1424,18 @@ async def autosave_loop():
             if ticks % 45 == 0:
                 self_tune_lexicon()
             await save_state()
+            if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
+                await flush_gsheet_queue()
         except Exception as e:
             log.warning("autosave: %s", e)
 
 
 async def background_collector_loop():
     global LAST_BG_COLLECT_TS, NEXT_BG_COLLECT_TS
-    await asyncio.sleep(6)
+    await asyncio.sleep(8)
     while True:
         try:
-            kw = list(ACTIVE_KEYWORDS) or list(DEFAULT_KEYWORDS)
+            kw = list(DEFAULT_KEYWORDS)
             now_t = time.time()
             watched_union: List[str] = []
             seen_wh: Set[str] = set()
@@ -1428,19 +1448,32 @@ async def background_collector_loop():
                         seen_wh.add(hl)
                         watched_union.append(hl)
 
-            tasks = [
-                get_x_live(kw, False), get_x_leaders_live(False),
+            # Non-X media runs freely in parallel; X calls are paced via X_CALL_LOCK so zero Cloudflare bursts!
+            n_en, n_hi, papers, yt, extra = await asyncio.gather(
                 get_news(kw, "en", None, False), get_news(kw, "hi", None, False),
                 get_papers(False), get_youtube(False), get_extra(False),
-            ]
-            if watched_union:
-                tasks.append(fetch_watchlist_handles(watched_union[:24], force=False))
-
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            n_en, n_hi, papers, yt, extra = results[2], results[3], results[4], results[5], results[6]
+                return_exceptions=True,
+            )
             media_batch = [it for res in (n_en, n_hi, papers, yt, extra) if isinstance(res, list) for it in res]
             if media_batch:
                 ingest_items(media_batch)
+
+            if time.time() >= X_CF_PAUSE_UNTIL:
+                try:
+                    await get_x_live(kw, False)
+                except Exception:
+                    pass
+                if time.time() >= X_CF_PAUSE_UNTIL:
+                    try:
+                        await get_x_leaders_live(False)
+                    except Exception:
+                        pass
+                if watched_union and time.time() >= X_CF_PAUSE_UNTIL:
+                    try:
+                        await fetch_watchlist_handles(watched_union[:18], force=False)
+                    except Exception:
+                        pass
+
             LAST_BG_COLLECT_TS = time.time()
             await save_state()
         except Exception as e:
@@ -1452,6 +1485,8 @@ async def background_collector_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global HTTP
+    global X_CALL_LOCK
+    X_CALL_LOCK = asyncio.Lock()
     HTTP = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=True)
     await load_state()
     save_task = asyncio.create_task(autosave_loop())
@@ -1599,7 +1634,7 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
             "created_at": now, "last_login": now, "last_active": now,
             "login_count": 1, "total_active_seconds": 0, "active_seconds_by_day": {},
             "last_ip": ip, "last_device": dev, "ips": [ip], "devices": [dev],
-            "counts": {}, "day_counts": {}, "blocked": False,
+            "counts": {}, "day_counts": {}, "keywords": [], "watchlist": [], "blocked": False,
         }
     else:
         u["name"] = final_name
@@ -1617,17 +1652,26 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
 
     record_user_event(em, "SIGNUP" if is_new else "LOGIN", f"{'New account created' if is_new else 'OTP verified login'} ({dev})", ip=ip, device=dev)
     asyncio.create_task(save_state())
+    u_obj = USERS_DB.get(em) or {}
     return {
         "token": tok,
-        "user": {"email": em, "name": final_name, "role": final_role, "is_admin": is_admin_email(em)},
+        "user": {
+            "email": em, "name": final_name, "role": final_role,
+            "is_admin": is_admin_email(em),
+            "keywords": list(u_obj.get("keywords") or []),
+        },
     }
 
 
 @app.get("/api/auth/me")
 async def auth_me(user: Dict[str, Any] = Depends(require_user)):
+    u_rec = USERS_DB.get(user["email"]) or {}
     out: Dict[str, Any] = {
         "authenticated": True,
-        "user": {"email": user["email"], "name": user["name"], "role": user["role"], "is_admin": user["is_admin"]},
+        "user": {
+            "email": user["email"], "name": user["name"], "role": user["role"],
+            "is_admin": user["is_admin"], "keywords": list(u_rec.get("keywords") or []),
+        },
     }
     if user["is_admin"]:
         now = time.time()
@@ -1642,6 +1686,22 @@ async def auth_logout(user: Dict[str, Any] = Depends(require_user)):
     record_user_event(user["email"], "LOGOUT", "User logged out", ip=user["ip"], device=user["device"])
     asyncio.create_task(save_state())
     return {"ok": True}
+
+
+class UserKeywordsReq(BaseModel):
+    keywords: List[str] = []
+
+
+@app.post("/api/user/keywords")
+async def save_user_keywords(req: UserKeywordsReq, user: Dict[str, Any] = Depends(require_user)):
+    u = USERS_DB.get(user["email"])
+    if not u:
+        raise HTTPException(401, "user_not_found")
+    cleaned = sanitize_keywords(",".join(req.keywords or []))
+    u["keywords"] = cleaned[:10]
+    mark_auth_dirty()
+    asyncio.create_task(save_state())
+    return {"ok": True, "keywords": u["keywords"]}
 
 
 # ---- Silent Activity Sync Endpoint (Neutral route name) ----
@@ -1678,7 +1738,7 @@ async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_use
                 by_day.pop(old_d, None)
         mark_auth_dirty()
 
-    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING"}
+    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING", "TOP_NEWS"}
     for ev in (req.events or [])[:25]:
         et = (ev.type or "").upper().strip()
         if et in allowed_types:
@@ -1784,6 +1844,7 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
         "top_searches": top_searches,
         "top_links": top_links,
         "x_pool": get_x_pool_report(),
+        "gsheet": get_gsheet_status_local(),
     }
 
 
@@ -1838,42 +1899,50 @@ async def admin_x_pool(admin: Dict[str, Any] = Depends(require_admin)):
 
 @app.post("/api/admin/x-pool/reset")
 async def admin_x_pool_reset(admin: Dict[str, Any] = Depends(require_admin)):
+    global X_CF_PAUSE_UNTIL
+    X_CF_PAUSE_UNTIL = 0.0
     X_COOLDOWN.clear()
     X_CLIENTS.clear()
     for st in X_POOL_STATS.values():
         st["cooldown_until"] = 0.0
         st["cooldown_reason"] = ""
-        if st.get("status") in ("COOLDOWN", "ERROR", "DEAD"):
+        if st.get("status") in ("COOLDOWN", "CF_WAIT", "ERROR", "DEAD"):
             st["status"] = "IDLE"
     return {"ok": True, "x_pool": get_x_pool_report()}
 
 
 @app.post("/api/admin/x-pool/test")
 async def admin_x_pool_test(admin: Dict[str, Any] = Depends(require_admin)):
+    """Tests cookies safely ONE-BY-ONE with pacing so Cloudflare never gets triggered by a burst."""
+    global X_CF_PAUSE_UNTIL
     pool = get_cookie_pool()
     if not pool:
         return {"ok": False, "message": "Koi X cookie configured nahi hai.", "x_pool": get_x_pool_report()}
-    sem = asyncio.Semaphore(5)
-
-    async def probe(idx: int, item: Dict[str, Any]):
-        async with sem:
-            now = time.time()
-            st = _cookie_stat(idx, item)
-            st["last_used"] = now
-            try:
-                client = X_CLIENTS.get(idx)
-                if client is None:
-                    client = Client("en-US")
-                    client.set_cookies({"auth_token": item["auth_token"], "ct0": item["ct0"]})
-                    X_CLIENTS[idx] = client
-                await asyncio.wait_for(client.search_tweet("Rajasthan", "Latest", count=3), timeout=14)
-                _mark_cookie_ok(idx, item)
-            except Exception as e:
-                X_CLIENTS.pop(idx, None)
-                _mark_cookie_fail(idx, item, e)
-
-    await asyncio.gather(*(probe(i, c) for i, c in enumerate(pool)), return_exceptions=True)
-    return {"ok": True, "x_pool": get_x_pool_report()}
+    X_CF_PAUSE_UNTIL = 0.0
+    cf_hit = False
+    for idx, item in enumerate(pool):
+        st = _cookie_stat(idx, item)
+        st["last_used"] = time.time()
+        try:
+            await _pace_x_call()
+            client = X_CLIENTS.get(idx)
+            if client is None:
+                client = Client("en-US")
+                client.set_cookies({"auth_token": item["auth_token"], "ct0": item["ct0"]})
+                X_CLIENTS[idx] = client
+            await asyncio.wait_for(client.search_tweet("Rajasthan", "Latest", count=3), timeout=14)
+            _mark_cookie_ok(idx, item)
+        except Exception as e:
+            X_CLIENTS.pop(idx, None)
+            kind = _mark_cookie_fail(idx, item, e)
+            if kind == "cloudflare":
+                cf_hit = True
+                break  # Stop immediately so remaining cookies stay healthy!
+    msg = (
+        "Cloudflare challenge detect hua — baaki cookies safe rakhne ke liye test yahin rok diya (75s mein auto-retry hoga)."
+        if cf_hit else ""
+    )
+    return {"ok": not cf_hit, "message": msg, "x_pool": get_x_pool_report()}
 
 
 @app.get("/api/admin/export.xlsx")
@@ -2054,16 +2123,52 @@ def _mark_cookie_ok(idx: int, item: Dict[str, Any]):
     st["cooldown_reason"] = ""
 
 
-def _mark_cookie_fail(idx: int, item: Dict[str, Any], err: Any):
+async def _pace_x_call():
+    """Serializes outbound X calls with a gentle gap so Render IP never bursts Cloudflare."""
+    global X_LAST_CALL_TS, X_CALL_LOCK
+    if X_CALL_LOCK is None:
+        X_CALL_LOCK = asyncio.Lock()
+    async with X_CALL_LOCK:
+        wait = X_MIN_CALL_GAP - (time.time() - X_LAST_CALL_TS)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        X_LAST_CALL_TS = time.time()
+
+
+def _mark_cookie_fail(idx: int, item: Dict[str, Any], err: Any) -> str:
+    global X_CF_PAUSE_UNTIL
     now = time.time()
     msg = (str(err) or repr(err)).strip()
     low = msg.lower()
-    is_rl = ("429" in low) or ("rate" in low) or ("too many" in low)
-    is_dead = any(k in low for k in ("401", "403", "unauthorized", "forbidden", "could not authenticate", "suspended", "locked", "invalid", "expired", "bad token"))
+
+    # 1. Check Cloudflare HTML challenge FIRST! (Never confuse HTML "Just a moment..." with 429 or dead cookie!)
+    is_cf = any(k in low for k in (
+        "just a moment", "<!doctype html", "<html", "cf-mitigated", "cloudflare",
+        "challenge-platform", "attention required", "__cf_chl",
+    ))
+    # 2. Strict 429 Rate Limit detection (no generic "rate" substring match!)
+    is_rl = (not is_cf) and (
+        ("429" in low) or ("rate limit" in low) or ("rate-limit" in low) or ("too many requests" in low)
+    )
+    # 3. Genuine cookie auth failure / suspended account
+    is_dead = (not is_cf) and (
+        any(k in low for k in ("401", "unauthorized", "could not authenticate", "suspended", "locked", "bad token", "invalid_token", "expired"))
+        or ("403" in low)
+    )
+
     st = _cookie_stat(idx, item)
     st["calls_fail"] = int(st.get("calls_fail", 0)) + 1
     st["last_used"] = now
-    st["last_err"] = msg[:160]
+    st["last_err"] = ("Cloudflare 403 Just a moment (auto-retry in 75s)" if is_cf else msg[:160])
+
+    if is_cf:
+        cd = 75
+        X_CF_PAUSE_UNTIL = max(X_CF_PAUSE_UNTIL, now + cd)
+        st["status"] = "CF_WAIT"
+        st["cooldown_until"] = now + cd
+        st["cooldown_reason"] = "Cloudflare challenge (75s pause)"
+        X_COOLDOWN[idx] = (now + cd, False)
+        return "cloudflare"
     if is_rl:
         cd = 900  # Twitter standard 15-minute rate-limit window
         st["rate_limits"] = int(st.get("rate_limits", 0)) + 1
@@ -2071,39 +2176,42 @@ def _mark_cookie_fail(idx: int, item: Dict[str, Any], err: Any):
         st["cooldown_until"] = now + cd
         st["cooldown_reason"] = "429 Rate Limit (15m reset)"
         X_COOLDOWN[idx] = (now + cd, True)
-    elif is_dead:
+        return "rate_limit"
+    if is_dead:
         cd = 3600  # 60m backoff for dead/expired cookies
         st["auth_errors"] = int(st.get("auth_errors", 0)) + 1
         st["status"] = "DEAD"
         st["cooldown_until"] = now + cd
         st["cooldown_reason"] = "Cookie expired / Auth failed"
         X_COOLDOWN[idx] = (now + cd, True)
-    else:
-        cd = 60
-        st["status"] = "ERROR"
-        st["cooldown_until"] = now + cd
-        st["cooldown_reason"] = "Temp error (60s retry)"
-        X_COOLDOWN[idx] = (now + cd, False)
+        return "dead"
+    cd = 45
+    st["status"] = "ERROR"
+    st["cooldown_until"] = now + cd
+    st["cooldown_reason"] = "Temp error (45s retry)"
+    X_COOLDOWN[idx] = (now + cd, False)
+    return "temp"
 
 
 def get_x_pool_report() -> Dict[str, Any]:
     pool = get_cookie_pool()
     now = time.time()
+    cf_rem = max(0, int(X_CF_PAUSE_UNTIL - now))
     rows = []
     working = cooling = temp_err = dead = 0
     total_ok = total_fail = total_429 = 0
-    earliest_cd = 0.0
+    earliest_cd = X_CF_PAUSE_UNTIL if cf_rem > 0 else 0.0
 
     for idx, item in enumerate(pool):
         st = _cookie_stat(idx, item)
         cd_until = float(st.get("cooldown_until", 0.0))
         rem = max(0, int(cd_until - now))
         eff_status = st.get("status", "IDLE")
-        if rem == 0 and eff_status in ("COOLDOWN", "ERROR"):
+        if rem == 0 and eff_status in ("COOLDOWN", "CF_WAIT", "ERROR"):
             eff_status = "ACTIVE" if st.get("calls_ok", 0) > 0 else "IDLE"
         if eff_status in ("ACTIVE", "IDLE"):
             working += 1
-        elif eff_status == "COOLDOWN":
+        elif eff_status in ("COOLDOWN", "CF_WAIT"):
             cooling += 1
             if cd_until > now and (earliest_cd == 0.0 or cd_until < earliest_cd):
                 earliest_cd = cd_until
@@ -2141,6 +2249,7 @@ def get_x_pool_report() -> Dict[str, Any]:
         "cooling_down": cooling,
         "temp_error": temp_err,
         "dead": dead,
+        "cf_pause_s": cf_rem,
         "total_ok": total_ok,
         "total_fail": total_fail,
         "total_429": total_429,
@@ -2226,14 +2335,26 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
     pool = get_cookie_pool()
     if not pool:
         raise RuntimeError("no_cookies")
-    n, last_err, now = len(pool), None, time.time()
+    now = time.time()
+    if X_CF_PAUSE_UNTIL > now:
+        rem = int(X_CF_PAUSE_UNTIL - now)
+        raise RuntimeError(f"Cloudflare temporary pause ({rem}s mein auto-retry)")
+
+    n, last_err = len(pool), None
+    max_tries = min(n, 3)  # Never burn all 20 cookies in a single failing request
     for step in range(n):
+        if max_tries <= 0:
+            break
         idx = (cookie_turn + step) % n
         item = pool[idx]
         cd_until, is_rl = X_COOLDOWN.get(idx, (0.0, False))
-        if cd_until > now and (is_rl or not force):
+        if cd_until > time.time() and (is_rl or not force):
             continue
+        max_tries -= 1
         try:
+            await _pace_x_call()
+            if X_CF_PAUSE_UNTIL > time.time():
+                raise RuntimeError(f"Cloudflare pause ({int(X_CF_PAUSE_UNTIL - time.time())}s)")
             client = X_CLIENTS.get(idx)
             if client is None:
                 client = Client("en-US")
@@ -2246,7 +2367,7 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
                 if not cur or not hasattr(cur, "next"):
                     break
                 try:
-                    await asyncio.sleep(0.8)
+                    await _pace_x_call()
                     nxt = await asyncio.wait_for(cur.next(), timeout=15)
                     more = parse_tweets(nxt, kw)
                     if not more:
@@ -2261,8 +2382,11 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
         except Exception as e:
             last_err = e
             X_CLIENTS.pop(idx, None)
-            _mark_cookie_fail(idx, item, e)
-            log.warning("X account #%d (%s) fail: %s", item["slot"], item["env"], str(e)[:120])
+            kind = _mark_cookie_fail(idx, item, e)
+            log.warning("X account #%d (%s) %s: %s", item["slot"], item["env"], kind, str(e)[:120])
+            if kind == "cloudflare":
+                # Stop immediately! Trying other cookies on same IP within 1s triggers Cloudflare on all of them
+                raise RuntimeError("Cloudflare temporary challenge (75s mein auto-retry)")
     raise last_err or RuntimeError("Sab X accounts cooldown me hain")
 
 
@@ -2612,6 +2736,11 @@ async def submit_feedback(req: FeedbackReq, user: Dict[str, Any] = Depends(requi
     )
 
     reevaluate_all_stores()
+    if GSHEET_WEBHOOK_URL:
+        upd_it = _find_item(req.item_id)
+        if upd_it and upd_it.get("source") == "X":
+            GSHEET_SYNCED_IDS.discard(req.item_id)
+            GSHEET_PENDING[req.item_id] = upd_it
     mark_meta_dirty()
     asyncio.create_task(save_state())
     return {
@@ -2781,44 +2910,108 @@ def crisis_score(items: List[Dict[str, Any]], now_ts: float, is_archive: bool) -
     return int(round(100 * (0.55 * (neg / len(pool)) + 0.45 * min(1.0, neg / 15))))
 
 
+async def get_x_filter_live(filter_kw: List[str], force: bool):
+    """Dedicated fast LIVE X fetch for an employee's active filter (private to their query, never touches other users)."""
+    if not filter_kw:
+        return [], "live", ""
+    if not get_cookie_pool():
+        return [], "no_cookies", "Render Environment mein X_AUTH_TOKEN aur X_CT0 add karein"
+    key = "xf:" + "|".join(sorted(k.lower() for k in filter_kw[:6]))
+
+    async def factory():
+        try:
+            items = await x_search(filter_kw, None, 25, force=force, extra_pages=0)
+            ingest_items(items)
+            health_ok("X Filter Live", len(items))
+            return {"status": "live", "error": ""}
+        except Exception as e:
+            health_fail("X Filter Live", e)
+            return {"status": "warning", "error": f"X temporary error (purane tweets safe hain): {str(e)[:120]}"}
+
+    res = await swr(key, 35, factory, force=force, min_gap=8)
+    return stored_tweets_for(filter_kw, time.time(), include_leaders=False), res["status"], res["error"]
+
+
 @app.get("/api/feed")
 async def api_feed(
-    keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)),
+    keywords: str = Query(default=""),
+    live_filter: bool = Query(default=False),
     force: bool = Query(default=False),
     date: str = Query(default=""),
     user: Dict[str, Any] = Depends(require_user),
 ):
-    kw_list = sanitize_keywords(keywords) or DEFAULT_KEYWORDS
+    user_kws = sanitize_keywords(keywords)
+    kw_list = user_kws if user_kws else list(DEFAULT_KEYWORDS)
     now_ist = datetime.now(IST)
     now_ts, today_str = now_ist.timestamp(), now_ist.strftime("%Y-%m-%d")
     date_window = validate_date(date, today_str)
     is_archive = date_window is not None and date_window[0] != today_str
     active_date, cutoff = (date_window[0] if is_archive else today_str), now_ts - 86400
 
-    if not is_archive and kw_list and kw_list != ACTIVE_KEYWORDS:
-        ACTIVE_KEYWORDS[:] = kw_list[:10]
-        mark_meta_dirty()
-
+    # NOTE: Never overwrite global ACTIVE_KEYWORDS with an employee's personal filters!
+    sheet_extra_x: List[Dict[str, Any]] = []
     if is_archive:
         await ensure_day_loaded(active_date)
         saved_day = _day_bucket(active_date)
-        x_res, news_en, news_hi, live_tv = await asyncio.gather(
+        tasks_arch = [
             get_x_archive(kw_list, force, date_window), get_news(kw_list, "en", date_window, force),
             get_news(kw_list, "hi", date_window, force), get_tv(False),
-        )
+        ]
+        # If Upstash has expired/sparse data for this older date, auto-load seamlessly from Google Sheet!
+        if GSHEET_WEBHOOK_URL and len(saved_day["tweets"]) < 25:
+            tasks_arch.append(gsheet_query_cached(date=active_date, limit=300))
+        arch_res = await asyncio.gather(*tasks_arch, return_exceptions=True)
+        x_res = arch_res[0] if isinstance(arch_res[0], tuple) else ([], "warning", "")
+        news_en = arch_res[1] if isinstance(arch_res[1], list) else []
+        news_hi = arch_res[2] if isinstance(arch_res[2], list) else []
+        live_tv = arch_res[3] if isinstance(arch_res[3], list) else []
+        if len(arch_res) > 4 and isinstance(arch_res[4], list):
+            sheet_extra_x = arch_res[4]
         saved_x = list(saved_day["tweets"].values())
         saved_media = list(saved_day["media"].values())
         fresh_news = [it for it in (news_hi + news_en) if it.get("date_ist") == active_date]
         ingest_items(fresh_news)
-        x_ld_items = saved_x
+        x_ld_items = saved_x + sheet_extra_x
         media_pool = saved_media + fresh_news + [m for m in MANUAL_STORE.values() if m["date_ist"] == active_date]
+    elif live_filter and user_kws:
+        # Employee applied/added a filter -> fetch LIVE X + News + Google Sheet Archive fallback!
+        lf_tasks = [
+            get_x_filter_live(user_kws, True),
+            get_news(user_kws, "en", None, True),
+            get_news(user_kws, "hi", None, True),
+            get_tv(False),
+        ]
+        if GSHEET_WEBHOOK_URL:
+            lf_tasks.append(gsheet_query_cached(q=user_kws[0], limit=80))
+        lf_res = await asyncio.gather(*lf_tasks, return_exceptions=True)
+        xf_res = lf_res[0] if isinstance(lf_res[0], tuple) else ([], "warning", "")
+        news_en = lf_res[1] if isinstance(lf_res[1], list) else []
+        news_hi = lf_res[2] if isinstance(lf_res[2], list) else []
+        live_tv = lf_res[3] if isinstance(lf_res[3], list) else []
+        if len(lf_res) > 4 and isinstance(lf_res[4], list):
+            sheet_extra_x = lf_res[4]
+        base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
+        x_res = (xf_res[0] + sheet_extra_x + base_x, xf_res[1], xf_res[2])
+        x_ld_items = [t for t in all_recent_tweets(now_ts, hours_back=24) if t.get("leaders")]
+        fresh_media = news_hi + news_en
+        ingest_items(fresh_media)
+        media_pool = all_recent_media(now_ts, hours_back=24) + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
     else:
-        # On manual Scan Now (force=True), ALSO force-refresh Leaders stream!
-        x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv = await asyncio.gather(
-            get_x_live(kw_list, force), get_x_leaders_live(force),
-            get_news(kw_list, "en", None, force), get_news(kw_list, "hi", None, force),
-            get_papers(force), get_youtube(force), get_extra(force), get_tv(force),
-        )
+        # Regular dashboard sync: baseline feed + user's own personal filters (if any) without burst!
+        if user_kws:
+            x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv = await asyncio.gather(
+                get_x_filter_live(user_kws, force), get_x_leaders_live(False),
+                get_news(user_kws, "en", None, force), get_news(user_kws, "hi", None, force),
+                get_papers(False), get_youtube(False), get_extra(False), get_tv(False),
+            )
+            base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
+            x_res = (x_res[0] + base_x, x_res[1], x_res[2])
+        else:
+            x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv = await asyncio.gather(
+                get_x_live(DEFAULT_KEYWORDS, force), get_x_leaders_live(False),
+                get_news(DEFAULT_KEYWORDS, "en", None, force), get_news(DEFAULT_KEYWORDS, "hi", None, force),
+                get_papers(force), get_youtube(force), get_extra(force), get_tv(force),
+            )
         x_ld_items = x_ld_res[0] if isinstance(x_ld_res, tuple) else []
         fresh_media = news_hi + news_en + papers + yt_items + extra
         ingest_items(fresh_media)
@@ -2830,7 +3023,7 @@ async def api_feed(
     for tw in sorted(x_items + x_ld_items, key=lambda x: x["ts"], reverse=True):
         if is_archive and tw.get("date_ist") != active_date:
             continue
-        if not is_archive and tw.get("ts", 0) < cutoff:
+        if not is_archive and tw.get("ts", 0) < cutoff and not (live_filter and tw.get("_from_archive")):
             continue
         if tw["id"] not in seen_x:
             seen_x.add(tw["id"])
@@ -3027,6 +3220,7 @@ async def api_feed(
     }
     if is_adm:
         payload["x_pool"] = get_x_pool_report()
+        payload["gsheet"] = get_gsheet_status_local()
     return payload
 
 
@@ -3089,13 +3283,18 @@ async def _fetch_twikit_trends() -> Tuple[List[Dict[str, Any]], List[Dict[str, A
             "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
         }
 
-    for step in range(min(n, 6)):
+    if X_CF_PAUSE_UNTIL > now:
+        return [], []
+    for step in range(min(n, 2)):
         idx = (cookie_turn + step) % n
         item = pool[idx]
         cd_until, _ = X_COOLDOWN.get(idx, (0.0, False))
-        if cd_until > now:
+        if cd_until > time.time():
             continue
         try:
+            await _pace_x_call()
+            if X_CF_PAUSE_UNTIL > time.time():
+                return [], []
             client = X_CLIENTS.get(idx)
             if client is None:
                 client = Client("en-US")
@@ -3152,8 +3351,10 @@ async def _fetch_twikit_trends() -> Tuple[List[Dict[str, Any]], List[Dict[str, A
                 return india_out, jaipur_out
         except Exception as e:
             X_CLIENTS.pop(idx, None)
-            _mark_cookie_fail(idx, item, e)
+            kind = _mark_cookie_fail(idx, item, e)
             health_fail("X API Trends", e)
+            if kind == "cloudflare":
+                return [], []
     return [], []
 
 
@@ -3576,3 +3777,576 @@ async def api_watchlist_delete(handle: str, user: Dict[str, Any] = Depends(requi
     record_user_event(user["email"], "WATCHLIST", f"Removed @{h}", ip=user["ip"], device=user["device"])
     asyncio.create_task(save_state())
     return {"ok": True, "handles": wl}
+
+
+
+# ============================================================================
+# GOOGLE SHEET PERMANENT TWEET ARCHIVE (AUTO-SYNC + SEARCH FALLBACK + ADMIN EXPORT)
+# ============================================================================
+def _tweet_to_sheet_row(it: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": str(it.get("id", "")),
+        "date_ist": str(it.get("date_ist", "")),
+        "time_str": str(it.get("time_str", "")),
+        "sentiment": str(it.get("sentiment", "neutral")).lower(),
+        "confidence": int(it.get("confidence", 0) or 0),
+        "author": str(it.get("author", ""))[:120],
+        "handle": str(it.get("handle", ""))[:60],
+        "district": str(it.get("district", "Statewide")),
+        "department": str(it.get("department", "General / Admin")),
+        "leaders": ", ".join(it.get("leaders") or []),
+        "text": str(it.get("text", ""))[:800],
+        "likes": int(it.get("likes", 0) or 0),
+        "retweets": int(it.get("retweets", 0) or 0),
+        "url": str(it.get("url", "")),
+        "ts": float(it.get("ts", 0) or 0),
+    }
+
+
+def _sheet_row_to_item(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    tid = str(r.get("id") or "").strip()
+    text = clean_text(str(r.get("text") or ""))
+    if not text:
+        return None
+    if not tid:
+        tid = f"gs_{hid(text[:60], str(r.get('url', '')))}"
+    ts_val = None
+    try:
+        if r.get("ts") and float(r["ts"]) > 1_000_000_000:
+            ts_val = float(r["ts"])
+    except Exception:
+        pass
+    if ts_val is None and r.get("date_ist"):
+        try:
+            d_s = str(r["date_ist"]).strip()[:10]
+            t_s = str(r.get("time_str") or "12:00 PM").strip()
+            dt = datetime.strptime(f"{d_s} {t_s}", "%Y-%m-%d %I:%M %p").replace(tzinfo=IST)
+            ts_val = dt.timestamp()
+        except Exception:
+            try:
+                ts_val = datetime.strptime(str(r["date_ist"]).strip()[:10], "%Y-%m-%d").replace(tzinfo=IST).timestamp() + 43200
+            except Exception:
+                ts_val = time.time()
+    item = build_item(
+        id_=tid, source="X",
+        author=str(r.get("author") or r.get("handle") or "X User"),
+        handle=str(r.get("handle") or ""),
+        text=text, url=str(r.get("url") or ""), ts=ts_val,
+        likes=int(r.get("likes") or 0), retweets=int(r.get("retweets") or 0),
+    )
+    # Preserve stored sentiment if valid
+    stored_sent = str(r.get("sentiment") or "").strip().lower()
+    if stored_sent in ("positive", "negative", "neutral"):
+        item["sentiment"] = stored_sent
+        item["risk"] = "ALERT" if stored_sent == "negative" else ("POSITIVE" if stored_sent == "positive" else "INFO")
+    item["_from_archive"] = True
+    return item
+
+
+def get_gsheet_status_local() -> Dict[str, Any]:
+    return {
+        "configured": bool(GSHEET_WEBHOOK_URL),
+        "ok": bool(GSHEET_STATE.get("ok")),
+        "sheet_url": GSHEET_STATE.get("sheet_url", ""),
+        "export_url": GSHEET_STATE.get("export_url", ""),
+        "pending_count": len(GSHEET_PENDING),
+        "synced_session": int(GSHEET_STATE.get("synced_session", 0)),
+        "sheet_total": int(GSHEET_STATE.get("sheet_total", 0)),
+        "sheet_pos": int(GSHEET_STATE.get("sheet_pos", 0)),
+        "sheet_neg": int(GSHEET_STATE.get("sheet_neg", 0)),
+        "sheet_neu": int(GSHEET_STATE.get("sheet_neu", 0)),
+        "last_sync_ist": _fmt_ist(GSHEET_STATE.get("last_sync_ts", 0)),
+        "last_err": GSHEET_STATE.get("last_err", ""),
+    }
+
+
+async def flush_gsheet_queue(batch_size: int = 80) -> Dict[str, Any]:
+    if not GSHEET_WEBHOOK_URL or not GSHEET_PENDING:
+        return get_gsheet_status_local()
+    lock = LOCKS.setdefault("gsheet_sync", asyncio.Lock())
+    async with lock:
+        keys = list(GSHEET_PENDING.keys())[:batch_size]
+        if not keys:
+            return get_gsheet_status_local()
+        rows = [_tweet_to_sheet_row(GSHEET_PENDING[k]) for k in keys if k in GSHEET_PENDING]
+        payload = {"action": "append", "secret": GSHEET_SECRET, "rows": rows}
+        try:
+            r = await HTTP.post(GSHEET_WEBHOOK_URL, json=payload, headers={"Content-Type": "application/json"}, timeout=22)
+            r.raise_for_status()
+            data = r.json()
+            if not data.get("ok"):
+                raise RuntimeError(data.get("error") or "Apps Script returned ok=false")
+            for k in keys:
+                GSHEET_PENDING.pop(k, None)
+                GSHEET_SYNCED_IDS.add(k)
+            if len(GSHEET_SYNCED_IDS) > 6000:
+                # Trim oldest references while keeping memory light
+                for old_k in list(GSHEET_SYNCED_IDS)[:1500]:
+                    GSHEET_SYNCED_IDS.discard(old_k)
+            GSHEET_STATE.update({
+                "configured": True, "ok": True,
+                "sheet_url": data.get("sheet_url") or GSHEET_STATE.get("sheet_url", ""),
+                "export_url": data.get("export_url") or GSHEET_STATE.get("export_url", ""),
+                "synced_session": int(GSHEET_STATE.get("synced_session", 0)) + int(data.get("added", len(rows))),
+                "sheet_total": int(data.get("total", GSHEET_STATE.get("sheet_total", 0))),
+                "sheet_pos": int(data.get("positive", GSHEET_STATE.get("sheet_pos", 0))),
+                "sheet_neg": int(data.get("negative", GSHEET_STATE.get("sheet_neg", 0))),
+                "sheet_neu": int(data.get("neutral", GSHEET_STATE.get("sheet_neu", 0))),
+                "last_sync_ts": time.time(), "last_err": "",
+            })
+            health_ok("Google Sheet Archive", GSHEET_STATE["sheet_total"])
+        except Exception as e:
+            GSHEET_STATE["ok"] = False
+            GSHEET_STATE["last_err"] = str(e)[:160]
+            health_fail("Google Sheet Archive", e)
+            log.warning("GSheet sync fail: %s", e)
+        return get_gsheet_status_local()
+
+
+async def gsheet_fetch_remote_stats() -> Dict[str, Any]:
+    if not GSHEET_WEBHOOK_URL:
+        return get_gsheet_status_local()
+    try:
+        params = {"action": "stats"}
+        if GSHEET_SECRET:
+            params["secret"] = GSHEET_SECRET
+        r = await HTTP.get(GSHEET_WEBHOOK_URL, params=params, timeout=15)
+        r.raise_for_status()
+        data = r.json()
+        if data.get("ok"):
+            GSHEET_STATE.update({
+                "configured": True, "ok": True,
+                "sheet_url": data.get("sheet_url") or GSHEET_STATE.get("sheet_url", ""),
+                "export_url": data.get("export_url") or GSHEET_STATE.get("export_url", ""),
+                "sheet_total": int(data.get("total", 0)),
+                "sheet_pos": int(data.get("positive", 0)),
+                "sheet_neg": int(data.get("negative", 0)),
+                "sheet_neu": int(data.get("neutral", 0)),
+                "last_err": "",
+            })
+    except Exception as e:
+        GSHEET_STATE["last_err"] = str(e)[:160]
+    return get_gsheet_status_local()
+
+
+async def gsheet_query_rows(q: str = "", date: str = "", sentiment: str = "", limit: int = 120) -> List[Dict[str, Any]]:
+    if not GSHEET_WEBHOOK_URL:
+        return []
+    variants = expand_keyword_variants(q, include_bilingual=True, max_variants=4) if q.strip() else []
+    q_param = "|".join(variants) if variants else q.strip()
+    params: Dict[str, Any] = {"action": "search", "q": q_param, "date": date.strip(), "sentiment": sentiment.strip().lower(), "limit": min(max(10, limit), 3000)}
+    if GSHEET_SECRET:
+        params["secret"] = GSHEET_SECRET
+    try:
+        r = await HTTP.get(GSHEET_WEBHOOK_URL, params=params, timeout=18)
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("ok"):
+            return []
+        if data.get("sheet_url"):
+            GSHEET_STATE["sheet_url"] = data["sheet_url"]
+        if data.get("export_url"):
+            GSHEET_STATE["export_url"] = data["export_url"]
+        out: List[Dict[str, Any]] = []
+        for row in (data.get("rows") or []):
+            it = _sheet_row_to_item(row)
+            if it:
+                out.append(it)
+        return out
+    except Exception as e:
+        log.warning("GSheet query fail: %s", e)
+        return []
+
+
+async def gsheet_query_cached(q: str = "", date: str = "", sentiment: str = "", limit: int = 120) -> List[Dict[str, Any]]:
+    if not GSHEET_WEBHOOK_URL:
+        return []
+    key = f"gsq:{q.lower().strip()}:{date.strip()}:{sentiment.lower().strip()}:{limit}"
+    return await swr(key, 120, lambda: gsheet_query_rows(q=q, date=date, sentiment=sentiment, limit=limit), force=False, min_gap=20)
+
+
+@app.get("/api/admin/sheet-archive/status")
+async def admin_sheet_status(admin: Dict[str, Any] = Depends(require_admin)):
+    return await gsheet_fetch_remote_stats()
+
+
+@app.post("/api/admin/sheet-archive/sync")
+async def admin_sheet_sync_now(admin: Dict[str, Any] = Depends(require_admin)):
+    if not GSHEET_WEBHOOK_URL:
+        raise HTTPException(400, "Render Environment mein GSHEET_WEBHOOK_URL add nahi kiya gaya hai.")
+    # Queue any unsynced tweets currently in DAY_STORES so all-day tweets get pushed immediately!
+    for b in DAY_STORES.values():
+        for tid, tw in b["tweets"].items():
+            if tid not in GSHEET_SYNCED_IDS:
+                GSHEET_PENDING[tid] = tw
+    # Flush in batches (up to 4 batches = 320 tweets per click so request stays fast)
+    for _ in range(4):
+        if not GSHEET_PENDING:
+            break
+        await flush_gsheet_queue(batch_size=80)
+    return {"ok": bool(GSHEET_STATE.get("ok")), "gsheet": get_gsheet_status_local()}
+
+
+@app.get("/api/admin/sheet-archive/search")
+async def admin_sheet_search(
+    q: str = Query(default=""),
+    date: str = Query(default=""),
+    sentiment: str = Query(default=""),
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    if not GSHEET_WEBHOOK_URL:
+        return {"ok": False, "configured": False, "items": [], "error": "GSHEET_WEBHOOK_URL not configured"}
+    items = await gsheet_query_rows(q=q, date=date, sentiment=sentiment, limit=150)
+    return {"ok": True, "configured": True, "count": len(items), "items": items}
+
+
+@app.get("/api/admin/sheet-archive/export.xlsx")
+async def admin_sheet_export_xlsx(
+    date: str = Query(default=""),
+    admin: Dict[str, Any] = Depends(require_admin),
+):
+    """Exports ALL day's (or full archive) tweets separated into 4 sheets: All Tweets, Positive, Negative, Neutral."""
+    rows_items: List[Dict[str, Any]] = []
+    seen_ids: Set[str] = set()
+    target_date = date.strip()
+
+    # 1. Pull from Google Sheet if connected (full permanent history!)
+    if GSHEET_WEBHOOK_URL:
+        gs_items = await gsheet_query_rows(q="", date=target_date, sentiment="", limit=3000)
+        for it in gs_items:
+            if it["id"] not in seen_ids:
+                seen_ids.add(it["id"])
+                rows_items.append(it)
+
+    # 2. Also merge any recent Upstash/in-memory tweets not yet flushed to Google Sheet
+    for d_key, b in DAY_STORES.items():
+        if target_date and d_key != target_date:
+            continue
+        for it in b["tweets"].values():
+            if it["id"] not in seen_ids:
+                seen_ids.add(it["id"])
+                rows_items.append(it)
+
+    rows_items.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    header = ["Tweet ID", "Date (IST)", "Time (IST)", "Sentiment", "Confidence %", "Author", "Handle", "District", "Department", "Leaders", "Tweet Text", "Likes", "Retweets", "Link"]
+
+    def _to_row(it: Dict[str, Any]) -> List[Any]:
+        return [
+            it.get("id", ""), it.get("date_ist", ""), it.get("time_str", ""),
+            str(it.get("sentiment", "neutral")).upper(), int(it.get("confidence", 0) or 0),
+            it.get("author", ""), it.get("handle", ""), it.get("district", ""),
+            it.get("department", ""), ", ".join(it.get("leaders") or []),
+            it.get("text", ""), int(it.get("likes", 0) or 0), int(it.get("retweets", 0) or 0), it.get("url", ""),
+        ]
+
+    s_all = [header] + [_to_row(it) for it in rows_items]
+    s_pos = [header] + [_to_row(it) for it in rows_items if it.get("sentiment") == "positive"]
+    s_neg = [header] + [_to_row(it) for it in rows_items if it.get("sentiment") == "negative"]
+    s_neu = [header] + [_to_row(it) for it in rows_items if it.get("sentiment") == "neutral"]
+
+    xlsx = build_xlsx_bytes([
+        ("All Tweets", s_all),
+        ("Positive", s_pos),
+        ("Negative", s_neg),
+        ("Neutral", s_neu),
+    ])
+    fname = f"CIU_Watch_Tweets_Archive_{target_date or 'ALL'}.xlsx"
+    return Response(
+        content=xlsx,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+# ============================================================================
+# TOP 5 RAJASTHAN NEWS ENGINE (STRICT CROSS-PLATFORM CONVERGENCE: PAPER+WEB+YT+X)
+# ============================================================================
+_TOP5_STOP = STOPWORDS | {
+    "cm", "pm", "bjp", "inc", "govt", "government", "minister", "state", "district", "city", "video",
+    "watch", "latest", "big", "major", "new", "says", "said", "gets", "will", "after", "before", "amid",
+    "over", "under", "near", "from", "with", "into", "more", "most", "also", "just", "here", "what",
+    "first", "india", "zee", "news18", "patrika", "bhaskar", "dainik", "epaper", "tv", "channel",
+    "सीएम", "पीएम", "सरकार", "मंत्री", "मुख्यमंत्री", "प्रदेश", "जिला", "जिले", "शहर", "गांव", "लोगों",
+    "मामला", "मामले", "लेकर", "कहा", "बोले", "बोली", "बताया", "दिया", "दिए", "दी", "लिया", "किए",
+    "बड़ा", "बड़ी", "बड़े", "नया", "नई", "नए", "देखें", "देखिए", "वीडियो", "खास", "रिपोर्ट", "समाचार",
+    "रहा", "रही", "हुए", "होने", "जाएगा", "जाएगी", "क्यों", "कैसे", "क्या", "अब", "फिर", "तक", "बीच",
+    "पास", "बात", "काम", "शुरू", "जारी", "सामने", "आया", "आई", "आए", "गई", "गया", "अपनी", "अपने",
+}
+
+_TOPIC_CANON_GROUPS: List[Tuple[str, List[str]]] = [
+    ("T:PAPER_LEAK", ["paper leak", "paperleak", "पेपर लीक", "नकल माफिया", "ओएमआर", "omr"]),
+    ("T:RPSC_EXAM", ["rpsc", "आरपीएससी", "ras ", "si bharti", "एसआई भर्ती", "सब इंस्पेक्टर"]),
+    ("T:REET_TEACHER", ["reet", "रीट", "शिक्षक भर्ती", "तृतीय श्रेणी"]),
+    ("T:RSSB_BHARTI", ["rssb", "rsmssb", "कर्मचारी चयन बोर्ड", "पटवारी", "सीईटी", "cet"]),
+    ("T:ERCP_WATER", ["ercp", "ईआरसीपी", "pkc", "पार्वती कालीसिंध", "चंबल", "यमुना जल", "पेयजल"]),
+    ("T:BUDGET_FIN", ["budget", "बजट", "वित्त", "टैक्स", "सब्सिडी", "मुआवजा"]),
+    ("T:WEATHER", ["weather", "rain", "cold", "heatwave", "storm", "मौसम", "बारिश", "शीतलहर", "ठंड", "तापमान", "आंधी", "ओले", "मानसून"]),
+    ("T:ACCIDENT", ["accident", "हादसा", "सड़क हादसा", "टक्कर", "पलटी", "आग लगी", "अग्निकांड", "fire"]),
+    ("T:CRIME_MURDER", ["murder", "हत्या", "फायरिंग", "firing", "गैंगस्टर", "gangster", "लूट", "robbery", "दुष्कर्म", "rape", "एनकाउंटर", "encounter"]),
+    ("T:ACB_CORRUPTION", ["acb", "एसीबी", "रिश्वत", "bribe", "ट्रैप", "घूस", "भ्रष्टाचार", "घोटाला", "scam"]),
+    ("T:PROTEST", ["protest", "dharna", "strike", "धरना", "प्रदर्शन", "हड़ताल", "चक्का जाम", "आंदोलन", "घेराव"]),
+    ("T:TRANSFER", ["transfer", "तबादला", "तबादले", "ias ", "ips ", "ras तबादला", "फेरबदल"]),
+    ("T:ASSEMBLY", ["vidhan sabha", "assembly", "विधानसभा", "सत्र", "बिल", "विधेयक"]),
+    ("T:LOCAL_POLLS", ["panchayat", "पंचायत", "निकाय चुनाव", "नगर निगम", "जिला प्रमुख", "सरपंच", "उपचुनाव", "bypoll"]),
+    ("T:FARMER", ["farmer", "kisan", "किसान", "खाद", "यूरिया", "फसल", "msp", "मंडी", "ओलावृष्टि"]),
+    ("T:POWER_ENERGY", ["electricity", "discom", "power cut", "solar", "बिजली", "कटौती", "डिस्कॉम", "सोलर", "ऊर्जा"]),
+    ("T:HEALTH", ["hospital", "sms hospital", "doctor", "अस्पताल", "डॉक्टर", "चिकित्सा", "स्वास्थ्य", "चिरंजीवी"]),
+    ("T:METRO_ROAD", ["metro", "highway", "jda", "अतिक्रमण", "बुलडोजर", "bulldozer", "मेट्रो", "हाईवे", "जेडीए", "रिंग रोड"]),
+    ("T:COURT", ["high court", "supreme court", "हाईकोर्ट", "सुप्रीम कोर्ट", "कोर्ट", "अदालत", "जमानत", "फैसला"]),
+    ("T:TOURISM_FEST", ["tourism", "पर्यटन", "मेला", "महोत्सव", "उत्सव", "मंदिर", "खाटूश्याम", "पुष्कर", "रणथंभौर"]),
+    ("T:CABINET", ["cabinet", "कैबिनेट", "मंत्रिमंडल", "बड़ा फैसला"]),
+]
+_TOPIC_CANON_RX = [(code, compile_terms(terms, full=False)) for code, terms in _TOPIC_CANON_GROUPS]
+
+_RJ_MEDIA_OUTLETS = {"dainik bhaskar", "rajasthan patrika", "zee news rajasthan", "first india news", "zee rajasthan", "news18 rajasthan"}
+
+
+def _platform_bucket(source: str) -> str:
+    s = (source or "").upper()
+    if s == "NEWSPAPER":
+        return "Paper"
+    if s == "YOUTUBE":
+        return "YouTube"
+    if s == "X":
+        return "X"
+    return "Web News"
+
+
+def _is_rj_news_item(it: Dict[str, Any]) -> bool:
+    if (it.get("author") or "").lower().strip() in _RJ_MEDIA_OUTLETS:
+        return True
+    if it.get("district") and it["district"] != "Statewide":
+        return True
+    if it.get("leaders"):
+        return True
+    return _is_rajasthan_trend(it.get("text", "") + " " + it.get("author", ""))
+
+
+def _story_signature(it: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
+    """Returns (strong_anchors, content_tokens) normalized across Hindi + English."""
+    text = it.get("text", "")
+    low = text.lower()
+    anchors: Set[str] = set()
+    tokens: Set[str] = set()
+
+    # 1. Canonical topics (works identically across Hindi Paper, Hindi YouTube, English Web News & X!)
+    for code, rx in _TOPIC_CANON_RX:
+        if rx.search(low):
+            anchors.add(code)
+            tokens.add(code)
+
+    # 2. Leaders & non-generic districts
+    for lid in (it.get("leaders") or []):
+        if lid != "cmo":
+            anchors.add("L:" + lid)
+            tokens.add("L:" + lid)
+    dist = it.get("district", "Statewide")
+    if dist and dist != "Statewide":
+        d_tok = "D:" + dist.lower()
+        tokens.add(d_tok)
+        if dist != "Jaipur":  # Specific district outside capital is a strong story anchor
+            anchors.add(d_tok)
+
+    # 3. Clean Hindi + English words (mapped through alias lookup)
+    cleaned = re.sub(r"https?://\S+|[@#]\w+", " ", low)
+    for w in re.findall(r"[a-z]{3,}|[\u0900-\u097F]{2,}", cleaned):
+        if w in _TOP5_STOP or len(w) > 26:
+            continue
+        grp = _ALIAS_LOOKUP.get(compact_text(w))
+        canon = "A:" + compact_text(grp[0]) if grp else w
+        tokens.add(canon)
+        if len(w) >= 5 or grp:
+            anchors.add(canon)
+
+    return anchors, tokens
+
+
+def _story_search_term(cluster: Dict[str, Any], headline: str) -> str:
+    # Prefer a crisp searchable leader/district/topic keyword from the headline
+    raw_tags = re.findall(r"#[\w\u0900-\u097F]{3,30}", headline)
+    if raw_tags:
+        return raw_tags[0]
+    words = [w for w in re.findall(r"[A-Za-z]{3,}|[\u0900-\u097F]{2,}", headline) if w.lower() not in _TOP5_STOP]
+    if len(words) >= 2:
+        return f"{words[0]} {words[1]}"
+    return words[0] if words else headline[:30]
+
+
+def compute_top5_rajasthan_news(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Identifies Rajasthan's Top 5 Breaking/Mainstream Stories ONLY when the same topic
+    is being talked about across multiple platforms (Paper, Web News, YouTube, X).
+    """
+    now_ts = time.time()
+    rj_items = [it for it in items if _is_rj_news_item(it)]
+
+    # Anchor clusters using Paper -> Web News -> YouTube -> X so headlines stay crisp & journalistic
+    plat_order = {"Paper": 0, "Web News": 1, "YouTube": 2, "X": 3}
+    ordered = sorted(rj_items, key=lambda x: (plat_order.get(_platform_bucket(x.get("source", "")), 4), -float(x.get("ts", 0))))
+
+    clusters: List[Dict[str, Any]] = []
+    for it in ordered:
+        anchors, tokens = _story_signature(it)
+        if not tokens:
+            continue
+        best_c = None
+        best_score = 0.0
+        for cl in clusters:
+            shared_tok = tokens & cl["tokens"]
+            if not shared_tok:
+                continue
+            shared_anc = anchors & cl["anchors"]
+            # Require real story overlap (prevents unrelated tweets from grouping just because both say 'Bhajanlal')
+            non_leader_shared = [t for t in shared_tok if not t.startswith("L:") and t != "D:jaipur"]
+            jaccard = len(shared_tok) / max(1, len(tokens | cl["tokens"]))
+            matched = (
+                len(non_leader_shared) >= 2
+                or (len(non_leader_shared) >= 1 and len(shared_anc) >= 2)
+                or (len(shared_tok) >= 2 and jaccard >= 0.22)
+            )
+            if matched:
+                sc = len(shared_anc) * 2.0 + len(non_leader_shared) * 1.5 + jaccard * 3.0
+                if sc > best_score:
+                    best_score = sc
+                    best_c = cl
+
+        plat = _platform_bucket(it.get("source", ""))
+        if best_c is None:
+            clusters.append({
+                "items": [it],
+                "anchors": set(anchors),
+                "tokens": set(tokens),
+                "platforms": {plat: [it]},
+                "outlets": {it.get("author", "")},
+                "latest_ts": float(it.get("ts", 0)),
+            })
+        else:
+            best_c["items"].append(it)
+            best_c["platforms"].setdefault(plat, []).append(it)
+            best_c["outlets"].add(it.get("author", ""))
+            best_c["latest_ts"] = max(best_c["latest_ts"], float(it.get("ts", 0)))
+            # Keep cluster tokens tight so it doesn't drift into a giant mega-cluster
+            if len(best_c["items"]) <= 6:
+                best_c["anchors"] |= (anchors & best_c["anchors"])
+                best_c["tokens"] |= set(list(tokens)[:6])
+
+    ALL_4 = ["Paper", "Web News", "YouTube", "X"]
+
+    def _build_story(cl: Dict[str, Any]) -> Dict[str, Any]:
+        plats_present = [p for p in ALL_4 if p in cl["platforms"]]
+        plats_missing = [p for p in ALL_4 if p not in cl["platforms"]]
+        p_cnt = len(plats_present)
+        media_cnt = sum(1 for p in ("Paper", "Web News", "YouTube") if p in cl["platforms"])
+
+        # Pick best headline: Newspaper > Web News > YouTube > X
+        rep_item = None
+        for pref in ("Paper", "Web News", "YouTube", "X"):
+            if pref in cl["platforms"]:
+                cand = sorted(cl["platforms"][pref], key=lambda x: x.get("ts", 0), reverse=True)[0]
+                rep_item = cand
+                break
+        headline = (rep_item or cl["items"][0]).get("text", "")[:170]
+
+        pos = sum(1 for x in cl["items"] if x.get("sentiment") == "positive")
+        neg = sum(1 for x in cl["items"] if x.get("sentiment") == "negative")
+        neu = sum(1 for x in cl["items"] if x.get("sentiment") == "neutral")
+        dom_sent = "negative" if neg > max(pos, neu) else ("positive" if pos > max(neg, neu) else "neutral")
+
+        # Evidence card: 1 best link per platform so user sees Paper + Web + YouTube + X together!
+        evidence = []
+        for p in plats_present:
+            top_p = sorted(cl["platforms"][p], key=lambda x: (x.get("likes", 0) + x.get("retweets", 0), x.get("ts", 0)), reverse=True)[0]
+            evidence.append({
+                "platform": p,
+                "author": top_p.get("author", p),
+                "text": top_p.get("text", "")[:140],
+                "url": top_p.get("url", ""),
+                "time_str": top_p.get("time_str", ""),
+                "sentiment": top_p.get("sentiment", "neutral"),
+            })
+
+        dist_counts: Dict[str, int] = {}
+        dept_counts: Dict[str, int] = {}
+        for x in cl["items"]:
+            if x.get("district") and x["district"] != "Statewide":
+                dist_counts[x["district"]] = dist_counts.get(x["district"], 0) + 1
+            if x.get("department") and x["department"] != "General / Admin":
+                dept_counts[x["department"]] = dept_counts.get(x["department"], 0) + 1
+        top_dist = max(dist_counts, key=dist_counts.get) if dist_counts else "Rajasthan"
+        top_dept = max(dept_counts, key=dept_counts.get) if dept_counts else "State News"
+
+        age_h = max(0.0, (now_ts - cl["latest_ts"]) / 3600.0)
+        recency_bonus = max(0.0, 24.0 - age_h)
+        score = (p_cnt * 120.0) + (media_cnt * 45.0) + (len(cl["outlets"]) * 10.0) + min(len(cl["items"]), 25) * 2.0 + recency_bonus
+
+        tier = "ALL 4 PLATFORMS 🔥" if p_cnt == 4 else (f"{p_cnt}/4 VERIFIED" if p_cnt == 3 else "2/4 CROSS-MEDIA")
+        return {
+            "score": round(score, 1),
+            "tier": tier,
+            "platform_count": p_cnt,
+            "media_count": media_cnt,
+            "platforms": plats_present,
+            "missing_platforms": plats_missing,
+            "headline": headline,
+            "search_query": _story_search_term(cl, headline),
+            "total_mentions": len(cl["items"]),
+            "outlet_count": len(cl["outlets"]),
+            "outlets": sorted(o for o in cl["outlets"] if o)[:6],
+            "district": top_dist,
+            "department": top_dept,
+            "positive": pos, "negative": neg, "neutral": neu, "sentiment": dom_sent,
+            "latest_ts": cl["latest_ts"],
+            "time_str": datetime.fromtimestamp(cl["latest_ts"], tz=IST).strftime("%I:%M %p"),
+            "evidence": evidence,
+        }
+
+    built = [_build_story(c) for c in clusters]
+    # Primary strict qualification: talked about on 3 or 4 platforms (Paper / Web / YouTube / X)
+    tier_high = sorted([s for s in built if s["platform_count"] >= 3], key=lambda x: x["score"], reverse=True)
+    # Secondary cross-platform (only if fewer than 5 stories currently hit 3+ platforms; NEVER single-platform!)
+    tier_med = sorted([s for s in built if s["platform_count"] == 2 and s["media_count"] >= 1 and s["total_mentions"] >= 2], key=lambda x: x["score"], reverse=True)
+
+    chosen = (tier_high + tier_med)[:5]
+    for i, st in enumerate(chosen, start=1):
+        st["rank"] = i
+
+    return {
+        "updated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M:%S %p IST"),
+        "scanned_items": len(rj_items),
+        "strict_multi_count": len(tier_high),
+        "stories": chosen,
+    }
+
+
+@app.get("/api/top-news")
+async def api_top_news(
+    date: str = Query(default=""),
+    force: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%Y-%m-%d")
+    dw = validate_date(date, today_str)
+    is_archive = dw is not None and dw[0] != today_str
+    active_date = dw[0] if is_archive else today_str
+
+    if is_archive:
+        await ensure_day_loaded(active_date)
+        b = _day_bucket(active_date)
+        pool = list(b["tweets"].values()) + list(b["media"].values()) + [m for m in MANUAL_STORE.values() if m.get("date_ist") == active_date]
+    else:
+        if force:
+            n_hi, papers, yt = await asyncio.gather(
+                get_news(DEFAULT_KEYWORDS, "hi", None, True),
+                get_papers(True), get_youtube(True),
+                return_exceptions=True,
+            )
+            fresh = [it for res in (n_hi, papers, yt) if isinstance(res, list) for it in res]
+            if fresh:
+                ingest_items(fresh)
+        now_ts = time.time()
+        pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24)
+
+    res = compute_top5_rajasthan_news(pool)
+    res["active_date"] = active_date
+    return res
