@@ -751,6 +751,8 @@ X_POOL_STATS: Dict[int, Dict[str, Any]] = {}
 WATCH_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}  # handle_lower -> {tweet_id: item}
 LAST_BG_COLLECT_TS: float = 0.0
 NEXT_BG_COLLECT_TS: float = 0.0
+LAST_GOOD_X_INDIA_TRENDS: List[Dict[str, Any]] = []
+LAST_GOOD_X_JAIPUR_TRENDS: List[Dict[str, Any]] = []
 cookie_turn = 0
 
 # Auth & Silent Telemetry Stores
@@ -1630,6 +1632,7 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
     if user["is_admin"]:
         now = time.time()
         out["online_count"] = sum(1 for u in USERS_DB.values() if not u.get("blocked") and now - u.get("last_active", 0) <= 150)
+        out["x_pool"] = get_x_pool_report()
     return out
 
 
@@ -1684,6 +1687,7 @@ async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_use
     out: Dict[str, Any] = {"ok": True}
     if user["is_admin"]:
         out["online_count"] = sum(1 for usr in USERS_DB.values() if not usr.get("blocked") and now - usr.get("last_active", 0) <= 150)
+        out["x_pool"] = get_x_pool_report()
     return out
 
 
@@ -2993,14 +2997,17 @@ async def api_feed(
 
     total = max(len(deduped), 1)
     pct = lambda n: round(n / total * 100, 1)  # noqa: E731
+    is_adm = bool(user.get("is_admin"))
     sources = [{"name": n, "ok": h["ok"], "age_s": int(now_ts - h["ts"]), "count": h["count"], "error": h["error"],
-                "last_ok_s": int(now_ts - h["last_ok"]) if h["last_ok"] else None} for n, h in sorted(SOURCE_HEALTH.items())]
+                "last_ok_s": int(now_ts - h["last_ok"]) if h["last_ok"] else None} for n, h in sorted(SOURCE_HEALTH.items())] if is_adm else []
 
-    return {
+    payload = {
         "server_time": now_ts, "updated_at": now_ist.strftime("%d %b %Y, %I:%M:%S %p IST"),
         "mode": "archive" if is_archive else "live", "active_date": active_date, "today_date": today_str,
         "saved_days": sorted(DAY_STORES.keys(), reverse=True),
-        "x_status": x_status, "x_error": x_error, "count": len(deduped),
+        "x_status": x_status if is_adm else "live",
+        "x_error": x_error if is_adm else "",
+        "count": len(deduped),
         "learning": {"tokens": len(LEARNED_LEXICON), "overrides": len(ITEM_OVERRIDES)},
         "stats": {
             "total": len(deduped), "x_count": by_src.get("X", 0), "x_today_count": x_today_count,
@@ -3018,6 +3025,9 @@ async def api_feed(
         "accounts": accounts_list, "handles": handles_list[:200], "leaders": leaders_list,
         "sources": sources, "live_tv": live_tv, "items": deduped,
     }
+    if is_adm:
+        payload["x_pool"] = get_x_pool_report()
+    return payload
 
 
 
@@ -3043,13 +3053,43 @@ def _is_rajasthan_trend(text: str) -> bool:
     return bool(RAJASTHAN_TREND_RX.search((text or "").lower()))
 
 
-async def _fetch_twikit_trends() -> List[Dict[str, Any]]:
+async def _fetch_twikit_trends() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Fetches REAL Twitter (X) Trends directly via the authenticated Twitter Cookie API (twikit):
+      - India Trends: get_place_trends(23424848) -> fallback get_trends('trending') + get_trends('news')
+      - Jaipur / Rajasthan Local Trends: get_place_trends(2295401)
+    """
     global cookie_turn
     pool = get_cookie_pool()
     if not pool:
-        return []
+        return [], []
     n, now = len(pool), time.time()
-    for step in range(min(n, 4)):
+
+    def _norm_trend_obj(t: Any, src_label: str) -> Optional[Dict[str, Any]]:
+        if isinstance(t, dict):
+            name = clean_text(t.get("name", "") or "")
+            cnt_raw = t.get("tweets_count") or t.get("tweet_volume") or t.get("volume") or ""
+            ctx = clean_text(t.get("domain_context", "") or "")
+        else:
+            name = clean_text(getattr(t, "name", "") or "")
+            cnt_raw = getattr(t, "tweets_count", None) or getattr(t, "tweet_volume", None) or ""
+            ctx = clean_text(getattr(t, "domain_context", "") or "")
+        if not name or len(name) > 85:
+            return None
+        vol = ""
+        if cnt_raw:
+            s_cnt = str(cnt_raw).strip()
+            if s_cnt.isdigit():
+                v_i = int(s_cnt)
+                vol = f"{v_i / 1000:.1f}K posts" if v_i >= 1000 else f"{v_i} posts"
+            else:
+                vol = s_cnt
+        return {
+            "name": name, "volume": vol, "context": ctx, "source": src_label,
+            "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
+        }
+
+    for step in range(min(n, 6)):
         idx = (cookie_turn + step) % n
         item = pool[idx]
         cd_until, _ = X_COOLDOWN.get(idx, (0.0, False))
@@ -3061,28 +3101,60 @@ async def _fetch_twikit_trends() -> List[Dict[str, Any]]:
                 client = Client("en-US")
                 client.set_cookies({"auth_token": item["auth_token"], "ct0": item["ct0"]})
                 X_CLIENTS[idx] = client
-            if not hasattr(client, "get_trends"):
-                return []
-            tr_list = await asyncio.wait_for(client.get_trends("trending"), timeout=14)
-            out = []
-            for t in (tr_list or [])[:30]:
-                name = clean_text(getattr(t, "name", "") or "")
-                if not name:
-                    continue
-                cnt_raw = getattr(t, "tweets_count", None) or getattr(t, "tweet_volume", None) or ""
-                ctx = clean_text(getattr(t, "domain_context", "") or "")
-                out.append({
-                    "name": name, "volume": str(cnt_raw) if cnt_raw else "",
-                    "context": ctx, "source": "X India",
-                    "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
-                })
-            _mark_cookie_ok(idx, item)
-            cookie_turn = (idx + 1) % n
-            return out
+
+            india_out: List[Dict[str, Any]] = []
+            jaipur_out: List[Dict[str, Any]] = []
+            seen_in: Set[str] = set()
+
+            # Method A: Place-specific Twitter Trends via WOEID (India=23424848, Jaipur=2295401)
+            if hasattr(client, "get_place_trends"):
+                try:
+                    pt_in = await asyncio.wait_for(client.get_place_trends(23424848), timeout=14)
+                    raw_in = pt_in.get("trends", []) if isinstance(pt_in, dict) else (pt_in or [])
+                    for t in raw_in[:30]:
+                        row = _norm_trend_obj(t, "X API · India")
+                        if row and compact_text(row["name"]) not in seen_in:
+                            seen_in.add(compact_text(row["name"]))
+                            india_out.append(row)
+                except Exception as e:
+                    log.debug("get_place_trends(India) note: %s", str(e)[:100])
+                try:
+                    pt_jpr = await asyncio.wait_for(client.get_place_trends(2295401), timeout=12)
+                    raw_jpr = pt_jpr.get("trends", []) if isinstance(pt_jpr, dict) else (pt_jpr or [])
+                    for t in raw_jpr[:25]:
+                        row = _norm_trend_obj(t, "X API · Jaipur")
+                        if row:
+                            jaipur_out.append(row)
+                except Exception as e:
+                    log.debug("get_place_trends(Jaipur) note: %s", str(e)[:100])
+
+            # Method B: Explore -> Trending & News tabs via twikit client.get_trends()
+            if len(india_out) < 10 and hasattr(client, "get_trends"):
+                for cat in ("trending", "news"):
+                    try:
+                        try:
+                            tr_list = await asyncio.wait_for(client.get_trends(cat, count=25), timeout=14)
+                        except TypeError:
+                            tr_list = await asyncio.wait_for(client.get_trends(cat), timeout=14)
+                        for t in (tr_list or [])[:30]:
+                            row = _norm_trend_obj(t, "X API · Trending" if cat == "trending" else "X API · News")
+                            if row and compact_text(row["name"]) not in seen_in:
+                                seen_in.add(compact_text(row["name"]))
+                                india_out.append(row)
+                    except Exception as e:
+                        if cat == "trending" and not india_out:
+                            raise e
+
+            if india_out or jaipur_out:
+                _mark_cookie_ok(idx, item)
+                cookie_turn = (idx + 1) % n
+                health_ok("X API Trends", len(india_out) + len(jaipur_out))
+                return india_out, jaipur_out
         except Exception as e:
             X_CLIENTS.pop(idx, None)
             _mark_cookie_fail(idx, item, e)
-    return []
+            health_fail("X API Trends", e)
+    return [], []
 
 
 async def _fetch_trends24(slug: str, source_label: str) -> List[Dict[str, Any]]:
@@ -3111,40 +3183,67 @@ async def _fetch_trends24(slug: str, source_label: str) -> List[Dict[str, Any]]:
                 "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
             })
         if out:
-            health_ok(f"Trends {source_label}", len(out))
+            health_ok(f"X Mirror ({source_label})", len(out))
         return out
     except Exception as e:
-        health_fail(f"Trends {source_label}", e)
+        health_fail(f"X Mirror ({source_label})", e)
         return []
 
 
-async def _fetch_google_trends_india() -> List[Dict[str, Any]]:
-    url = "https://trends.google.com/trending/rss?geo=IN"
+async def _fetch_getdaytrends(slug: str, source_label: str) -> List[Dict[str, Any]]:
+    url = f"https://getdaytrends.com/{slug.strip('/')}/"
     try:
         r = await HTTP.get(url, headers=HEADERS, timeout=9)
-        r.raise_for_status()
-        xml_txt = r.text
+        if r.status_code != 200:
+            return []
+        body = r.text
         out: List[Dict[str, Any]] = []
-        for it in re.findall(r"<item>(.*?)</item>", xml_txt, re.S)[:25]:
-            tm = re.search(r"<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>", it, re.S)
-            if not tm:
+        seen: Set[str] = set()
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S | re.I)[:40]:
+            am = re.search(r'<a[^>]*href="[^"]*/trend/[^"]*"[^>]*>(.*?)</a>', tr, re.S | re.I)
+            if not am:
                 continue
-            name = clean_text(tm.group(1))
-            if not name:
+            name = clean_text(am.group(1))
+            if not name or len(name) > 80 or name.lower() in seen:
                 continue
-            vm = re.search(r"<ht:approx_traffic>(.*?)</ht:approx_traffic>", it, re.S)
-            nm = re.search(r"<ht:news_item_title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</ht:news_item_title>", it, re.S)
+            seen.add(name.lower())
+            vm = re.search(r'<span[^>]*class="[^"]*small[^"]*"[^>]*>(.*?)</span>', tr, re.S | re.I)
             vol = clean_text(vm.group(1)) if vm else ""
-            ctx = clean_text(nm.group(1))[:110] if nm else ""
             out.append({
-                "name": name, "volume": vol, "context": ctx, "source": "Google Trends IN",
+                "name": name, "volume": vol, "context": "", "source": source_label,
+                "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
+            })
+            if len(out) >= 25:
+                break
+        if out:
+            health_ok(f"X Mirror ({source_label})", len(out))
+        return out
+    except Exception:
+        return []
+
+
+async def _fetch_iamrohit_trends(slug: str, source_label: str) -> List[Dict[str, Any]]:
+    url = f"https://twitter-trends.iamrohit.in/{slug.strip('/')}"
+    try:
+        r = await HTTP.get(url, headers=HEADERS, timeout=9)
+        if r.status_code != 200:
+            return []
+        body = r.text
+        out: List[Dict[str, Any]] = []
+        seen: Set[str] = set()
+        for am in re.findall(r'<a[^>]*class="[^"]*tweet[^"]*"[^>]*>(.*?)</a>', body, re.S | re.I)[:30]:
+            name = clean_text(am)
+            if not name or len(name) > 80 or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            out.append({
+                "name": name, "volume": "", "context": "", "source": source_label,
                 "url": f"https://x.com/search?q={urllib.parse.quote(name)}&f=live",
             })
         if out:
-            health_ok("Google Trends IN", len(out))
+            health_ok(f"X Mirror ({source_label})", len(out))
         return out
-    except Exception as e:
-        health_fail("Google Trends IN", e)
+    except Exception:
         return []
 
 
@@ -3173,7 +3272,7 @@ def _extract_live_rajasthan_buzz() -> List[Dict[str, Any]]:
             "name": r["name"],
             "volume": f"{r['count']} posts ({r['x_count']} X)",
             "context": f"+{r['positive']} Pos · -{r['negative']} Neg · ○{r['neutral']} Neu",
-            "source": "Live RJ Radar",
+            "source": "Live RJ X Radar",
             "positive": r["positive"], "negative": r["negative"], "neutral": r["neutral"],
             "is_rajasthan": True,
             "url": f"https://x.com/search?q={urllib.parse.quote(r['name'])}&f=live",
@@ -3181,32 +3280,89 @@ def _extract_live_rajasthan_buzz() -> List[Dict[str, Any]]:
     return out
 
 
+async def _fetch_local_rj_news_topics() -> List[Dict[str, Any]]:
+    """Local Rajasthan trending news headlines (Hindi Bhaskar/Patrika/Google News Rajasthan) for local column."""
+    q = urllib.parse.quote("राजस्थान OR जयपुर OR भजनलाल when:12h")
+    url = f"https://news.google.com/rss/search?q={q}&hl=hi&gl=IN&ceid=IN:hi"
+    try:
+        r = await HTTP.get(url, headers=HEADERS, timeout=8)
+        r.raise_for_status()
+        out = []
+        seen: Set[str] = set()
+        for e in feedparser.parse(r.content).entries[:12]:
+            title = clean_text(e.get("title", ""))
+            src = ""
+            if " - " in title:
+                title, src = [p.strip() for p in title.rsplit(" - ", 1)]
+            if not title or len(title) < 8:
+                continue
+            k = compact_text(title)[:35]
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append({
+                "name": title[:72] + ("…" if len(title) > 72 else ""),
+                "volume": src or "Local Media",
+                "context": "Local Rajasthan Buzz",
+                "source": "Local RJ News",
+                "is_rajasthan": True,
+                "url": safe_url(e.get("link", "")) or f"https://x.com/search?q={urllib.parse.quote(title[:40])}&f=live",
+            })
+        return out[:8]
+    except Exception:
+        return []
+
+
 async def get_trending_data(force: bool = False) -> Dict[str, Any]:
     async def factory():
-        x_in, t24_in, t24_jpr, g_in = await asyncio.gather(
-            _fetch_twikit_trends(),
-            _fetch_trends24("india", "X India"),
-            _fetch_trends24("india/jaipur", "X Jaipur"),
-            _fetch_google_trends_india(),
+        global LAST_GOOD_X_INDIA_TRENDS, LAST_GOOD_X_JAIPUR_TRENDS
+        # 1. Primary: Official Twitter Cookie API (twikit) for India & Jaipur
+        tw_res = await _fetch_twikit_trends()
+        x_api_in, x_api_jpr = tw_res if isinstance(tw_res, tuple) else ([], [])
+
+        # 2. Fetch Twitter-only web mirrors in parallel for Jaipur local & backup India X trends
+        t24_in, gdt_in, rohit_in, t24_jpr, gdt_jpr, rohit_jpr = await asyncio.gather(
+            _fetch_trends24("india", "X India") if len(x_api_in) < 12 else asyncio.sleep(0, result=[]),
+            _fetch_getdaytrends("india", "X India") if len(x_api_in) < 12 else asyncio.sleep(0, result=[]),
+            _fetch_iamrohit_trends("india", "X India") if len(x_api_in) < 12 else asyncio.sleep(0, result=[]),
+            _fetch_trends24("india/jaipur", "X Jaipur") if len(x_api_jpr) < 8 else asyncio.sleep(0, result=[]),
+            _fetch_getdaytrends("india/jaipur", "X Jaipur") if len(x_api_jpr) < 8 else asyncio.sleep(0, result=[]),
+            _fetch_iamrohit_trends("india/jaipur", "X Jaipur") if len(x_api_jpr) < 8 else asyncio.sleep(0, result=[]),
             return_exceptions=True,
         )
-        x_in = x_in if isinstance(x_in, list) else []
         t24_in = t24_in if isinstance(t24_in, list) else []
+        gdt_in = gdt_in if isinstance(gdt_in, list) else []
+        rohit_in = rohit_in if isinstance(rohit_in, list) else []
         t24_jpr = t24_jpr if isinstance(t24_jpr, list) else []
-        g_in = g_in if isinstance(g_in, list) else []
+        gdt_jpr = gdt_jpr if isinstance(gdt_jpr, list) else []
+        rohit_jpr = rohit_jpr if isinstance(rohit_jpr, list) else []
+
+        # Combine ONLY real Twitter (X) Trends for India (NO Google Trends!)
+        raw_in_sources = x_api_in + t24_in + gdt_in + rohit_in
+        if raw_in_sources:
+            LAST_GOOD_X_INDIA_TRENDS = raw_in_sources[:30]
+        elif LAST_GOOD_X_INDIA_TRENDS:
+            raw_in_sources = LAST_GOOD_X_INDIA_TRENDS
+
+        raw_jpr_sources = x_api_jpr + t24_jpr + gdt_jpr + rohit_jpr
+        if raw_jpr_sources:
+            LAST_GOOD_X_JAIPUR_TRENDS = raw_jpr_sources[:25]
+        elif LAST_GOOD_X_JAIPUR_TRENDS:
+            raw_jpr_sources = LAST_GOOD_X_JAIPUR_TRENDS
 
         india_list: List[Dict[str, Any]] = []
         seen_in: Set[str] = set()
-        for row in (x_in + t24_in + g_in):
+        for row in raw_in_sources:
             k = compact_text(row["name"])
             if not k or k in seen_in:
                 continue
             seen_in.add(k)
             is_rj = _is_rajasthan_trend(row["name"] + " " + row.get("context", ""))
             india_list.append({**row, "rank": len(india_list) + 1, "is_rajasthan": is_rj})
-            if len(india_list) >= 30:
+            if len(india_list) >= 25:
                 break
 
+        # 2. RAJASTHAN / LOCAL SPECIFIC TRENDING (Jaipur X + India RJ matches + Live RJ X Hashtags + Local RJ News)
         rj_list: List[Dict[str, Any]] = []
         seen_rj: Set[str] = set()
 
@@ -3222,46 +3378,46 @@ async def get_trending_data(force: bool = False) -> Dict[str, Any]:
             item["is_rajasthan"] = True
             rj_list.append(item)
 
+        # (a) Any Rajasthan-specific topic currently trending on Twitter India
         for row in india_list:
             if row.get("is_rajasthan"):
                 _push_rj(row, src_override=f"{row['source']} · RJ")
 
+        # (b) Jaipur Local Twitter Trends
         india_top10_keys = {compact_text(x["name"]) for x in india_list[:10]}
-        for row in t24_jpr:
+        for row in raw_jpr_sources:
             if _is_rajasthan_trend(row["name"]) or compact_text(row["name"]) not in india_top10_keys:
-                _push_rj(row, src_override="X Jaipur / RJ")
+                _push_rj(row, src_override="X Jaipur Local")
 
+        # (c) Live Rajasthan X Hashtags & Buzzing Topics from our real-time feed
         for row in _extract_live_rajasthan_buzz():
             _push_rj(row)
 
-        if len(rj_list) < 8:
-            recent = all_recent_tweets(time.time(), hours_back=12) + all_recent_media(time.time(), hours_back=12)
-            ld_cnt: Dict[str, int] = {}
-            for it in recent:
-                for lid in it.get("leaders") or []:
-                    ld_cnt[lid] = ld_cnt.get(lid, 0) + 1
-            ld_lookup = {ld["id"]: ld for ld in LEADERS_CONFIG}
-            for lid, cnt in sorted(ld_cnt.items(), key=lambda x: x[1], reverse=True)[:8]:
-                ld = ld_lookup.get(lid)
-                if ld:
-                    _push_rj({
-                        "name": ld["name"], "volume": f"{cnt} mentions (12h)",
-                        "context": f"{ld['role']} ({ld['handle']})", "source": "Live RJ Radar",
-                        "url": f"https://x.com/search?q={urllib.parse.quote(ld['name'])}&f=live",
-                    })
+        # (d) Local Rajasthan News Buzz (if local list has space)
+        if len(rj_list) < 15:
+            local_news = await _fetch_local_rj_news_topics()
+            for row in local_news:
+                _push_rj(row)
+                if len(rj_list) >= 25:
+                    break
 
+        x_source_mode = "Twitter API (Live)" if x_api_in else ("X Trends Mirror" if (t24_in or gdt_in or rohit_in) else "Cached X Trends")
         return {
             "updated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M:%S %p IST"),
+            "x_trend_source": x_source_mode,
             "india_trends": india_list[:25],
             "rajasthan_trends": rj_list[:25],
         }
 
-    return await swr("trending:in_rj", 180, factory, force=force, min_gap=30)
+    return await swr("trending:in_rj", 180, factory, force=force, min_gap=25)
 
 
 @app.get("/api/trending")
 async def api_trending(force: bool = Query(default=False), user: Dict[str, Any] = Depends(require_user)):
-    return await get_trending_data(force=force)
+    data = dict(await get_trending_data(force=force))
+    if not user.get("is_admin"):
+        data.pop("x_trend_source", None)
+    return data
 
 
 # ============================================================================
@@ -3380,8 +3536,8 @@ async def api_watchlist(
         "handles": handles,
         "selected_handle": sel,
         "counts": counts_by_handle,
-        "status": status,
-        "error": err,
+        "status": status if user.get("is_admin") else "live",
+        "error": err if user.get("is_admin") else "",
         "items": items,
     }
 
@@ -3405,7 +3561,7 @@ async def api_watchlist_add(req: WatchlistAddReq, user: Dict[str, Any] = Depends
         asyncio.create_task(save_state())
 
     items, status, err = await fetch_watchlist_handles([h], force=True)
-    return {"ok": True, "handle": h, "handles": wl, "status": status, "error": err, "fetched": len(items)}
+    return {"ok": True, "handle": h, "handles": wl, "status": status if user.get("is_admin") else "live", "error": err if user.get("is_admin") else "", "fetched": len(items)}
 
 
 @app.delete("/api/watchlist/{handle}")
