@@ -216,6 +216,7 @@
             <button data-src="SEARCH" data-off="bg-slate-800/90 text-slate-200 border border-slate-700" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-sky-600 text-white">🔍 Main (Filter)</button>
             <button data-src="ALL" data-off="bg-emerald-950/70 border border-emerald-600/40 text-emerald-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-emerald-950/70 border border-emerald-600/40 text-emerald-200">All Live</button>
             <button data-src="LEADERS" data-off="bg-indigo-500/20 border border-indigo-400/50 text-indigo-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-indigo-500/20 border border-indigo-400/50 text-indigo-200">👑 CMO &amp; Leaders X</button>
+            <button data-src="TOP_NEWS" data-off="bg-rose-500/20 border border-rose-400/50 text-rose-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-rose-500/20 border border-rose-400/50 text-rose-200">📰 Top 5 Rajasthan</button>
             <button data-src="TRENDING" data-off="bg-orange-500/20 border border-orange-400/50 text-orange-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-orange-500/20 border border-orange-400/50 text-orange-200">🔥 Trending (RJ / IN)</button>
             <button data-src="WATCHLIST" data-off="bg-cyan-500/20 border border-cyan-400/50 text-cyan-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-cyan-500/20 border border-cyan-400/50 text-cyan-200">🎯 Handle Watch<span id="watchNewBadge" class="hidden ml-1 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-extrabold animate-pulse"></span></button>
             <button data-src="X" data-off="bg-slate-800 text-slate-300" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-slate-800 text-slate-300">X (Twitter)</button>
@@ -239,10 +240,11 @@
               <button id="sentNeuBtn" onclick="setSentFilter('neutral')" class="px-2.5 py-1 rounded-lg font-semibold bg-slate-800 border border-slate-600/60 text-slate-200">Neutral (<span id="tabNeuCnt">0</span>)</button>
             </div>
             <div class="flex items-center gap-1.5 w-full sm:w-auto">
-              <div class="relative flex-1 sm:w-64">
-                <input id="instantSearch" oninput="onSearchInput()" type="text" placeholder="Search Bhajan Lal / Gehlot / @handle..." class="bg-slate-950/90 border border-sky-500/50 rounded-lg pl-2.5 pr-7 py-1.5 text-xs text-white w-full focus:outline-none focus:border-sky-400" />
+              <div class="relative flex-1 sm:w-60">
+                <input id="instantSearch" oninput="onSearchInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();liveSearchNow();}" type="text" placeholder="Search live (Enter दबाएँ)..." class="bg-slate-950/90 border border-sky-500/50 rounded-lg pl-2.5 pr-7 py-1.5 text-xs text-white w-full focus:outline-none focus:border-sky-400" />
                 <button id="clearSearchBtn" onclick="clearAllFilters()" title="Filter हटाएँ" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-amber-300 text-xs font-bold">✕</button>
               </div>
+              <button onclick="liveSearchNow()" title="इस शब्द के लाइव tweets तुरंत लाएँ" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold whitespace-nowrap">Live ↗</button>
               <span id="postCount" class="text-xs text-slate-400 whitespace-nowrap font-semibold">Blank</span>
             </div>
           </div>
@@ -351,7 +353,22 @@
         </div>
 
                 <!-- TRENDING VIEW: RAJASTHAN SPECIFIC vs INDIA TRENDING (ALAG-ALAG!) -->
-        <div id="trendingView" class="hidden space-y-3">
+        <!-- TOP 5 RAJASTHAN CROSS-PLATFORM NEWS VIEW -->
+        <div id="topNewsView" class="hidden space-y-3">
+          <div class="glass-accent rounded-xl p-3.5 border-rose-500/40 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-extrabold text-white flex items-center gap-2">
+                <span>📰 Top 5 Rajasthan News — Multi-Platform Verified</span>
+                <span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 border border-rose-400/40 font-bold">PAPER · WEB · YT · X</span>
+              </h2>
+              <p class="text-[11px] text-slate-400"><span id="topNewsMeta">Scanning cross-platform Rajasthan coverage...</span> · केवल वही टॉप 5 मुद्दे जो Newspaper, Web News, YouTube और X — हर जगह चल रहे हैं</p>
+            </div>
+            <button onclick="loadTopNews(true)" class="px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/50 text-rose-200 text-xs font-bold">↻ Refresh Top 5</button>
+          </div>
+          <div id="topNewsList" class="space-y-3"></div>
+        </div>
+
+                <div id="trendingView" class="hidden space-y-3">
           <div class="glass-accent rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-sm font-extrabold text-white flex items-center gap-2">
@@ -582,6 +599,7 @@
           <button id="admTabUsers" onclick="setAdminTab('users')" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold">1. Team Members</button>
           <button id="admTabLogs" onclick="setAdminTab('logs')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold">2. Activity Timeline &amp; Top Searches</button>
           <button id="admTabXPool" onclick="setAdminTab('xpool')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-300 font-semibold">3. 🔑 Twitter API Pool (<span id="admXPoolPill">0/0</span>)</button>
+          <button id="admTabSheet" onclick="setAdminTab('sheet')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-300 font-semibold">4. 📊 Sheet Archive (<span id="admSheetPill">0</span>)</button>
         </div>
         <div id="admLogFilters" class="hidden flex flex-wrap items-center gap-1.5">
           <select id="admUserSelect" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"><option value="">All Users</option></select>
@@ -694,6 +712,62 @@
             </table>
           </div>
         </div>
+
+        <!-- View 4: Google Sheet Permanent Tweet Archive (ADMIN ONLY) -->
+        <div id="admSheetPane" class="hidden space-y-3">
+          <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center">
+            <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2"><div class="text-[10px] text-slate-400">Connection</div><div id="gsConnStatus" class="text-sm font-extrabold text-amber-300 pt-1">Checking...</div></div>
+            <div class="bg-sky-950/40 border border-sky-500/35 rounded-xl p-2"><div class="text-[10px] text-sky-300">All Tweets (Sheet)</div><div id="gsTotal" class="text-lg font-extrabold text-white">0</div></div>
+            <div class="bg-emerald-950/40 border border-emerald-500/35 rounded-xl p-2"><div class="text-[10px] text-emerald-300">Positive</div><div id="gsPos" class="text-lg font-extrabold text-emerald-400">0</div></div>
+            <div class="bg-red-950/40 border border-red-500/35 rounded-xl p-2"><div class="text-[10px] text-red-300">Negative</div><div id="gsNeg" class="text-lg font-extrabold text-red-400">0</div></div>
+            <div class="bg-slate-950/90 border border-slate-700 rounded-xl p-2"><div class="text-[10px] text-slate-300">Neutral</div><div id="gsNeu" class="text-lg font-extrabold text-slate-200">0</div></div>
+            <div class="bg-amber-950/40 border border-amber-500/35 rounded-xl p-2"><div class="text-[10px] text-amber-300">Pending Queue</div><div id="gsPending" class="text-lg font-extrabold text-amber-300">0</div></div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 text-xs">
+            <div class="text-[11px] text-slate-300">
+              <span id="gsMetaInfo">Last sync: —</span>
+              <div id="gsErrMsg" class="hidden text-[10px] text-red-400 mt-0.5"></div>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button id="gsSyncBtn" onclick="syncAdminSheetNow()" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold">☁ Sync Now to Sheet</button>
+              <button onclick="downloadSheetArchiveXlsx(false)" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">📥 Download Full Archive (.xlsx)</button>
+              <button onclick="downloadSheetArchiveXlsx(true)" class="px-2.5 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/50 text-emerald-200 font-bold">📥 Selected Date (.xlsx)</button>
+              <a id="gsOpenLink" href="#" target="_blank" rel="noopener noreferrer" class="hidden px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 font-bold">🔗 Open Google Sheet ↗</a>
+            </div>
+          </div>
+
+          <!-- Permanent Archive Search Bar (Searches Google Sheet directly even after Upstash expires!) -->
+          <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2.5">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <span class="text-[11px] font-bold text-emerald-300 uppercase">🔎 Search Permanent Sheet Archive:</span>
+              <input id="gsSearchQ" type="text" placeholder="Keyword, @handle, topic..." onkeydown="if(event.key==='Enter') searchAdminSheet()" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white flex-1 min-w-[180px]" />
+              <input id="gsSearchDate" type="date" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white" />
+              <select id="gsSearchSent" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-sky-300">
+                <option value="">All Sentiments</option>
+                <option value="positive">Positive</option>
+                <option value="negative">Negative</option>
+                <option value="neutral">Neutral</option>
+              </select>
+              <button onclick="searchAdminSheet()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Search Sheet</button>
+            </div>
+            <div id="gsSearchCount" class="text-[11px] text-slate-400">Upstash से डेटा हटने के बाद भी पुराने ट्वीट्स यहाँ और मुख्य सर्च में मिल जाएँगे।</div>
+            <div class="overflow-x-auto max-h-72 overflow-y-auto thin-scroll border border-slate-800/80 rounded-lg">
+              <table class="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                    <th class="py-2 px-2.5">Date / Time</th>
+                    <th class="py-2 px-2">Sentiment</th>
+                    <th class="py-2 px-2.5">Author / Handle</th>
+                    <th class="py-2 px-2.5">Tweet</th>
+                    <th class="py-2 px-2 text-right">Link</th>
+                  </tr>
+                </thead>
+                <tbody id="gsSearchBody" class="divide-y divide-slate-800/70"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -766,8 +840,21 @@
 
 <script>
   const $ = id => document.getElementById(id);
-  const DEFAULT_KEYWORDS = ["Bhajanlal", "RajCMO", "Rajasthan govt", "Jaipur", "paper leak", "RPSC"];
-  let keywords = JSON.parse(localStorage.getItem("rajwatch_kw") || "null") || [...DEFAULT_KEYWORDS];
+  let keywords = [];
+  function userKwStorageKey() {
+    return currentUser && currentUser.email ? ("ciuwatch_kw_" + currentUser.email.toLowerCase()) : "";
+  }
+  function saveUserKeywords() {
+    const k = userKwStorageKey();
+    if (k) localStorage.setItem(k, JSON.stringify(keywords));
+    if (currentUser) {
+      api("/api/user/keywords", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keywords })
+      }).catch(() => {});
+    }
+  }
   let scanInterval = parseInt(localStorage.getItem("ciuwatch_interval") || "30", 10);
   if (![0, 30, 60, 120, 300].includes(scanInterval)) scanInterval = 30;
   let lastActiveInterval = scanInterval > 0 ? scanInterval : 30;
@@ -776,7 +863,7 @@
 
   let uiHidden = JSON.parse(localStorage.getItem("ciuwatch_ui_hidden") || "{}") || {};
   let currentUser = null, isBooted = false, adminTab = "users", adminReportData = null, xPoolData = null, xPoolFetchedAt = 0;
-  let trendingData = null, watchHandles = [], watchSelected = "", watchItems = [], watchSeenIds = new Set(), watchInitDone = false;
+  let trendingData = null, topNewsData = null, gsheetData = null, watchHandles = [], watchSelected = "", watchItems = [], watchSeenIds = new Set(), watchInitDone = false;
   let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
   let currentSource = "SEARCH", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
@@ -1072,11 +1159,34 @@
       errEl.textContent = "Verify नहीं हो पाया, फिर से कोशिश करें।"; errEl.classList.remove("hidden");
     } finally { btn.disabled = false; btn.textContent = "Verify & Enter Dashboard"; }
   }
+  function resetDashboardForUser() {
+    $("instantSearch").value = "";
+    $("clearSearchBtn").classList.add("hidden");
+    activeKeywordFilter = null; allKeywordsActive = false; sentFilter = null;
+    resetSubFiltersOnly(); customGraphState = null;
+    $("cgQuery").value = ""; $("cgResetBtn").classList.add("hidden"); $("cgMeta").classList.add("hidden");
+    currentSource = "SEARCH";
+    document.querySelectorAll(".src-btn").forEach(b => {
+      b.className = "src-btn px-2.5 py-1.5 rounded-lg font-semibold " + (b.dataset.src === "SEARCH" ? "bg-sky-600 text-white shadow" : b.dataset.off);
+    });
+    syncSentButtons();
+    feedSig = "";
+  }
   function onAuthSuccess(user, onlineCount = null, xPool = null) {
     currentUser = user;
     $("loginBox").classList.add("hidden");
     $("userNameLbl").textContent = user.name || user.email;
     $("userPill").classList.remove("hidden");
+
+    // Strict per-user filter isolation: load ONLY this user's saved filters (new user gets [] fresh dashboard!)
+    const serverKws = Array.isArray(user.keywords) ? user.keywords : null;
+    const localKws = JSON.parse(localStorage.getItem(userKwStorageKey()) || "null");
+    keywords = serverKws !== null ? [...serverKws] : (Array.isArray(localKws) ? [...localKws] : []);
+    if (userKwStorageKey()) localStorage.setItem(userKwStorageKey(), JSON.stringify(keywords));
+
+    resetDashboardForUser();
+    renderKeywords();
+
     if (user.is_admin) {
       $("adminReportBtn").classList.remove("hidden");
       $("adminReportBtn").textContent = typeof onlineCount === "number" ? `👥 Team (${onlineCount} online)` : "👥 Team Report";
@@ -1091,15 +1201,20 @@
       $("sourceHealthCard").classList.add("hidden");
     }
     syncHeaderHeight();
-    fetchFeed(true);
-    watchInitDone = false; watchSeenIds.clear(); watchUnread = 0; updateWatchBadge();
+    renderFeed();
+    fetchFeed(false, false);
+    watchInitDone = false; watchSeenIds.clear(); watchUnread = 0; watchHandles = []; watchSelected = ""; updateWatchBadge();
     loadWatchlist(false, true);
   }
   async function logoutUser() {
     try { await flushSync(true); await api("/api/auth/logout", { method: "POST" }); } catch (e) {}
     localStorage.removeItem("ciuwatch_token");
     currentUser = null;
+    keywords = [];
     allItems = [];
+    watchHandles = []; watchItems = []; watchSelected = "";
+    resetDashboardForUser();
+    renderKeywords();
     showLogin();
   }
   $("loginEmail").addEventListener("keydown", e => { if (e.key === "Enter") requestOtp(false); });
@@ -1120,11 +1235,100 @@
     $("admTabUsers").className = tab === "users" ? "px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold";
     $("admTabLogs").className = tab === "logs" ? "px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold";
     $("admTabXPool").className = tab === "xpool" ? "px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-extrabold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-amber-300 font-semibold";
+    $("admTabSheet").className = tab === "sheet" ? "px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-extrabold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-300 font-semibold";
     $("admUsersPane").classList.toggle("hidden", tab !== "users");
     $("admLogsPane").classList.toggle("hidden", tab !== "logs");
     $("admXPoolPane").classList.toggle("hidden", tab !== "xpool");
+    $("admSheetPane").classList.toggle("hidden", tab !== "sheet");
     $("admLogFilters").classList.toggle("hidden", tab !== "logs");
     if (tab === "xpool") loadAdminXPool();
+    if (tab === "sheet") loadAdminSheetStatus();
+  }
+  function renderAdminSheetStatus(gs) {
+    if (!gs) return;
+    gsheetData = gs;
+    $("admSheetPill").textContent = gs.sheet_total || 0;
+    const stEl = $("gsConnStatus");
+    if (!gs.configured) {
+      stEl.textContent = "Not Setup";
+      stEl.className = "text-sm font-extrabold text-amber-300 pt-1";
+    } else if (gs.ok) {
+      stEl.textContent = "● LIVE SYNC";
+      stEl.className = "text-sm font-extrabold text-emerald-400 pt-1";
+    } else {
+      stEl.textContent = "⏳ Pending";
+      stEl.className = "text-sm font-extrabold text-sky-300 pt-1";
+    }
+    $("gsTotal").textContent = gs.sheet_total || 0;
+    $("gsPos").textContent = gs.sheet_pos || 0;
+    $("gsNeg").textContent = gs.sheet_neg || 0;
+    $("gsNeu").textContent = gs.sheet_neu || 0;
+    $("gsPending").textContent = gs.pending_count || 0;
+    $("gsMetaInfo").textContent = gs.configured
+      ? `Last synced: ${gs.last_sync_ist || "-"} · Session synced: +${gs.synced_session || 0} tweets · 4 tabs: All Tweets / Positive / Negative / Neutral`
+      : "Render Environment में GSHEET_WEBHOOK_URL जोड़ते ही सभी ट्वीट्स ऑटोमैटिक Google Sheet में सेव होने लगेंगे।";
+    const errEl = $("gsErrMsg");
+    if (gs.last_err) { errEl.textContent = "⚠ " + gs.last_err; errEl.classList.remove("hidden"); }
+    else errEl.classList.add("hidden");
+    const openA = $("gsOpenLink");
+    if (gs.sheet_url && /^https?:\/\//i.test(gs.sheet_url)) {
+      openA.href = gs.sheet_url;
+      openA.classList.remove("hidden");
+    } else {
+      openA.classList.add("hidden");
+    }
+  }
+  async function loadAdminSheetStatus() {
+    if (!currentUser || !currentUser.is_admin) return;
+    try { renderAdminSheetStatus(await api("/api/admin/sheet-archive/status")); }
+    catch (e) { showToast("Sheet status error: " + e.message, "amber"); }
+  }
+  async function syncAdminSheetNow() {
+    if (!currentUser || !currentUser.is_admin) return;
+    const btn = $("gsSyncBtn"), old = btn.textContent;
+    btn.disabled = true; btn.textContent = "Syncing...";
+    try {
+      const r = await api("/api/admin/sheet-archive/sync", { method: "POST" });
+      if (r.gsheet) renderAdminSheetStatus(r.gsheet);
+      showToast(r.ok ? `Google Sheet sync हो गई! Total: ${r.gsheet.sheet_total} tweets` : ("Sync error: " + (r.gsheet && r.gsheet.last_err || "check URL")), r.ok ? "emerald" : "amber");
+    } catch (e) { showToast("Sync fail: " + e.message, "amber"); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  }
+  async function searchAdminSheet() {
+    if (!currentUser || !currentUser.is_admin) return;
+    const q = $("gsSearchQ").value.trim(), dt = $("gsSearchDate").value || "", sent = $("gsSearchSent").value || "";
+    $("gsSearchCount").textContent = "Google Sheet में खोज रहे हैं...";
+    try {
+      const r = await api(`/api/admin/sheet-archive/search?q=${encodeURIComponent(q)}&date=${encodeURIComponent(dt)}&sentiment=${encodeURIComponent(sent)}`);
+      if (!r.configured) { $("gsSearchCount").textContent = "पहले Render Environment में GSHEET_WEBHOOK_URL सेट करें।"; return; }
+      const list = r.items || [];
+      $("gsSearchCount").textContent = `Google Sheet Archive से ${list.length} tweets मिले।`;
+      $("gsSearchBody").innerHTML = list.map(it => {
+        const sc = it.sentiment === "negative" ? "bg-red-600 text-white" : (it.sentiment === "positive" ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-200");
+        return `<tr class="hover:bg-slate-900/60 align-top">
+          <td class="py-2 px-2.5 whitespace-nowrap text-[10px] text-slate-300">${esc(it.date_ist)}<br><span class="text-slate-500">${esc(it.time_str)}</span></td>
+          <td class="py-2 px-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${sc}">${esc((it.sentiment || "").toUpperCase())}</span></td>
+          <td class="py-2 px-2.5 text-[11px] text-sky-300 font-semibold">${esc(it.author)}</td>
+          <td class="py-2 px-2.5 text-[11px] text-slate-200 break-words max-w-md">${esc(it.text)}</td>
+          <td class="py-2 px-2 text-right whitespace-nowrap">${it.url ? `<a href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-bold">X ↗</a>` : "—"}</td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="5" class="py-6 text-center text-slate-500">कोई tweet नहीं मिला।</td></tr>';
+    } catch (e) { $("gsSearchCount").textContent = "Search error: " + e.message; }
+  }
+  async function downloadSheetArchiveXlsx(onlySelectedDate = false) {
+    if (!currentUser || !currentUser.is_admin) return;
+    const dt = onlySelectedDate ? ($("adminDate").value || $("gsSearchDate").value || "") : "";
+    showToast("4-Sheet Excel (.xlsx: All / Pos / Neg / Neu) तैयार हो रही है...", "sky");
+    try {
+      const r = await fetch(`/api/admin/sheet-archive/export.xlsx?date=${encodeURIComponent(dt)}`, { headers: authHeaders() });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const blob = await r.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `CIU_Watch_Tweets_Archive_${dt || "ALL"}.xlsx`;
+      a.click();
+      showToast("Google Sheet Archive (.xlsx) डाउनलोड हो गई!", "emerald");
+    } catch (e) { showToast("Download fail: " + e.message, "amber"); }
   }
   function fmtSec(s) {
     s = Math.max(0, Math.floor(s || 0));
@@ -1150,6 +1354,7 @@
     const badge = st => {
       if (st === "ACTIVE") return '<span class="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]">● WORKING</span>';
       if (st === "IDLE") return '<span class="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-bold text-[10px]">● READY</span>';
+      if (st === "CF_WAIT") return '<span class="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-400/50 text-orange-200 font-bold text-[10px]">🛡 CF PAUSE</span>';
       if (st === "COOLDOWN") return '<span class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold text-[10px]">⏳ 429 COOLDOWN</span>';
       if (st === "DEAD") return '<span class="px-2 py-0.5 rounded bg-red-600/30 border border-red-500/50 text-red-200 font-bold text-[10px]">✕ DEAD / EXPIRED</span>';
       return '<span class="px-2 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-300 font-bold text-[10px]">⚠ TEMP ERR</span>';
@@ -1255,7 +1460,7 @@
     try {
       const r = await api("/api/admin/x-pool/test", { method: "POST" });
       if (r.x_pool) renderAdminXPool(r.x_pool);
-      showToast(`Test पूरा: ${r.x_pool.working}/${r.x_pool.total} cookies काम कर रही हैं।`, r.x_pool.dead > 0 ? "amber" : "emerald");
+      showToast(r.message || `Test पूरा: ${r.x_pool.working}/${r.x_pool.total} cookies काम कर रही हैं।`, (!r.ok || r.x_pool.dead > 0) ? "amber" : "emerald");
     } catch (e) { showToast("Test fail: " + e.message, "amber"); }
     finally { btn.disabled = false; btn.textContent = old; }
   }
@@ -1275,6 +1480,7 @@
       $("admBlocked").textContent = sm.blocked_users || 0;
       $("adminReportBtn").textContent = `👥 Team (${sm.online_now || 0} online)`;
       if (d.x_pool) renderAdminXPool(d.x_pool);
+      if (d.gsheet) renderAdminSheetStatus(d.gsheet);
 
       // Populate user dropdown preserving selection
       const prevEm = $("admUserSelect").value;
@@ -1462,20 +1668,56 @@
     syncHeaderHeight();
   }
   function toggleAllKeywordsFilter() {
+    if (!keywords.length) {
+      showToast("पहले ऊपर दाईं तरफ़ + Add से अपना फ़िल्टर जोड़ें।", "sky");
+      $("kwInput").focus();
+      return;
+    }
     allKeywordsActive = !allKeywordsActive;
-    if (allKeywordsActive) { activeKeywordFilter = null; queueEvent("FILTER", "All Filters (" + keywords.join(", ") + ")"); }
+    if (allKeywordsActive) {
+      activeKeywordFilter = null;
+      queueEvent("FILTER", "All Filters (" + keywords.join(", ") + ")");
+      if (!["SEARCH", "ALL", "X", "NEWS", "NEWSPAPER", "YOUTUBE", "HINDI", "ENGLISH"].includes(currentSource)) setSource("SEARCH");
+      renderKeywords(); feedSig = ""; renderRadars(); renderFeed();
+      showToast("सभी फ़िल्टर के लाइव updates आ रहे हैं...", "sky");
+      fetchFeed(true, true, keywords);
+      return;
+    }
     renderKeywords(); feedSig = ""; renderRadars(); renderFeed();
   }
   function addKeyword(e) {
     e.preventDefault();
     const inp = $("kwInput"), val = inp.value.trim();
-    if (val && val.length <= 40 && !val.includes(":") && !keywords.includes(val)) {
-      keywords.unshift(val);
-      localStorage.setItem("rajwatch_kw", JSON.stringify(keywords));
-      queueEvent("FILTER", "Added keyword: " + val);
-      renderKeywords(); fetchFeed(true);
+    if (val && val.length <= 40 && !val.includes(":")) {
+      const existsIdx = keywords.findIndex(k => k.toLowerCase() === val.toLowerCase());
+      if (existsIdx === -1) {
+        keywords.unshift(val);
+        if (keywords.length > 10) keywords.pop();
+        saveUserKeywords();
+      }
+      // Immediately activate this filter & fetch LIVE tweets/news for this employee!
+      allKeywordsActive = false;
+      activeKeywordFilter = existsIdx === -1 ? val : keywords[existsIdx];
+      queueEvent("FILTER", "Added live filter: " + activeKeywordFilter);
+      if (!["SEARCH", "ALL", "X", "NEWS", "NEWSPAPER", "YOUTUBE", "HINDI", "ENGLISH"].includes(currentSource)) setSource("SEARCH");
+      renderKeywords(); feedSig = ""; renderRadars(); renderFeed();
+      showToast(`🔴 "${activeKeywordFilter}" के लाइव tweets व news लाए जा रहे हैं...`, "sky");
+      fetchFeed(true, true, [activeKeywordFilter]);
     }
     inp.value = "";
+  }
+  function liveSearchNow() {
+    const q = $("instantSearch").value.trim();
+    if (!q) {
+      if (activeKeywordFilter) fetchFeed(true, true, [activeKeywordFilter]);
+      else if (allKeywordsActive && keywords.length) fetchFeed(true, true, keywords);
+      else fetchFeed(true, false);
+      return;
+    }
+    queueEvent("SEARCH", "Live: " + q);
+    if (!["SEARCH", "ALL", "X", "NEWS", "NEWSPAPER", "YOUTUBE", "HINDI", "ENGLISH"].includes(currentSource)) setSource("SEARCH");
+    showToast(`🔴 "${q}" के लाइव tweets व news लाए जा रहे हैं...`, "sky");
+    fetchFeed(true, true, [q]);
   }
   function onSearchInput() {
     const q = $("instantSearch").value.trim();
@@ -1639,15 +1881,21 @@
       case "kwfilter": {
         const k = keywords[+v]; allKeywordsActive = false;
         activeKeywordFilter = activeKeywordFilter === k ? null : k;
-        if (activeKeywordFilter) queueEvent("FILTER", "Keyword: " + activeKeywordFilter);
-        renderKeywords(); feedSig = ""; renderRadars(); renderFeed(); break;
+        renderKeywords(); feedSig = ""; renderRadars(); renderFeed();
+        if (activeKeywordFilter) {
+          queueEvent("FILTER", "Keyword: " + activeKeywordFilter);
+          if (!["SEARCH", "ALL", "X", "NEWS", "NEWSPAPER", "YOUTUBE", "HINDI", "ENGLISH"].includes(currentSource)) setSource("SEARCH");
+          showToast(`🔴 "${activeKeywordFilter}" के लाइव tweets लाए जा रहे हैं...`, "sky");
+          fetchFeed(true, true, [activeKeywordFilter]);
+        }
+        break;
       }
       case "kwremove": {
         const k = keywords[+v]; keywords.splice(+v, 1);
         if (activeKeywordFilter === k) activeKeywordFilter = null;
         if (!keywords.length) allKeywordsActive = false;
-        localStorage.setItem("rajwatch_kw", JSON.stringify(keywords));
-        renderKeywords(); fetchFeed(true); break;
+        saveUserKeywords();
+        renderKeywords(); feedSig = ""; renderRadars(); renderFeed(); break;
       }
       case "district": selectedDistrict = selectedDistrict === v ? null : v; if (selectedDistrict) queueEvent("FILTER", "District: " + selectedDistrict); feedSig = ""; renderRadars(); renderFeed(); break;
       case "dept": selectedDept = selectedDept === v ? null : v; if (selectedDept) queueEvent("FILTER", "Dept: " + selectedDept); feedSig = ""; renderRadars(); renderFeed(); break;
@@ -1671,7 +1919,19 @@
         setSource("SEARCH");
         break;
       }
-      case "trendgraph": {
+      case "top5search": {
+        queueEvent("TOP_NEWS", "Filter story: " + v);
+        $("instantSearch").value = v;
+        $("clearSearchBtn").classList.remove("hidden");
+        setSource("SEARCH");
+        break;
+      }
+      case "top5graph": {
+        queueEvent("TOP_NEWS", "Graph story: " + v);
+        runCustomGraph(v, "ALL");
+        break;
+      }
+            case "trendgraph": {
         queueEvent("TRENDING", "Graph trend: " + v);
         runCustomGraph(v, "ALL");
         break;
@@ -2073,11 +2333,92 @@
   }
 
   function showView(name) {
-    ["feed", "accountsView", "handlesView", "leadersView", "trendingView", "watchlistView", "liveTvWall"].forEach(id => $(id).classList.toggle("hidden", id !== name));
+    ["feed", "accountsView", "handlesView", "leadersView", "topNewsView", "trendingView", "watchlistView", "liveTvWall"].forEach(id => $(id).classList.toggle("hidden", id !== name));
     if (name !== "feed") $("searchHandlesBox").classList.add("hidden");
   }
 
-  // ---------- TRENDING (INDIA vs RAJASTHAN SPECIFIC) ----------
+  // ---------- TOP 5 RAJASTHAN CROSS-PLATFORM NEWS ----------
+  async function loadTopNews(force = false) {
+    if (!currentUser) return;
+    if (!topNewsData || force) {
+      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Newspaper, Web News, YouTube और X को क्रॉस-चेक करके टॉप 5 राजस्थान ख़बरें निकाली जा रही हैं...</div>';
+    }
+    try {
+      const dateParam = selectedDate ? `&date=${encodeURIComponent(selectedDate)}` : "";
+      topNewsData = await api(`/api/top-news?force=${force}${dateParam}`);
+      renderTopNews();
+    } catch (e) {
+      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">टॉप 5 खबरें लोड हो रही हैं — कृपया Refresh दबाएँ।</div>';
+    }
+  }
+  function renderTopNews() {
+    if (!topNewsData) return;
+    const stories = topNewsData.stories || [];
+    $("topNewsMeta").textContent = `Updated: ${topNewsData.updated_at || ""} · Scanned ${topNewsData.scanned_items || 0} Rajasthan items`;
+    if (currentSource === "TOP_NEWS") $("postCount").textContent = `Top ${stories.length} stories`;
+    if (!stories.length) {
+      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-10 text-center text-xs text-slate-400">अभी ऐसी कोई ख़बर नहीं मिली जो एक साथ Paper, Web News, YouTube और X पर चल रही हो। थोड़ी देर बाद Refresh दबाएँ।</div>';
+      return;
+    }
+    const ALL4 = ["Paper", "Web News", "YouTube", "X"];
+    const pIcon = p => p === "Paper" ? "🗞" : (p === "Web News" ? "🌐" : (p === "YouTube" ? "▶" : "𝕏"));
+    $("topNewsList").innerHTML = stories.map(st => {
+      const tierCls = st.platform_count === 4
+        ? "bg-rose-600 text-white border-rose-400"
+        : (st.platform_count === 3 ? "bg-amber-500/25 text-amber-200 border-amber-400/60" : "bg-sky-500/20 text-sky-200 border-sky-400/50");
+      const sentCls = st.sentiment === "negative" ? "bg-red-600 text-white" : (st.sentiment === "positive" ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-200");
+      const platPills = ALL4.map(p => {
+        const has = (st.platforms || []).includes(p);
+        return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${has ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-200" : "bg-slate-900/70 border-slate-800 text-slate-600"}">${has ? "✓" : "○"} ${pIcon(p)} ${p}</span>`;
+      }).join("");
+      const evCards = (st.evidence || []).map(ev => {
+        const openMeta = `[TOP5 ${ev.platform}] ${ev.author} | ${ev.url}`;
+        return `<a data-open-meta="${esc(openMeta)}" href="${esc(safeUrl(ev.url))}" target="_blank" rel="noopener noreferrer" class="block p-2 rounded-lg bg-slate-950/90 border border-slate-800 hover:border-sky-500/60 transition">
+          <div class="flex items-center justify-between gap-1 text-[10px] mb-0.5">
+            <span class="font-extrabold text-sky-300">${pIcon(ev.platform)} ${esc(ev.platform)} · ${esc(ev.author)}</span>
+            <span class="text-slate-500">${esc(ev.time_str)}</span>
+          </div>
+          <div class="text-[11px] text-slate-300 line-clamp-2 break-words">${esc(ev.text)}</div>
+        </a>`;
+      }).join("");
+
+      return `<article class="glass rounded-2xl p-4 border border-slate-700/80 hover:border-rose-400/60 transition space-y-3">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-rose-600 to-orange-500 text-white text-xs font-extrabold">#${st.rank}</span>
+            <span class="px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${tierCls}">${esc(st.tier)}</span>
+            <span class="px-2 py-0.5 rounded text-[10px] font-bold ${sentCls}">${esc((st.sentiment || "neutral").toUpperCase())}</span>
+            <span class="px-2 py-0.5 rounded bg-slate-800 text-amber-300 text-[10px] font-semibold">${esc(st.district)}</span>
+            <span class="px-2 py-0.5 rounded bg-slate-800 text-sky-300 text-[10px] font-semibold">${esc(st.department)}</span>
+          </div>
+          <span class="text-[11px] text-slate-400 font-semibold">${st.total_mentions} reports · ${st.outlet_count} outlets · ${esc(st.time_str)}</span>
+        </div>
+
+        <h3 class="text-sm sm:text-base font-extrabold text-white leading-snug break-words">${esc(st.headline)}</h3>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">${platPills}</div>
+          <div class="flex items-center gap-2 text-[11px] font-bold">
+            <span class="text-emerald-400">+${st.positive}</span>
+            <span class="text-red-400">-${st.negative}</span>
+            <span class="text-slate-400">○${st.neutral}</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${evCards}</div>
+
+        <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px]">
+          <span class="text-slate-400 truncate">Covered by: <b class="text-slate-200">${esc((st.outlets || []).join(", "))}</b></span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button data-act="top5search" data-val="${esc(st.search_query)}" class="px-2.5 py-1 rounded-lg bg-sky-600/25 hover:bg-sky-600/40 border border-sky-400/50 text-sky-200 font-bold">All Posts →</button>
+            <button data-act="top5graph" data-val="${esc(st.search_query)}" class="px-2.5 py-1 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/50 text-indigo-200 font-bold">📈 Graph</button>
+          </div>
+        </div>
+      </article>`;
+    }).join("");
+  }
+
+    // ---------- TRENDING (INDIA vs RAJASTHAN SPECIFIC) ----------
   async function loadTrending(force = false) {
     if (!currentUser) return;
     if (!trendingData) {
@@ -2311,7 +2652,8 @@
   }
 
   function renderFeed(newIdSet = new Set()) {
-    if (currentSource === "TRENDING") { showView("trendingView"); renderTrending(); return; }
+    if (currentSource === "TOP_NEWS") { showView("topNewsView"); loadTopNews(false); return; }
+        if (currentSource === "TRENDING") { showView("trendingView"); renderTrending(); return; }
     if (currentSource === "WATCHLIST") { watchUnread = 0; updateWatchBadge(); showView("watchlistView"); loadWatchlist(false, false); return; }
     if (currentSource === "LEADERS") { showView("leadersView"); renderLeaders(); return; }
     if (currentSource === "ACCOUNTS") { showView("accountsView"); renderAccounts(); return; }
@@ -2512,7 +2854,7 @@
     txt.className = stale ? "text-red-400 font-semibold" : (isPaused ? "text-amber-300 font-semibold" : "");
   }
 
-  async function fetchFeed(force = false) {
+  async function fetchFeed(force = false, liveFilter = false, customKwList = null) {
     if (!currentUser) return;
     if (inFlight && !force) return;
     if (activeCtrl) { try { activeCtrl.abort(); } catch (e) {} }
@@ -2520,8 +2862,16 @@
     const myCtrl = activeCtrl;
     inFlight = true; countdown = scanInterval || 30;
     try {
+      const qTxt = ($("instantSearch") && $("instantSearch").value.trim()) || "";
+      let reqKws = Array.isArray(customKwList) ? customKwList : [];
+      if (!reqKws.length) {
+        if (activeKeywordFilter) reqKws = [activeKeywordFilter];
+        else if (qTxt.length >= 2) reqKws = [qTxt];
+        else if (keywords.length) reqKws = keywords;
+      }
       const dateParam = selectedDate ? "&date=" + encodeURIComponent(selectedDate) : "";
-      const data = await api(`/api/feed?keywords=${encodeURIComponent(keywords.join(","))}&force=${force}${dateParam}`, { signal: myCtrl.signal });
+      const lfParam = liveFilter ? "&live_filter=true" : "";
+      const data = await api(`/api/feed?keywords=${encodeURIComponent(reqKws.join(","))}&force=${force}${lfParam}${dateParam}`, { signal: myCtrl.signal });
       if (myCtrl !== activeCtrl) return;
       latestPayload = data; lastOkTs = Date.now(); lastServerTime = data.server_time || (Date.now() / 1000);
       missedX = 0; missedMedia = 0; failCount = 0;
@@ -2568,6 +2918,7 @@
     } else {
       $("sourceHealthCard").classList.remove("hidden");
       if (data.x_pool) renderAdminXPool(data.x_pool);
+      if (data.gsheet) renderAdminSheetStatus(data.gsheet);
       else updateAdminHeaderXBadge(0);
 
       const xp = data.x_pool || xPoolData;
