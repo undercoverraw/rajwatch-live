@@ -246,7 +246,7 @@
             <button data-src="SEARCH" data-off="bg-slate-800/90 text-slate-200 border border-slate-700" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-sky-600 text-white">🔍 Main (Filter)</button>
             <button data-src="ALL" data-off="bg-emerald-950/70 border border-emerald-600/40 text-emerald-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-emerald-950/70 border border-emerald-600/40 text-emerald-200">All Live</button>
             <button data-src="LEADERS" data-off="bg-indigo-500/20 border border-indigo-400/50 text-indigo-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-indigo-500/20 border border-indigo-400/50 text-indigo-200">👑 CMO &amp; Leaders X</button>
-            <button data-src="TOP_NEWS" data-off="bg-rose-500/20 border border-rose-400/50 text-rose-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-rose-500/20 border border-rose-400/50 text-rose-200">📰 Top 5 Rajasthan</button>
+            <button data-src="TOP_NEWS" data-off="bg-rose-500/20 border border-rose-400/50 text-rose-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-rose-500/20 border border-rose-400/50 text-rose-200">📰 Top 10 Rajasthan</button>
             <button data-src="TRENDING" data-off="bg-orange-500/20 border border-orange-400/50 text-orange-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-orange-500/20 border border-orange-400/50 text-orange-200">🔥 Trending (RJ / IN)</button>
             <button data-src="WATCHLIST" data-off="bg-cyan-500/20 border border-cyan-400/50 text-cyan-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-cyan-500/20 border border-cyan-400/50 text-cyan-200">🎯 Handle Watch<span id="watchNewBadge" class="hidden ml-1 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-extrabold animate-pulse"></span></button>
             <button data-src="X" data-off="bg-slate-800 text-slate-300" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-slate-800 text-slate-300">X (Twitter)</button>
@@ -388,12 +388,12 @@
           <div class="glass-accent rounded-xl p-3.5 border-rose-500/40 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-sm font-extrabold text-white flex items-center gap-2">
-                <span>📰 Top 5 Rajasthan News — Multi-Platform Verified</span>
+                <span>📰 Top 10 Rajasthan News — Date-Verified &amp; Cross-Platform</span>
                 <span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 border border-rose-400/40 font-bold">PAPER · WEB · YT · X</span>
               </h2>
-              <p class="text-[11px] text-slate-400"><span id="topNewsMeta">Scanning cross-platform Rajasthan coverage...</span> · केवल वही टॉप 5 मुद्दे जो Newspaper, Web News, YouTube और X — हर जगह चल रहे हैं</p>
+              <p class="text-[11px] text-slate-400"><span id="topNewsMeta">Scanning current-date Rajasthan coverage...</span> · डबल-वेरिफ़ाइड करंट डेट के टॉप 10 मुद्दे (पुरानी तारीख के लिए ऊपर Date चुनें)</p>
             </div>
-            <button onclick="loadTopNews(true)" class="px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/50 text-rose-200 text-xs font-bold">↻ Refresh Top 5</button>
+            <button onclick="loadTopNews(true)" class="px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/50 text-rose-200 text-xs font-bold">↻ Refresh Top 10</button>
           </div>
           <div id="topNewsList" class="space-y-3"></div>
         </div>
@@ -765,7 +765,7 @@
         <div id="admSheetPane" class="hidden space-y-3">
           <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center">
             <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2"><div class="text-[10px] text-slate-400">Connection</div><div id="gsConnStatus" class="text-sm font-extrabold text-amber-300 pt-1">Checking...</div></div>
-            <div class="bg-sky-950/40 border border-sky-500/35 rounded-xl p-2"><div class="text-[10px] text-sky-300">All Tweets (Sheet)</div><div id="gsTotal" class="text-lg font-extrabold text-white">0</div></div>
+            <div class="bg-sky-950/40 border border-sky-500/35 rounded-xl p-2"><div class="text-[10px] text-sky-300">All Archive (Sheet)</div><div id="gsTotal" class="text-lg font-extrabold text-white">0</div></div>
             <div class="bg-emerald-950/40 border border-emerald-500/35 rounded-xl p-2"><div class="text-[10px] text-emerald-300">Positive</div><div id="gsPos" class="text-lg font-extrabold text-emerald-400">0</div></div>
             <div class="bg-red-950/40 border border-red-500/35 rounded-xl p-2"><div class="text-[10px] text-red-300">Negative</div><div id="gsNeg" class="text-lg font-extrabold text-red-400">0</div></div>
             <div class="bg-slate-950/90 border border-slate-700 rounded-xl p-2"><div class="text-[10px] text-slate-300">Neutral</div><div id="gsNeu" class="text-lg font-extrabold text-slate-200">0</div></div>
@@ -791,6 +791,15 @@
               <span class="text-[11px] font-bold text-emerald-300 uppercase">🔎 Search Permanent Sheet Archive:</span>
               <input id="gsSearchQ" type="text" placeholder="Keyword, @handle, topic..." onkeydown="if(event.key==='Enter') searchAdminSheet()" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white flex-1 min-w-[180px]" />
               <input id="gsSearchDate" type="date" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white" />
+              <select id="gsSearchSrc" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-amber-300">
+                <option value="">All Sources</option>
+                <option value="X">X (Twitter)</option>
+                <option value="MEDIA">All News &amp; YouTube</option>
+                <option value="NEWS">Web News</option>
+                <option value="NEWSPAPER">Papers</option>
+                <option value="YOUTUBE">YouTube</option>
+                <option value="FACEBOOK">Facebook / IG</option>
+              </select>
               <select id="gsSearchSent" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-sky-300">
                 <option value="">All Sentiments</option>
                 <option value="positive">Positive</option>
@@ -817,37 +826,68 @@
           </div>
         </div>
 
-        <!-- View 5: Shared Department Accounts Management (ADMIN ONLY) -->
+        <!-- View 5: Shared Department Accounts + Super Admin Co-Admin Manager -->
         <div id="admDeptPane" class="hidden space-y-3">
-          <div class="bg-slate-950/85 border border-cyan-500/35 rounded-xl p-3.5 space-y-2.5">
+          <!-- SUPER ADMIN ONLY: CO-ADMIN ACCESS MANAGER -->
+          <div id="superAdminPanelBox" class="hidden bg-rose-950/20 border border-rose-500/45 rounded-xl p-3.5 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h4 class="text-xs font-extrabold text-cyan-300 uppercase tracking-wide">🏢 Create Shared Department ID &amp; Password</h4>
-                <p class="text-[11px] text-slate-400">दूसरे विभाग (जैसे Police Desk, DIPR, CMO Media) के लिए 1 साझा ID &amp; Password बनाएँ — एक साथ कई लोग बिना OTP के लॉगिन कर सकेंगे (Admin Panel और X Errors उन्हें नहीं दिखेंगे)</p>
+                <h4 class="text-xs font-extrabold text-rose-300 uppercase tracking-wide">👑 Super Admin — Manage Co-Admins (Bina Render Edit Kiye)</h4>
+                <p class="text-[11px] text-slate-400">आप Main Super Admin (<b>janmejay@alphanc.in</b>) हैं। यहाँ से किसी को भी तुरंत Admin Access दें या हटाएँ (Co-Admins आपको या दूसरे Admins को नहीं छेड़ सकते)</p>
               </div>
               <span id="admPwdStatusPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-slate-900 border-slate-700 text-slate-300">Admin Direct Login: Checking...</span>
             </div>
-
             <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <div>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Co-Admin Email *</label>
+                <input id="coAdmEmailIn" type="email" placeholder="colleague@alphanc.in" class="field" />
+              </div>
+              <div>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Full Name</label>
+                <input id="coAdmNameIn" type="text" maxlength="60" placeholder="e.g. Rahul Sharma" class="field" />
+              </div>
+              <div>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Direct Password (Optional)</label>
+                <input id="coAdmPassIn" type="text" maxlength="50" placeholder="Blank = ADMIN_PASSWORD" class="field" />
+              </div>
+              <div class="flex items-end">
+                <button id="addCoAdmBtn" type="button" onclick="addCoAdmin()" class="w-full py-1.5 px-3 rounded-lg bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white text-xs font-bold">+ Grant Co-Admin</button>
+              </div>
+            </div>
+            <div id="coAdminsList" class="flex flex-wrap gap-1.5 pt-1"></div>
+          </div>
+
+          <!-- CREATE SHARED DEPARTMENT ID WITH CONCURRENT DEVICE LIMIT -->
+          <div class="bg-slate-950/85 border border-cyan-500/35 rounded-xl p-3.5 space-y-2.5">
+            <div>
+              <h4 class="text-xs font-extrabold text-cyan-300 uppercase tracking-wide">🏢 Create Shared Department ID &amp; User Limit</h4>
+              <p class="text-[11px] text-slate-400">दूसरे विभाग (Police Desk, DIPR, CMO Media) के लिए 1 साझा ID &amp; Password बनाएँ और <b>Max Users Limit</b> सेट करें (जैसे 3 या 4 लोग — लिमिट पूरी होने पर अगला डिवाइस लॉगिन नहीं कर पाएगा)</p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-5 gap-2">
               <div>
                 <label class="block text-[10px] text-slate-400 font-semibold mb-1">Department Name *</label>
                 <input id="deptNameIn" type="text" maxlength="60" placeholder="e.g. DIPR Media Desk" class="field" />
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 font-semibold mb-1">Login ID * (no spaces)</label>
-                <input id="deptIdIn" type="text" maxlength="58" placeholder="e.g. dipr_desk ya dipr@ciu" class="field" />
+                <input id="deptIdIn" type="text" maxlength="58" placeholder="e.g. dipr_desk" class="field" />
               </div>
               <div>
-                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Password * (min 6 chars)</label>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Password * (min 6)</label>
                 <div class="flex gap-1">
-                  <input id="deptPassIn" type="text" maxlength="50" placeholder="Strong password" class="field" />
-                  <button type="button" onclick="genDeptPassword()" title="Generate strong password" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold shrink-0">🎲</button>
+                  <input id="deptPassIn" type="text" maxlength="50" placeholder="Strong pass" class="field" />
+                  <button type="button" onclick="genDeptPassword()" title="Generate password" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold shrink-0">🎲</button>
                 </div>
               </div>
               <div>
-                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Desk / Note (Optional)</label>
+                <label class="block text-[10px] text-amber-300 font-semibold mb-1">Max Users Limit (0=∞)</label>
+                <input id="deptLimitIn" type="number" min="0" max="50" value="3" class="field font-bold text-amber-200" />
+              </div>
+              <div>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Desk Note &amp; Save</label>
                 <div class="flex gap-1">
-                  <input id="deptNotesIn" type="text" maxlength="80" placeholder="e.g. Jaipur HQ" class="field" />
+                  <input id="deptNotesIn" type="text" maxlength="80" placeholder="Jaipur HQ" class="field" />
                   <button id="createDeptBtn" type="button" onclick="createDeptAccount()" class="px-3 py-1 rounded-lg bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white text-xs font-bold whitespace-nowrap shrink-0">+ Create</button>
                 </div>
               </div>
@@ -873,7 +913,7 @@
                 <tr class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
                   <th class="py-2.5 px-3">Department &amp; Login ID</th>
                   <th class="py-2.5 px-2 text-center">Status</th>
-                  <th class="py-2.5 px-2 text-center">Live Devices</th>
+                  <th class="py-2.5 px-2 text-center">Live / Limit</th>
                   <th class="py-2.5 px-2 text-center">Logins</th>
                   <th class="py-2.5 px-2 text-center">Searches</th>
                   <th class="py-2.5 px-3">Last Active / Device &amp; IP</th>
@@ -1257,9 +1297,14 @@
     const btn = $("pwdLoginBtn");
     btn.disabled = true; btn.textContent = "Signing in...";
     try {
+      let clientId = localStorage.getItem("ciuwatch_client_id");
+      if (!clientId) {
+        clientId = "dev_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        localStorage.setItem("ciuwatch_client_id", clientId);
+      }
       const r = await fetch("/api/auth/login-password", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identifier, password })
+        body: JSON.stringify({ identifier, password, client_id: clientId })
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -1456,12 +1501,14 @@
     for (let i = 0; i < 6; i++) p += chars[Math.floor(Math.random() * chars.length)];
     $("deptPassIn").value = p;
   }
-  function showDeptHandover(deptName, loginId, pwd) {
+  function showDeptHandover(deptName, loginId, pwd, maxUsers = 0) {
+    const limLine = maxUsers > 0 ? `
+Max Active Devices: ${maxUsers}` : "";
     lastDeptHandover = `CIU Watch — Department Access
 Department: ${deptName}
 Portal: ${window.location.origin}
 Login ID: ${loginId}
-Password: ${pwd}
+Password: ${pwd}${limLine}
 
 Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     $("deptCredPreview").textContent = lastDeptHandover;
@@ -1471,17 +1518,70 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     if (!lastDeptHandover) return;
     if (navigator.clipboard) navigator.clipboard.writeText(lastDeptHandover).then(() => showToast("Login credentials copy ho gaye — ab WhatsApp/Email par share karein!", "emerald"));
   }
+  function renderCoAdmins(adminsList) {
+    const box = $("superAdminPanelBox"), listEl = $("coAdminsList");
+    if (!box || !listEl) return;
+    const isSuper = Boolean(currentUser && currentUser.is_super_admin);
+    box.classList.toggle("hidden", !isSuper);
+    if (!isSuper) return;
+    const rows = Array.isArray(adminsList) ? adminsList : [];
+    listEl.innerHTML = rows.map(a => {
+      const badge = a.is_super_admin
+        ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 text-[9px] font-extrabold">👑 MAIN SUPER ADMIN</span>'
+        : `<span class="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[9px] font-bold">🛡 CO-ADMIN (${esc(a.source)})</span>`;
+      const remBtn = a.removable
+        ? `<button data-act="coadmremove" data-val="${esc(a.email)}" title="Remove Admin access" class="ml-1 text-red-300 hover:text-white font-extrabold text-[10px]">✕</button>`
+        : "";
+      return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-100">
+        ${badge} <b>${esc(a.name)}</b> <span class="text-sky-300 text-[10px]">(${esc(a.email)})</span>${a.has_own_password ? ' <span class="text-emerald-400 text-[9px]" title="Own Password Set">🔑</span>' : ""}${remBtn}
+      </span>`;
+    }).join("");
+  }
+  async function addCoAdmin() {
+    if (!currentUser || !currentUser.is_super_admin) return;
+    const email = $("coAdmEmailIn").value.trim().toLowerCase();
+    const name = $("coAdmNameIn").value.trim();
+    const password = $("coAdmPassIn").value.trim();
+    if (!email || !email.includes("@")) return showToast("Sahi email address daalein.", "amber");
+    const btn = $("addCoAdmBtn"); btn.disabled = true; btn.textContent = "Granting...";
+    try {
+      const r = await api("/api/admin/admins", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, name, password })
+      });
+      renderCoAdmins(r.admins || []);
+      $("coAdmEmailIn").value = ""; $("coAdmNameIn").value = ""; $("coAdmPassIn").value = "";
+      showToast(`${email} ko Co-Admin access mil gaya!`, "emerald");
+      loadAdminReport();
+    } catch (e) { showToast("Add Co-Admin fail: " + e.message, "amber"); }
+    finally { btn.disabled = false; btn.textContent = "+ Grant Co-Admin"; }
+  }
+  async function removeCoAdmin(email) {
+    if (!currentUser || !currentUser.is_super_admin) return;
+    if (!confirm(`${email} se Co-Admin access hatana hai?`)) return;
+    try {
+      const r = await api("/api/admin/admins/remove", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email })
+      });
+      renderCoAdmins(r.admins || []);
+      showToast(`${email} se Co-Admin access hata diya gaya.`, "sky");
+      loadAdminReport();
+    } catch (e) { showToast("Remove fail: " + e.message, "amber"); }
+  }
   function renderAdminDepts(list, adminPwdReady = null) {
     const rows = Array.isArray(list) ? list : [];
     $("admDeptPill").textContent = rows.filter(x => !x.disabled).length;
     if (adminPwdReady !== null) {
       const p = $("admPwdStatusPill");
-      if (adminPwdReady) {
-        p.textContent = "✓ Admin Direct Password Active";
-        p.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/20 border-emerald-500/40 text-emerald-300";
-      } else {
-        p.textContent = "⚠ Render mein ADMIN_PASSWORD add karein";
-        p.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 border-amber-500/40 text-amber-200";
+      if (p) {
+        if (adminPwdReady) {
+          p.textContent = "✓ Admin Direct Password Active";
+          p.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/20 border-emerald-500/40 text-emerald-300";
+        } else {
+          p.textContent = "⚠ Render mein ADMIN_PASSWORD add karein";
+          p.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 border-amber-500/40 text-amber-200";
+        }
       }
     }
     $("admDeptBody").innerHTML = rows.map(d => {
@@ -1490,6 +1590,11 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
         : d.online
           ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>ONLINE</span>'
           : '<span class="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-bold text-[10px]">ACTIVE</span>';
+      const maxU = Number(d.max_users || 0), actS = Number(d.active_sessions || 0);
+      const isFull = maxU > 0 && actS >= maxU;
+      const limBadge = maxU > 0
+        ? `<span class="px-2 py-0.5 rounded-full font-extrabold text-[11px] border ${isFull ? "bg-red-600/30 border-red-500/60 text-red-200" : "bg-slate-800 border-slate-700 text-amber-200"}">${actS} / ${maxU}${isFull ? " FULL" : ""}</span>`
+        : `<span class="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-200 font-extrabold text-[11px]">${actS} / ∞</span>`;
       const toggleBtn = d.disabled
         ? `<button data-act="deptenable" data-val="${esc(d.id)}" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">Enable</button>`
         : `<button data-act="deptdisable" data-val="${esc(d.id)}" class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">Disable</button>`;
@@ -1500,12 +1605,13 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
           ${d.notes ? `<div class="text-[10px] text-slate-400">${esc(d.notes)}</div>` : ""}
         </td>
         <td class="py-2.5 px-2 text-center">${stBadge}</td>
-        <td class="py-2.5 px-2 text-center"><span class="px-2 py-0.5 rounded-full bg-slate-800 text-white font-extrabold text-[11px]">${d.active_sessions || 0}</span></td>
+        <td class="py-2.5 px-2 text-center whitespace-nowrap">${limBadge}</td>
         <td class="py-2.5 px-2 text-center font-bold text-slate-200">${d.login_count || 0}</td>
         <td class="py-2.5 px-2 text-center font-bold text-amber-300">${d.searches_total || 0}</td>
         <td class="py-2.5 px-3 text-[10px]"><div class="text-slate-200">${esc(d.last_active)}</div><div class="text-slate-400">${esc(d.last_device || "-")} · ${esc(d.last_ip || "-")}</div></td>
         <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
-          <button data-act="deptresetpwd" data-val="${esc(d.id)}" data-name="${esc(d.name)}" class="px-2 py-0.5 rounded bg-sky-600/25 border border-sky-500/40 text-sky-200 text-[10px] font-bold">🔑 Reset Pass</button>
+          <button data-act="deptlimit" data-val="${esc(d.id)}" data-cur="${maxU}" class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-bold">⚙ Limit</button>
+          <button data-act="deptresetpwd" data-val="${esc(d.id)}" data-name="${esc(d.name)}" class="px-2 py-0.5 rounded bg-sky-600/25 border border-sky-500/40 text-sky-200 text-[10px] font-bold">🔑 Pass</button>
           <button data-act="deptkick" data-val="${esc(d.id)}" title="Force logout all devices" class="px-2 py-0.5 rounded bg-slate-800 border border-slate-600 text-slate-200 text-[10px] font-bold">Kick All</button>
           ${toggleBtn}
           <button data-act="deptdelete" data-val="${esc(d.id)}" title="Delete ID" class="px-1.5 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300 text-[10px] font-bold">🗑</button>
@@ -1518,23 +1624,25 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     try {
       const r = await api("/api/admin/departments");
       renderAdminDepts(r.departments || [], Boolean(r.admin_password_ready));
+      renderCoAdmins(r.admins || []);
     } catch (e) { showToast("Dept list error: " + e.message, "amber"); }
   }
   async function createDeptAccount() {
     if (!currentUser || !currentUser.is_admin) return;
     const name = $("deptNameIn").value.trim(), login_id = $("deptIdIn").value.trim().toLowerCase();
     const password = $("deptPassIn").value.trim(), notes = $("deptNotesIn").value.trim();
+    const max_users = Math.max(0, Math.min(50, parseInt($("deptLimitIn").value || "3", 10) || 0));
     if (!name || !login_id || !password) return showToast("Department Name, Login ID aur Password teeno zaroori hain.", "amber");
     const btn = $("createDeptBtn"); btn.disabled = true; btn.textContent = "Saving...";
     try {
       const r = await api("/api/admin/departments", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, login_id, password, notes })
+        body: JSON.stringify({ name, login_id, password, notes, max_users })
       });
       renderAdminDepts(r.departments || []);
-      showDeptHandover(name, login_id, password);
-      $("deptNameIn").value = ""; $("deptIdIn").value = ""; $("deptPassIn").value = ""; $("deptNotesIn").value = "";
-      showToast(`Department ID '${login_id}' ban gaya!`, "emerald");
+      showDeptHandover(name, login_id, password, max_users);
+      $("deptNameIn").value = ""; $("deptIdIn").value = ""; $("deptPassIn").value = ""; $("deptNotesIn").value = ""; $("deptLimitIn").value = "3";
+      showToast(`Department ID '${login_id}' ban gaya (Max ${max_users || "∞"} users)!`, "emerald");
     } catch (e) { showToast("Create fail: " + e.message, "amber"); }
     finally { btn.disabled = false; btn.textContent = "+ Create"; }
   }
@@ -1570,7 +1678,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     $("gsNeu").textContent = gs.sheet_neu || 0;
     $("gsPending").textContent = gs.pending_count || 0;
     $("gsMetaInfo").textContent = gs.configured
-      ? `Last synced: ${gs.last_sync_ist || "-"} · Session synced: +${gs.synced_session || 0} tweets · 4 tabs: All Tweets / Positive / Negative / Neutral`
+      ? `Last synced: ${gs.last_sync_ist || "-"} · Session synced: +${gs.synced_session || 0} tweets · 5 tabs: All Archive / Positive / Negative / Neutral / News & YouTube`
       : "Render Environment में GSHEET_WEBHOOK_URL जोड़ते ही सभी ट्वीट्स ऑटोमैटिक Google Sheet में सेव होने लगेंगे।";
     const errEl = $("gsErrMsg");
     if (gs.last_err) { errEl.textContent = "⚠ " + gs.last_err; errEl.classList.remove("hidden"); }
@@ -1601,23 +1709,24 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
   }
   async function searchAdminSheet() {
     if (!currentUser || !currentUser.is_admin) return;
-    const q = $("gsSearchQ").value.trim(), dt = $("gsSearchDate").value || "", sent = $("gsSearchSent").value || "";
-    $("gsSearchCount").textContent = "Google Sheet में खोज रहे हैं...";
+    const q = $("gsSearchQ").value.trim(), dt = $("gsSearchDate").value || "", sent = $("gsSearchSent").value || "", src = $("gsSearchSrc").value || "";
+    $("gsSearchCount").textContent = "Google Sheet Archive (Tweets + News + YouTube) में खोज रहे हैं...";
     try {
-      const r = await api(`/api/admin/sheet-archive/search?q=${encodeURIComponent(q)}&date=${encodeURIComponent(dt)}&sentiment=${encodeURIComponent(sent)}`);
+      const r = await api(`/api/admin/sheet-archive/search?q=${encodeURIComponent(q)}&date=${encodeURIComponent(dt)}&sentiment=${encodeURIComponent(sent)}&source=${encodeURIComponent(src)}`);
       if (!r.configured) { $("gsSearchCount").textContent = "पहले Render Environment में GSHEET_WEBHOOK_URL सेट करें।"; return; }
       const list = r.items || [];
-      $("gsSearchCount").textContent = `Google Sheet Archive से ${list.length} tweets मिले।`;
+      $("gsSearchCount").textContent = `Google Sheet Archive से ${list.length} रिकॉर्ड मिले (Tweets + News + YouTube)।`;
       $("gsSearchBody").innerHTML = list.map(it => {
         const sc = it.sentiment === "negative" ? "bg-red-600 text-white" : (it.sentiment === "positive" ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-200");
+        const sb = SOURCE_BADGES[it.source] || SOURCE_BADGES.NEWS;
         return `<tr class="hover:bg-slate-900/60 align-top">
           <td class="py-2 px-2.5 whitespace-nowrap text-[10px] text-slate-300">${esc(it.date_ist)}<br><span class="text-slate-500">${esc(it.time_str)}</span></td>
-          <td class="py-2 px-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${sc}">${esc((it.sentiment || "").toUpperCase())}</span></td>
+          <td class="py-2 px-2 whitespace-nowrap space-y-1"><div><span class="px-1.5 py-0.5 rounded border text-[9px] font-bold ${sb.cls}">${sb.short}</span></div><div><span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${sc}">${esc((it.sentiment || "").toUpperCase())}</span></div></td>
           <td class="py-2 px-2.5 text-[11px] text-sky-300 font-semibold">${esc(it.author)}</td>
           <td class="py-2 px-2.5 text-[11px] text-slate-200 break-words max-w-md">${esc(it.text)}</td>
-          <td class="py-2 px-2 text-right whitespace-nowrap">${it.url ? `<a href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-bold">X ↗</a>` : "—"}</td>
+          <td class="py-2 px-2 text-right whitespace-nowrap">${it.url ? `<a href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-bold">Open ↗</a>` : "—"}</td>
         </tr>`;
-      }).join("") || '<tr><td colspan="5" class="py-6 text-center text-slate-500">कोई tweet नहीं मिला।</td></tr>';
+      }).join("") || '<tr><td colspan="5" class="py-6 text-center text-slate-500">कोई रिकॉर्ड नहीं मिला।</td></tr>';
     } catch (e) { $("gsSearchCount").textContent = "Search error: " + e.message; }
   }
   async function downloadSheetArchiveXlsx(onlySelectedDate = false) {
@@ -1786,7 +1895,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       $("adminReportBtn").textContent = `👥 Team (${sm.online_now || 0} online)`;
       if (d.x_pool) renderAdminXPool(d.x_pool);
       if (d.gsheet) renderAdminSheetStatus(d.gsheet);
-      if (Array.isArray(d.departments)) renderAdminDepts(d.departments);
+      if (Array.isArray(d.departments)) renderAdminDepts(d.departments, d.admin_password_ready != null ? Boolean(d.admin_password_ready) : null);
+      if (Array.isArray(d.admins)) renderCoAdmins(d.admins);
 
       // Populate user dropdown preserving selection
       const prevEm = $("admUserSelect").value;
@@ -1799,11 +1909,13 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
           : u.online
             ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>ONLINE</span>'
             : '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">OFFLINE</span>';
-        const roleTag = u.is_admin
-          ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">ADMIN</span>'
-          : (u.is_shared_dept
-              ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[9px] font-bold">🏢 DEPT${u.active_sessions > 1 ? " · " + u.active_sessions + " devices" : ""}</span>`
-              : (u.role ? `<span class="ml-1 text-[10px] text-slate-400">· ${esc(u.role)}</span>` : ""));
+        const roleTag = u.is_super_admin
+          ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 text-[9px] font-extrabold">👑 SUPER ADMIN</span>'
+          : (u.is_admin
+              ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">🛡 CO-ADMIN</span>'
+              : (u.is_shared_dept
+                  ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[9px] font-bold">🏢 DEPT${u.active_sessions > 0 ? " · " + u.active_sessions + " live" : ""}</span>`
+                  : (u.role ? `<span class="ml-1 text-[10px] text-slate-400">· ${esc(u.role)}</span>` : "")));
         const confPill = u.ai_conflicts > 0 ? `<div class="text-[9px] text-amber-400 font-bold">⚠ ${u.ai_conflicts} flag</div>` : "";
         const blockBtn = u.is_admin ? "" : (u.blocked
           ? `<button data-act="admunblock" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">Unblock</button>`
@@ -1955,11 +2067,11 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     const val = $("datePicker").value, today = latestPayload && latestPayload.today_date ? latestPayload.today_date : "";
     selectedDate = (val && val !== today) ? val : "";
     queueEvent("DATE_VIEW", selectedDate ? `Archive date: ${selectedDate}` : "Live today");
-    resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; updatePauseUI(); fetchFeed(true);
+    topNewsData = null; resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; updatePauseUI(); fetchFeed(true);
   }
   function resetToLive() {
     selectedDate = ""; $("datePicker").value = (latestPayload && latestPayload.today_date) || "";
-    resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; countdown = scanInterval || 30; updatePauseUI(); fetchFeed(true);
+    topNewsData = null; resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; countdown = scanInterval || 30; updatePauseUI(); fetchFeed(true);
   }
   function resetSubFiltersOnly() { selectedAccount = null; selectedHandle = null; selectedDistrict = null; selectedDept = null; selectedLeaderId = null; }
 
@@ -2231,7 +2343,18 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       case "admblock": adminUserAct(v, "block"); break;
       case "admunblock": adminUserAct(v, "unblock"); break;
       case "admkick": adminUserAct(v, "force_logout"); break;
-      case "deptdisable": updateDeptAccount(v, "disable"); break;
+      case "deptlimit": {
+        const curL = el.dataset.cur || "3";
+        const val = prompt(`'${v}' par maximum kitne log ek saath login kar sakte hain?\n(Number daalein jaise 3 ya 4; 0 = Unlimited)`, curL);
+        if (val !== null) {
+          const n = parseInt(val.trim(), 10);
+          if (!isNaN(n) && n >= 0 && n <= 50) updateDeptAccount(v, "set_limit", { max_users: n });
+          else showToast("0 se 50 ke beech sahi number daalein.", "amber");
+        }
+        break;
+      }
+      case "coadmremove": removeCoAdmin(v); break;
+            case "deptdisable": updateDeptAccount(v, "disable"); break;
       case "deptenable": updateDeptAccount(v, "enable"); break;
       case "deptkick": updateDeptAccount(v, "kick_all"); break;
       case "deptdelete": if (confirm(`Department ID '${v}' ko permanently delete karna hai?`)) updateDeptAccount(v, "delete"); break;
@@ -2675,7 +2798,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
   async function loadTopNews(force = false) {
     if (!currentUser) return;
     if (!topNewsData || force) {
-      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Newspaper, Web News, YouTube और X को क्रॉस-चेक करके टॉप 5 राजस्थान ख़बरें निकाली जा रही हैं...</div>';
+      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Newspaper, Web News, YouTube और X को क्रॉस-चेक करके करंट डेट की टॉप 10 राजस्थान ख़बरें निकाली जा रही हैं...</div>';
     }
     try {
       const dateParam = selectedDate ? `&date=${encodeURIComponent(selectedDate)}` : "";
@@ -2724,6 +2847,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
             <span class="px-2 py-0.5 rounded text-[10px] font-bold ${sentCls}">${esc((st.sentiment || "neutral").toUpperCase())}</span>
             <span class="px-2 py-0.5 rounded bg-slate-800 text-amber-300 text-[10px] font-semibold">${esc(st.district)}</span>
             <span class="px-2 py-0.5 rounded bg-slate-800 text-sky-300 text-[10px] font-semibold">${esc(st.department)}</span>
+            <span class="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">✓ ${esc(st.verified_date || "")}</span>
           </div>
           <span class="text-[11px] text-slate-400 font-semibold">${st.total_mentions} reports · ${st.outlet_count} outlets · ${esc(st.time_str)}</span>
         </div>
