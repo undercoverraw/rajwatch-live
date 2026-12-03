@@ -24,9 +24,40 @@ import feedparser
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from twikit import Client
+
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
+
+def _json_dumps(obj: Any) -> str:
+    if _orjson is not None:
+        return _orjson.dumps(obj, option=_orjson.OPT_NON_STR_KEYS).decode("utf-8")
+    return json.dumps(obj, ensure_ascii=False)
+
+
+def _json_dumps_bytes(obj: Any) -> bytes:
+    if _orjson is not None:
+        return _orjson.dumps(obj, option=_orjson.OPT_NON_STR_KEYS)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _json_loads(raw: Any) -> Any:
+    if _orjson is not None:
+        return _orjson.loads(raw)
+    return json.loads(raw)
+
+
+class FastJSONResponse(Response):
+    media_type = "application/json"
+
+    def render(self, content: Any) -> bytes:
+        return _json_dumps_bytes(content)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ciu")
@@ -47,7 +78,9 @@ UPSTASH_URL = os.getenv("UPSTASH_REDIS_REST_URL", "").strip().rstrip("/")
 UPSTASH_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
 GSHEET_WEBHOOK_URL = os.getenv("GSHEET_WEBHOOK_URL", "").strip()
 GSHEET_SECRET = os.getenv("GSHEET_SECRET", "").strip()
-FB_SERPER_TTL = max(600, int(os.getenv("FB_SERPER_TTL_SECONDS", "3600")))
+FB_SERPER_TTL = max(1200, int(os.getenv("FB_SERPER_TTL_SECONDS", "7200")))
+FB_SEARCH_CACHE_TTL = max(600, int(os.getenv("FB_SEARCH_CACHE_SECONDS", "3600")))
+SCRAPECREATORS_API_KEY = os.getenv("SCRAPECREATORS_API_KEY", "").strip()
 META_AD_TOKEN = os.getenv("META_AD_TOKEN", "").strip()
 META_GRAPH_VERSION = os.getenv("META_GRAPH_VERSION", "v27.0").strip() or "v27.0"
 META_AD_TTL = max(900, int(os.getenv("META_AD_TTL_SECONDS", "3600")))
@@ -80,6 +113,7 @@ ALLOWED_DOMAINS: Set[str] = {d.strip().lower().lstrip("@") for d in os.getenv("A
 
 META_KEY = "ciuwatch:meta:v1"
 AUTH_KEY = "ciuwatch:auth:v1"
+SESS_KEY_PREFIX = "ciuwatch:sess:"
 DAY_KEY_PREFIX = "ciuwatch:day:"
 AUDIT_KEY_PREFIX = "ciuwatch:audit:"
 LEGACY_STATE_KEYS = ["ciuwatch:state:v4", "ciuwatch:state:v3"]
@@ -89,7 +123,9 @@ DAY_TTL_SECONDS = (RETENTION_DAYS + 1) * 86400
 AUDIT_TTL_SECONDS = (AUDIT_RETENTION_DAYS + 1) * 86400
 SESSION_TTL_SECONDS = 7 * 86400
 STATE_DIR = Path(tempfile.gettempdir()) / "ciuwatch_store"
-BG_COLLECT_INTERVAL = max(45, int(os.getenv("BG_COLLECT_SECONDS", "60")))
+BG_COLLECT_INTERVAL = max(60, int(os.getenv("BG_COLLECT_SECONDS", "180")))
+AUTOSAVE_INTERVAL = max(45, int(os.getenv("AUTOSAVE_SECONDS", "90")))
+DASHBOARD_CACHE_TTL = max(5, int(os.getenv("DASHBOARD_CACHE_SECONDS", "20")))
 
 
 def parse_feed_env(name: str) -> List[Tuple[str, str]]:
@@ -802,7 +838,54 @@ _dirty_meta = False
 _dirty_auth = False
 _dirty_days: Set[str] = set()
 _dirty_audits: Set[str] = set()
+_dirty_sess_puts: Dict[str, Dict[str, Any]] = {}
+_dirty_sess_dels: Set[str] = set()
+_save_debounce_task: Optional[asyncio.Task] = None
 _backfill_done_dates: Set[str] = set()
+
+# Performance & Scalability Runtime State
+DATA_VERSION: int = 1
+FEED_PAYLOAD_CACHE: Dict[str, Dict[str, Any]] = {}
+UPSTASH_BATCH_SAVES: int = 0
+UPSTASH_CMDS_SAVED: int = 0
+SEM_HTTP: Optional[asyncio.Semaphore] = None
+SEM_NEWS: Optional[asyncio.Semaphore] = None
+SEM_YT: Optional[asyncio.Semaphore] = None
+SEM_GSHEET: Optional[asyncio.Semaphore] = None
+
+
+def _bump_data_version():
+    global DATA_VERSION
+    DATA_VERSION += 1
+
+
+def _get_sem(kind: str) -> asyncio.Semaphore:
+    global SEM_HTTP, SEM_NEWS, SEM_YT, SEM_GSHEET
+    if kind == "news":
+        if SEM_NEWS is None:
+            SEM_NEWS = asyncio.Semaphore(6)
+        return SEM_NEWS
+    if kind == "yt":
+        if SEM_YT is None:
+            SEM_YT = asyncio.Semaphore(4)
+        return SEM_YT
+    if kind == "gsheet":
+        if SEM_GSHEET is None:
+            SEM_GSHEET = asyncio.Semaphore(2)
+        return SEM_GSHEET
+    if SEM_HTTP is None:
+        SEM_HTTP = asyncio.Semaphore(12)
+    return SEM_HTTP
+
+
+async def _sem_get(url: str, kind: str = "http", **kwargs):
+    async with _get_sem(kind):
+        return await HTTP.get(url, **kwargs)
+
+
+async def _sem_post(url: str, kind: str = "http", **kwargs):
+    async with _get_sem(kind):
+        return await HTTP.post(url, **kwargs)
 
 
 def _recent_dates(days: int) -> List[str]:
@@ -879,6 +962,7 @@ def ingest_items(items: List[Dict[str, Any]]):
             b["daily"][it["id"]] = rec
             mark_day_dirty(d)
 
+    _bump_data_version()
     for d, b in list(DAY_STORES.items()):
         if d < min_date:
             DAY_STORES.pop(d, None)
@@ -895,6 +979,7 @@ def ingest_items(items: List[Dict[str, Any]]):
 
 
 def reevaluate_all_stores():
+    _bump_data_version()
     for d, b in DAY_STORES.items():
         changed = False
         for sub in ("tweets", "media"):
@@ -1277,13 +1362,13 @@ def build_xlsx_bytes(sheets: List[Tuple[str, List[List[Any]]]]) -> bytes:
     return buf.getvalue()
 
 
-# ---- Upstash / Local Disk Key-Value Helpers ----
+# ---- Upstash Pipeline Batching + Redis Session Store + Debounced Autosave ----
 async def _kv_get_key(key: str) -> Optional[str]:
     if UPSTASH_URL and UPSTASH_TOKEN:
         try:
-            r = await HTTP.post(UPSTASH_URL, headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"}, json=["GET", key], timeout=8)
+            r = await _sem_post(UPSTASH_URL, kind="http", headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"}, json=["GET", key], timeout=8)
             r.raise_for_status()
-            return r.json().get("result")
+            return _json_loads(r.content).get("result")
         except Exception as e:
             health_fail("Upstash DB", e)
             log.warning("Upstash GET %s fail: %s", key, e)
@@ -1298,7 +1383,7 @@ async def _kv_get_key(key: str) -> Optional[str]:
 async def _kv_set_key(key: str, val: str, ttl: int = 604800) -> bool:
     if UPSTASH_URL and UPSTASH_TOKEN:
         try:
-            r = await HTTP.post(UPSTASH_URL, headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"}, json=["SET", key, val, "EX", ttl], timeout=10)
+            r = await _sem_post(UPSTASH_URL, kind="http", headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"}, json=["SET", key, val, "EX", ttl], timeout=10)
             r.raise_for_status()
             return True
         except Exception as e:
@@ -1312,6 +1397,101 @@ async def _kv_set_key(key: str, val: str, ttl: int = 604800) -> bool:
         return True
     except Exception:
         return False
+
+
+async def _kv_del_key(key: str) -> bool:
+    if UPSTASH_URL and UPSTASH_TOKEN:
+        try:
+            r = await _sem_post(UPSTASH_URL, kind="http", headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"}, json=["DEL", key], timeout=8)
+            r.raise_for_status()
+            return True
+        except Exception as e:
+            log.warning("Upstash DEL %s fail: %s", key, e)
+            return False
+    try:
+        p = STATE_DIR / (re.sub(r"[^a-zA-Z0-9_.-]+", "_", key) + ".json")
+        if p.exists():
+            p.unlink()
+        return True
+    except Exception:
+        return False
+
+
+async def _kv_pipeline(commands: List[List[Any]]) -> bool:
+    """Sends all pending Upstash SET/DEL commands in ONE single pipelined HTTP request."""
+    global UPSTASH_BATCH_SAVES, UPSTASH_CMDS_SAVED
+    if not commands:
+        return True
+    if UPSTASH_URL and UPSTASH_TOKEN:
+        try:
+            body = _json_dumps_bytes(commands)
+            r = await _sem_post(
+                f"{UPSTASH_URL}/pipeline",
+                kind="http",
+                headers={"Authorization": f"Bearer {UPSTASH_TOKEN}", "Content-Type": "application/json"},
+                content=body,
+                timeout=14,
+            )
+            r.raise_for_status()
+            UPSTASH_BATCH_SAVES += 1
+            UPSTASH_CMDS_SAVED += max(0, len(commands) - 1)
+            return True
+        except Exception as e:
+            health_fail("Upstash DB", e)
+            log.warning("Upstash pipeline (%d cmds) fail: %s", len(commands), e)
+            return False
+    # Local disk fallback
+    ok = True
+    for cmd in commands:
+        op = str(cmd[0]).upper()
+        if op == "SET" and len(cmd) >= 3:
+            ok = (await _kv_set_key(str(cmd[1]), str(cmd[2]))) and ok
+        elif op == "DEL" and len(cmd) >= 2:
+            ok = (await _kv_del_key(str(cmd[1]))) and ok
+    return ok
+
+
+async def _redis_sess_get(tok: str) -> Optional[Dict[str, Any]]:
+    raw = await _kv_get_key(SESS_KEY_PREFIX + tok)
+    if not raw:
+        return None
+    try:
+        rec = _json_loads(raw)
+        if isinstance(rec, dict) and rec.get("expires_at", 0) > time.time():
+            return rec
+    except Exception:
+        pass
+    return None
+
+
+def _queue_sess_put(tok: str, rec: Dict[str, Any]):
+    _dirty_sess_dels.discard(tok)
+    _dirty_sess_puts[tok] = dict(rec)
+
+
+def _queue_sess_del(tok: str):
+    _dirty_sess_puts.pop(tok, None)
+    _dirty_sess_dels.add(tok)
+
+
+def schedule_save(delay: float = 4.0):
+    """Debounces rapid auth/feedback/manual writes into a single batched Upstash pipeline call."""
+    global _save_debounce_task
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _save_debounce_task is not None and not _save_debounce_task.done():
+        return
+
+    async def _runner():
+        try:
+            await asyncio.sleep(delay)
+            await save_state()
+        except Exception as e:
+            log.warning("debounced save: %s", e)
+
+    _save_debounce_task = loop.create_task(_runner())
 
 
 def _merge_legacy_blob(data: Dict[str, Any]):
@@ -1353,7 +1533,7 @@ async def load_state():
     meta_raw, auth_raw = await asyncio.gather(_kv_get_key(META_KEY), _kv_get_key(AUTH_KEY))
     if meta_raw:
         try:
-            m = json.loads(meta_raw)
+            m = _json_loads(meta_raw)
             LEARNED_LEXICON.update(m.get("learned") or {})
             ITEM_OVERRIDES.update(m.get("overrides") or {})
             if isinstance(m.get("feedback_log"), list):
@@ -1366,7 +1546,7 @@ async def load_state():
 
     if auth_raw:
         try:
-            a = json.loads(auth_raw)
+            a = _json_loads(auth_raw)
             USERS_DB.update(a.get("users") or {})
             DEPT_ACCOUNTS_DB.update(a.get("dept_accounts") or {})
             DYNAMIC_ADMINS_DB.update(a.get("dynamic_admins") or {})
@@ -1385,7 +1565,7 @@ async def load_state():
         if not raw:
             continue
         try:
-            obj = json.loads(raw)
+            obj = _json_loads(raw)
             b = _day_bucket(d)
             b["tweets"].update(obj.get("tweets") or {})
             b["media"].update(obj.get("media") or {})
@@ -1398,7 +1578,7 @@ async def load_state():
         if not raw:
             continue
         try:
-            lst = json.loads(raw)
+            lst = _json_loads(raw)
             if isinstance(lst, list):
                 AUDIT_LOGS[d] = lst[-2500:]
         except Exception as e:
@@ -1410,7 +1590,7 @@ async def load_state():
         if not raw:
             continue
         try:
-            _merge_legacy_blob(json.loads(raw))
+            _merge_legacy_blob(_json_loads(raw))
             migrated_any = True
         except Exception as e:
             log.warning("Legacy migrate fail: %s", e)
@@ -1423,7 +1603,7 @@ async def load_state():
     if migrated_any:
         mark_meta_dirty()
         await save_state(force=True)
-    log.info("Boot: %d days (%d tweets, %d media), %d users, %d active sessions",
+    log.info("Boot: %d days (%d tweets, %d media), %d users, %d cached sessions",
              len(DAY_STORES), total_tw, total_md, len(USERS_DB), len(SESSIONS_DB))
 
 
@@ -1434,7 +1614,7 @@ async def ensure_day_loaded(date_str: str):
     if not raw:
         return
     try:
-        obj = json.loads(raw)
+        obj = _json_loads(raw)
         b = _day_bucket(date_str)
         b["tweets"].update(obj.get("tweets") or {})
         b["media"].update(obj.get("media") or {})
@@ -1442,6 +1622,7 @@ async def ensure_day_loaded(date_str: str):
         for sub in ("tweets", "media"):
             for it in b[sub].values():
                 enrich_item(it)
+        _bump_data_version()
     except Exception as e:
         log.warning("On-demand day %s load fail: %s", date_str, e)
 
@@ -1453,7 +1634,7 @@ async def ensure_audit_loaded(date_str: str):
     if not raw:
         return
     try:
-        lst = json.loads(raw)
+        lst = _json_loads(raw)
         if isinstance(lst, list):
             AUDIT_LOGS[date_str] = lst[-2500:]
     except Exception:
@@ -1463,7 +1644,7 @@ async def ensure_audit_loaded(date_str: str):
 def _serialize_day_safe(b: Dict[str, Dict[str, Any]]) -> str:
     tweets, media, daily = dict(b["tweets"]), dict(b["media"]), dict(b["daily"])
     while True:
-        s = json.dumps({"tweets": tweets, "media": media, "daily": daily}, ensure_ascii=False)
+        s = _json_dumps({"tweets": tweets, "media": media, "daily": daily})
         if len(s) < 900_000 or (not tweets and not media):
             return s
         if len(media) > 120:
@@ -1478,61 +1659,78 @@ def _serialize_day_safe(b: Dict[str, Dict[str, Any]]) -> str:
 
 
 async def save_state(force: bool = False):
+    """Batches ALL dirty Upstash writes (meta, auth, sessions, days, audits) into ONE pipeline request."""
     global _dirty_meta, _dirty_auth
-    days_to_save = set(DAY_STORES.keys()) if force else set(_dirty_days)
-    audits_to_save = set(AUDIT_LOGS.keys()) if force else set(_dirty_audits)
-    save_meta, save_auth = force or _dirty_meta, force or _dirty_auth
-    if not days_to_save and not audits_to_save and not save_meta and not save_auth:
-        return
+    lock = LOCKS.setdefault("save_state_lock", asyncio.Lock())
+    async with lock:
+        days_to_save = set(DAY_STORES.keys()) if force else set(_dirty_days)
+        audits_to_save = set(AUDIT_LOGS.keys()) if force else set(_dirty_audits)
+        sess_puts = dict(_dirty_sess_puts)
+        sess_dels = set(_dirty_sess_dels)
+        save_meta, save_auth = force or _dirty_meta, force or _dirty_auth
+        if not days_to_save and not audits_to_save and not sess_puts and not sess_dels and not save_meta and not save_auth:
+            return
 
-    tasks = []
-    if save_meta:
-        _dirty_meta = False
-        meta_str = json.dumps({
-            "keywords": ACTIVE_KEYWORDS, "learned": LEARNED_LEXICON,
-            "overrides": ITEM_OVERRIDES, "feedback_log": FEEDBACK_LOG[-100:], "manual": MANUAL_STORE,
-        }, ensure_ascii=False)
-        tasks.append(_kv_set_key(META_KEY, meta_str, ttl=1209600))
-
-    if save_auth:
-        _dirty_auth = False
+        commands: List[List[Any]] = []
         now = time.time()
-        live_sessions = {k: v for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) > now}
-        auth_str = json.dumps({"users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB, "dynamic_admins": DYNAMIC_ADMINS_DB, "sessions": live_sessions}, ensure_ascii=False)
-        tasks.append(_kv_set_key(AUTH_KEY, auth_str, ttl=2592000))  # 30 days TTL for user registry
 
-    for d in list(days_to_save):
-        _dirty_days.discard(d)
-        b = DAY_STORES.get(d)
-        if b:
-            tasks.append(_kv_set_key(DAY_KEY_PREFIX + d, _serialize_day_safe(b), ttl=DAY_TTL_SECONDS))
+        if save_meta:
+            _dirty_meta = False
+            meta_str = _json_dumps({
+                "keywords": ACTIVE_KEYWORDS, "learned": LEARNED_LEXICON,
+                "overrides": ITEM_OVERRIDES, "feedback_log": FEEDBACK_LOG[-100:], "manual": MANUAL_STORE,
+            })
+            commands.append(["SET", META_KEY, meta_str, "EX", 1209600])
 
-    for d in list(audits_to_save):
-        _dirty_audits.discard(d)
-        lst = AUDIT_LOGS.get(d)
-        if lst is not None:
-            # Trim to fit well under Upstash 1MB key limit
-            trimmed = lst[-2000:]
-            s = json.dumps(trimmed, ensure_ascii=False)
-            while len(s) > 880_000 and len(trimmed) > 200:
-                trimmed = trimmed[200:]
-                s = json.dumps(trimmed, ensure_ascii=False)
-            tasks.append(_kv_set_key(AUDIT_KEY_PREFIX + d, s, ttl=AUDIT_TTL_SECONDS))
+        if save_auth:
+            _dirty_auth = False
+            live_sessions = {k: v for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) > now}
+            auth_str = _json_dumps({
+                "users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB,
+                "dynamic_admins": DYNAMIC_ADMINS_DB, "sessions": live_sessions,
+            })
+            commands.append(["SET", AUTH_KEY, auth_str, "EX", 2592000])
 
-    if tasks:
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        if UPSTASH_URL and UPSTASH_TOKEN and any(r is True for r in results):
-            tot = sum(len(b["tweets"]) + len(b["media"]) for b in DAY_STORES.values())
-            health_ok("Upstash DB", tot)
+        for tok, rec in sess_puts.items():
+            _dirty_sess_puts.pop(tok, None)
+            ttl_s = max(60, int(float(rec.get("expires_at", now + SESSION_TTL_SECONDS)) - now))
+            commands.append(["SET", SESS_KEY_PREFIX + tok, _json_dumps(rec), "EX", ttl_s])
+
+        for tok in list(sess_dels):
+            _dirty_sess_dels.discard(tok)
+            commands.append(["DEL", SESS_KEY_PREFIX + tok])
+
+        for d in list(days_to_save):
+            _dirty_days.discard(d)
+            b = DAY_STORES.get(d)
+            if b:
+                commands.append(["SET", DAY_KEY_PREFIX + d, _serialize_day_safe(b), "EX", DAY_TTL_SECONDS])
+
+        for d in list(audits_to_save):
+            _dirty_audits.discard(d)
+            lst = AUDIT_LOGS.get(d)
+            if lst is not None:
+                trimmed = lst[-2000:]
+                s = _json_dumps(trimmed)
+                while len(s) > 880_000 and len(trimmed) > 200:
+                    trimmed = trimmed[200:]
+                    s = _json_dumps(trimmed)
+                commands.append(["SET", AUDIT_KEY_PREFIX + d, s, "EX", AUDIT_TTL_SECONDS])
+
+        if commands:
+            ok = await _kv_pipeline(commands)
+            if ok and UPSTASH_URL and UPSTASH_TOKEN:
+                tot = sum(len(b["tweets"]) + len(b["media"]) for b in DAY_STORES.values())
+                health_ok(f"Upstash DB (batched {UPSTASH_BATCH_SAVES})", tot)
 
 
 async def autosave_loop():
     ticks = 0
     while True:
-        await asyncio.sleep(40)
+        await asyncio.sleep(AUTOSAVE_INTERVAL)
         ticks += 1
         try:
-            if ticks % 45 == 0:
+            if ticks % 20 == 0:
                 self_tune_lexicon()
             await save_state()
             if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
@@ -1596,10 +1794,17 @@ async def background_collector_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global HTTP
-    global X_CALL_LOCK
+    global HTTP, X_CALL_LOCK, SEM_HTTP, SEM_NEWS, SEM_YT, SEM_GSHEET
     X_CALL_LOCK = asyncio.Lock()
-    HTTP = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=True)
+    SEM_HTTP = asyncio.Semaphore(12)
+    SEM_NEWS = asyncio.Semaphore(6)
+    SEM_YT = asyncio.Semaphore(4)
+    SEM_GSHEET = asyncio.Semaphore(2)
+    HTTP = httpx.AsyncClient(
+        timeout=httpx.Timeout(10.0, connect=5.0),
+        limits=httpx.Limits(max_connections=40, max_keepalive_connections=15),
+        follow_redirects=True,
+    )
     await load_state()
     save_task = asyncio.create_task(autosave_loop())
     collect_task = asyncio.create_task(background_collector_loop())
@@ -1610,7 +1815,65 @@ async def lifespan(app: FastAPI):
     await HTTP.aclose()
 
 
-app = FastAPI(title="CIU Watch", lifespan=lifespan)
+class RateLimitMiddleware:
+    """Fast pure-ASGI sliding-window rate limiter (NAT-safe: keys authenticated users by token, guests by IP)."""
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+        self.hits: Dict[str, List[float]] = {}
+        self.last_gc = time.time()
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path") or ""
+        if not path.startswith("/api/") or path == "/api/ping":
+            await self.app(scope, receive, send)
+            return
+
+        headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in (scope.get("headers") or [])}
+        tok = (headers.get("x-session-token") or headers.get("x-clip-token") or "").strip()
+        xff = (headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        ip = xff or (scope.get("client")[0] if scope.get("client") else "unknown")
+
+        if path.startswith("/api/auth/"):
+            bucket, limit, win = f"auth:{ip}", 25, 60.0
+        elif path.endswith(".xlsx") or path == "/api/admin/x-pool/test":
+            bucket, limit, win = f"heavy:{tok[:16] if tok else ip}", 12, 60.0
+        else:
+            bucket, limit, win = f"api:{tok[:16] if tok else ip}", 90, 60.0
+
+        now = time.time()
+        if now - self.last_gc > 180:
+            self.last_gc = now
+            for k in list(self.hits):
+                if not self.hits[k] or now - self.hits[k][-1] > 120:
+                    self.hits.pop(k, None)
+
+        arr = [t for t in self.hits.get(bucket, []) if now - t < win]
+        if len(arr) >= limit:
+            retry_s = max(1, int(win - (now - arr[0])))
+            body = _json_dumps_bytes({"detail": f"Bahut zyada requests — {retry_s} second baad dobara koshish karein."})
+            await send({
+                "type": "http.response.start",
+                "status": 429,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"retry-after", str(retry_s).encode("ascii")),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        arr.append(now)
+        self.hits[bucket] = arr
+        await self.app(scope, receive, send)
+
+
+app = FastAPI(title="CIU Watch", lifespan=lifespan, default_response_class=FastJSONResponse)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -1631,17 +1894,38 @@ async def require_user(
     tok = (x_session_token or session_token or "").strip()
     if not tok:
         raise HTTPException(status_code=401, detail="login_required")
+    now_chk = time.time()
     sess = SESSIONS_DB.get(tok)
-    if not sess or sess.get("expires_at", 0) < time.time():
+    # Multi-instance & restart-proof: hydrate session directly from Redis if absent locally!
+    if not sess and UPSTASH_URL and UPSTASH_TOKEN:
+        sess = await _redis_sess_get(tok)
+        if sess:
+            SESSIONS_DB[tok] = sess
+    if not sess or sess.get("expires_at", 0) < now_chk:
         SESSIONS_DB.pop(tok, None)
+        _queue_sess_del(tok)
         raise HTTPException(status_code=401, detail="session_expired")
     em = sess["email"]
     user = USERS_DB.get(em)
+    if not user and UPSTASH_URL and UPSTASH_TOKEN:
+        # Another worker may have registered this user -> refresh auth registry once
+        raw_a = await _kv_get_key(AUTH_KEY)
+        if raw_a:
+            try:
+                a_obj = _json_loads(raw_a)
+                USERS_DB.update(a_obj.get("users") or {})
+                DEPT_ACCOUNTS_DB.update(a_obj.get("dept_accounts") or {})
+                DYNAMIC_ADMINS_DB.update(a_obj.get("dynamic_admins") or {})
+                user = USERS_DB.get(em)
+            except Exception:
+                pass
     if not user:
         raise HTTPException(status_code=401, detail="user_not_found")
     dept_rec = DEPT_ACCOUNTS_DB.get(em)
     if user.get("blocked") or (dept_rec and dept_rec.get("disabled")):
         SESSIONS_DB.pop(tok, None)
+        _queue_sess_del(tok)
+        schedule_save(2.0)
         raise HTTPException(status_code=403, detail="account_blocked")
     now_ts = time.time()
     user["last_active"] = now_ts
@@ -1718,17 +2002,19 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
             u["clip_token"] = secrets.token_urlsafe(24)
 
     tok = secrets.token_urlsafe(32)
-    SESSIONS_DB[tok] = {
+    sess_rec = {
         "email": em, "created_at": now, "last_seen": now, "expires_at": now + SESSION_TTL_SECONDS,
         "ip": ip, "device": dev, "client_id": (client_id or "")[:64],
     }
+    SESSIONS_DB[tok] = sess_rec
+    _queue_sess_put(tok, sess_rec)
     if len(SESSIONS_DB) > 1200:
         for old_t in sorted(SESSIONS_DB, key=lambda x: SESSIONS_DB[x].get("created_at", 0))[:250]:
             SESSIONS_DB.pop(old_t, None)
 
     record_user_event(em, event_name, detail, ip=ip, device=dev)
     mark_auth_dirty()
-    asyncio.create_task(save_state())
+    schedule_save(2.0)
     return {
         "token": tok,
         "user": {
@@ -1915,13 +2201,15 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
         u["login_count"] = int(u.get("login_count", 0)) + 1
 
     tok = secrets.token_urlsafe(32)
-    SESSIONS_DB[tok] = {"email": em, "created_at": now, "expires_at": now + SESSION_TTL_SECONDS, "ip": ip, "device": dev}
+    sess_rec = {"email": em, "created_at": now, "last_seen": now, "expires_at": now + SESSION_TTL_SECONDS, "ip": ip, "device": dev}
+    SESSIONS_DB[tok] = sess_rec
+    _queue_sess_put(tok, sess_rec)
     if len(SESSIONS_DB) > 1000:
         for old_t in sorted(SESSIONS_DB, key=lambda x: SESSIONS_DB[x].get("created_at", 0))[:200]:
             SESSIONS_DB.pop(old_t, None)
 
     record_user_event(em, "SIGNUP" if is_new else "LOGIN", f"{'New account created' if is_new else 'OTP verified login'} ({dev})", ip=ip, device=dev)
-    asyncio.create_task(save_state())
+    schedule_save(2.0)
     u_obj = USERS_DB.get(em) or {}
     if u_obj and not u_obj.get("clip_token"):
         u_obj["clip_token"] = secrets.token_urlsafe(24)
@@ -1944,7 +2232,7 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
     if u_rec and not u_rec.get("clip_token"):
         u_rec["clip_token"] = secrets.token_urlsafe(24)
         mark_auth_dirty()
-        asyncio.create_task(save_state())
+        schedule_save()
     out: Dict[str, Any] = {
         "authenticated": True,
         "user": {
@@ -1967,8 +2255,9 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
 @app.post("/api/auth/logout")
 async def auth_logout(user: Dict[str, Any] = Depends(require_user)):
     SESSIONS_DB.pop(user["token"], None)
+    _queue_sess_del(user["token"])
     record_user_event(user["email"], "LOGOUT", "User logged out", ip=user["ip"], device=user["device"])
-    asyncio.create_task(save_state())
+    schedule_save(2.0)
     return {"ok": True}
 
 
@@ -1986,7 +2275,7 @@ async def save_user_keywords(req: UserKeywordsReq, user: Dict[str, Any] = Depend
         return {"ok": True, "keywords": cleaned[:10], "local_only": True}
     u["keywords"] = cleaned[:10]
     mark_auth_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True, "keywords": u["keywords"]}
 
 
@@ -2024,7 +2313,7 @@ async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_use
                 by_day.pop(old_d, None)
         mark_auth_dirty()
 
-    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING", "TOP_NEWS", "FB_CLIP"}
+    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING", "TOP_NEWS", "FB_CLIP", "FB_SEARCH"}
     for ev in (req.events or [])[:25]:
         et = (ev.type or "").upper().strip()
         if et in allowed_types:
@@ -2180,6 +2469,7 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
             DEPT_ACCOUNTS_DB[em]["disabled"] = True
         for tok in [k for k, v in SESSIONS_DB.items() if v.get("email") == em]:
             SESSIONS_DB.pop(tok, None)
+            _queue_sess_del(tok)
     elif act == "unblock":
         u["blocked"] = False
         if em in DEPT_ACCOUNTS_DB:
@@ -2187,10 +2477,11 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
     elif act == "force_logout":
         for tok in [k for k, v in SESSIONS_DB.items() if v.get("email") == em]:
             SESSIONS_DB.pop(tok, None)
+            _queue_sess_del(tok)
     else:
         raise HTTPException(400, "Invalid action")
     mark_auth_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True, "email": em, "blocked": bool(u.get("blocked"))}
 
 
@@ -2261,7 +2552,7 @@ async def admin_add_coadmin(req: AddCoAdminReq, super_admin: Dict[str, Any] = De
         USERS_DB[em]["role"] = "Co-Admin"
     record_user_event(super_admin["email"], "ADMIN_GRANT", f"Granted Co-Admin to {em} ({name})", ip=super_admin["ip"], device=super_admin["device"])
     mark_auth_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True, "email": em, "admins": _list_admins()}
 
 
@@ -2277,7 +2568,7 @@ async def admin_remove_coadmin(req: RemoveCoAdminReq, super_admin: Dict[str, Any
         USERS_DB[em]["role"] = "Team Member"
     record_user_event(super_admin["email"], "ADMIN_GRANT", f"Removed Co-Admin: {em}", ip=super_admin["ip"], device=super_admin["device"])
     mark_auth_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True, "admins": _list_admins()}
 
 
@@ -2390,7 +2681,7 @@ async def admin_create_department(req: CreateDeptReq, admin: Dict[str, Any] = De
 
     record_user_event(admin["email"], "DEPT_ADMIN", f"Created Dept ID: {did} ({name}, limit={max_u or 'unlimited'})", ip=admin["ip"], device=admin["device"])
     mark_auth_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True, "login_id": did, "name": name, "max_users": max_u, "departments": _list_dept_accounts()}
 
 
@@ -2406,6 +2697,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
         toks = [k for k, v in SESSIONS_DB.items() if v.get("email") == target_id]
         for t in toks:
             SESSIONS_DB.pop(t, None)
+            _queue_sess_del(t)
         return len(toks)
 
     if act == "set_limit":
@@ -2426,6 +2718,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
                 act_toks.sort(key=lambda x: x[1])
                 for old_tk, _ in act_toks[:len(act_toks) - new_lim]:
                     SESSIONS_DB.pop(old_tk, None)
+                    _queue_sess_del(old_tk)
                     kicked += 1
         record_user_event(admin["email"], "DEPT_ADMIN", f"Set limit for {did} -> {new_lim or 'unlimited'} (kicked {kicked})", ip=admin["ip"], device=admin["device"])
     elif act == "reset_password":
@@ -2469,7 +2762,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
         raise HTTPException(400, "Invalid action")
 
     mark_auth_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True, "departments": _list_dept_accounts()}
 
 
@@ -2581,7 +2874,7 @@ async def admin_export_xlsx(
             c["calls_fail"], c["rate_limits"], c["last_used_str"], c["last_err"],
         ])
 
-    xlsx = build_xlsx_bytes([
+    xlsx = await asyncio.to_thread(build_xlsx_bytes, [
         ("Team Summary", sheet1),
         ("Activity Log", sheet2),
         ("Top Searches & Links", sheet3),
@@ -3048,7 +3341,7 @@ async def get_x_live(kw: List[str], force: bool):
             health_fail("X", e)
             return {"status": "warning", "error": f"X temporary error (purane tweets safe hain): {str(e)[:120]}"}
 
-    res = await swr(key, 45, factory, force=force, min_gap=12)
+    res = await swr(key, 120, factory, force=force, min_gap=15)
     return stored_tweets_for(kw, time.time(), include_leaders=True), res["status"], res["error"]
 
 
@@ -3066,7 +3359,7 @@ async def get_x_leaders_live(force: bool = False):
             health_fail("X Leaders", e)
             return {"status": "warning", "error": str(e)[:100]}
 
-    res = await swr("x:leaders_stream", 100, factory, force=force, min_gap=18)
+    res = await swr("x:leaders_stream", 180, factory, force=force, min_gap=25)
     rows = [t for t in all_recent_tweets(time.time(), hours_back=24) if t.get("leaders")]
     return rows, res["status"], res["error"]
 
@@ -3110,10 +3403,11 @@ async def get_news(kw: List[str], lang: str, date_window: Optional[Tuple[str, st
     async def factory():
         prev = (CACHE.get(key) or {}).get("val", [])
         try:
-            r = await HTTP.get(url, headers=HEADERS, timeout=8)
+            r = await _sem_get(url, kind="news", headers=HEADERS, timeout=8)
             r.raise_for_status()
+            parsed = await asyncio.to_thread(feedparser.parse, r.content)
             items = []
-            for e in feedparser.parse(r.content).entries[:20]:
+            for e in parsed.entries[:20]:
                 title, link = clean_text(e.get("title", "")), e.get("link", "")
                 src = e.get("source", {}).get("title", "") if isinstance(e.get("source"), dict) else ""
                 if not src and " - " in title:
@@ -3125,14 +3419,15 @@ async def get_news(kw: List[str], lang: str, date_window: Optional[Tuple[str, st
             health_fail(name, e)
             return prev
 
-    return await swr(key, 900 if date_window else 120, factory, force=force, min_gap=20)
+    return await swr(key, 900 if date_window else 180, factory, force=force, min_gap=25)
 
 
 async def _read_rss(name: str, url: str, source: str, limit: int = 12) -> List[Dict[str, Any]]:
-    r = await HTTP.get(url, headers=HEADERS, timeout=8)
+    r = await _sem_get(url, kind="news", headers=HEADERS, timeout=8)
     r.raise_for_status()
+    parsed = await asyncio.to_thread(feedparser.parse, r.content)
     out = []
-    for e in feedparser.parse(r.content).entries[:limit]:
+    for e in parsed.entries[:limit]:
         title = clean_text(e.get("title", ""))
         if "news.google.com" in url and " - " in title:
             title = title.rsplit(" - ", 1)[0].strip()
@@ -3154,7 +3449,7 @@ async def get_papers(force: bool):
                 health_fail(n, e)
                 return [i for i in prev if i["author"] == n]
         return [i for b in await asyncio.gather(*(one(n, u) for n, u in NEWSPAPER_FEEDS)) for i in b]
-    return await swr("papers", 300, factory, force=force, min_gap=30)
+    return await swr("papers", 360, factory, force=force, min_gap=45)
 
 
 async def get_extra(force: bool):
@@ -3180,10 +3475,11 @@ async def get_youtube(force: bool):
         prev = (CACHE.get("yt") or {}).get("val", [])
         async def one(name, cid):
             try:
-                r = await HTTP.get(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", headers=HEADERS, timeout=8)
+                r = await _sem_get(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", kind="yt", headers=HEADERS, timeout=8)
                 r.raise_for_status()
+                parsed = await asyncio.to_thread(feedparser.parse, r.content)
                 out = []
-                for e in feedparser.parse(r.content).entries[:8]:
+                for e in parsed.entries[:8]:
                     vid, link = str(e.get("yt_videoid", "") or ""), e.get("link", "")
                     yt_ts = parse_timestamp(e.get("published") or e.get("updated"))
                     if yt_ts is not None and (time.time() - yt_ts) > (RETENTION_DAYS * 86400):
@@ -3195,7 +3491,7 @@ async def get_youtube(force: bool):
                 health_fail(f"YT {name}", e)
                 return [i for i in prev if i["author"] == name]
         return [i for b in await asyncio.gather(*(one(n, c) for n, c in YOUTUBE_CHANNELS)) for i in b]
-    return await swr("yt", 300, factory, force=force, min_gap=30)
+    return await swr("yt", 360, factory, force=force, min_gap=45)
 
 
 async def get_tv(force: bool):
@@ -3204,7 +3500,7 @@ async def get_tv(force: bool):
         async def one(name: str, cid: str):
             vid, is_live = None, False
             try:
-                r = await HTTP.get(f"https://www.youtube.com/channel/{cid}/live", headers=YT_LIVE_HEADERS, timeout=7)
+                r = await _sem_get(f"https://www.youtube.com/channel/{cid}/live", kind="yt", headers=YT_LIVE_HEADERS, timeout=7)
                 m = re.search(r'<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})"', r.text) or re.search(r'"videoId":"([A-Za-z0-9_-]{11})"[^}]{0,300}"isLive(?:Now)?":true', r.text)
                 if m:
                     vid, is_live = m.group(1), True
@@ -3212,7 +3508,7 @@ async def get_tv(force: bool):
                 pass
             if not vid:
                 try:
-                    r2 = await HTTP.get(f"https://www.youtube.com/channel/{cid}/streams", headers=YT_LIVE_HEADERS, timeout=7)
+                    r2 = await _sem_get(f"https://www.youtube.com/channel/{cid}/streams", kind="yt", headers=YT_LIVE_HEADERS, timeout=7)
                     m_live = re.search(r'"videoId":"([A-Za-z0-9_-]{11})".{0,1800}?"(?:style|overlayStyle)":"LIVE"', r2.text)
                     if m_live:
                         vid, is_live = m_live.group(1), True
@@ -3326,7 +3622,7 @@ async def submit_feedback(req: FeedbackReq, user: Dict[str, Any] = Depends(requi
             GSHEET_SYNCED_IDS.discard(req.item_id)
             GSHEET_PENDING[req.item_id] = upd_it
     mark_meta_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {
         "status": "overridden_quarantined" if suspicious else "learned",
         "flagged": suspicious, "learned_tokens": learned_tokens[:5],
@@ -3367,7 +3663,7 @@ async def delete_learned_token(token: str, user: Dict[str, Any] = Depends(requir
     record_user_event(user["email"], "AI_FEEDBACK", f"Removed learned token: {token}", ip=user["ip"], device=user["device"])
     reevaluate_all_stores()
     mark_meta_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True}
 
 
@@ -3406,16 +3702,17 @@ async def add_manual(p: ManualPost, user: Dict[str, Any] = Depends(require_user)
     ingest_items([item])
     record_user_event(user["email"], "MANUAL_POST", f"[{plat}] {author}: {text[:100]}", ip=user["ip"], device=user["device"])
     mark_meta_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return item
 
 
 @app.delete("/api/manual/{item_id}")
 async def delete_manual(item_id: str, user: Dict[str, Any] = Depends(require_user)):
     MANUAL_STORE.pop(item_id, None)
+    _bump_data_version()
     record_user_event(user["email"], "MANUAL_POST", f"Deleted manual post {item_id}", ip=user["ip"], device=user["device"])
     mark_meta_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True}
 
 
@@ -3426,7 +3723,11 @@ async def serve_home():
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "days": sorted(DAY_STORES.keys(), reverse=True)}
+    return {
+        "ok": True, "days": sorted(DAY_STORES.keys(), reverse=True),
+        "orjson": _orjson is not None, "collector_s": BG_COLLECT_INTERVAL,
+        "dash_cache_entries": len(FEED_PAYLOAD_CACHE), "upstash_batches": UPSTASH_BATCH_SAVES,
+    }
 
 
 @app.get("/api/ping")
@@ -3516,12 +3817,59 @@ async def get_x_filter_live(filter_kw: List[str], force: bool):
     return stored_tweets_for(filter_kw, time.time(), include_leaders=False), res["status"], res["error"]
 
 
+def _slice_feed_response(base_payload: Dict[str, Any], full_items: List[Dict[str, Any]], page: int, page_size: int, is_adm: bool, x_status: str, x_error: str) -> Dict[str, Any]:
+    total_items = len(full_items)
+    total_pages = max(1, (total_items + page_size - 1) // page_size)
+    safe_page = min(max(1, page), total_pages)
+    start = (safe_page - 1) * page_size
+    end = start + page_size
+    page_items = full_items[start:end]
+    pagination = {
+        "page": safe_page,
+        "page_size": page_size,
+        "total_items": total_items,
+        "total_pages": total_pages,
+        "has_more": end < total_items,
+    }
+    # Slim payload for page > 1 (Load More button) -> saves >90% network bandwidth!
+    if safe_page > 1:
+        return {
+            "server_time": base_payload["server_time"],
+            "mode": base_payload["mode"],
+            "active_date": base_payload["active_date"],
+            "pagination": pagination,
+            "items": page_items,
+        }
+    out = dict(base_payload)
+    out["items"] = page_items
+    out["pagination"] = pagination
+    if is_adm:
+        now_ts = time.time()
+        out["x_status"] = x_status
+        out["x_error"] = x_error
+        out["sources"] = [
+            {"name": n, "ok": h["ok"], "age_s": int(now_ts - h["ts"]), "count": h["count"], "error": h["error"],
+             "last_ok_s": int(now_ts - h["last_ok"]) if h["last_ok"] else None}
+            for n, h in sorted(SOURCE_HEALTH.items())
+        ]
+        out["x_pool"] = get_x_pool_report()
+        out["gsheet"] = get_gsheet_status_local()
+        out["fb_sources"] = get_fb_sources_status()
+    else:
+        out["x_status"] = "live"
+        out["x_error"] = ""
+        out["sources"] = []
+    return out
+
+
 @app.get("/api/feed")
 async def api_feed(
     keywords: str = Query(default=""),
     live_filter: bool = Query(default=False),
     force: bool = Query(default=False),
     date: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=120, ge=20, le=500),
     user: Dict[str, Any] = Depends(require_user),
 ):
     user_kws = sanitize_keywords(keywords)
@@ -3531,6 +3879,18 @@ async def api_feed(
     date_window = validate_date(date, today_str)
     is_archive = date_window is not None and date_window[0] != today_str
     active_date, cutoff = (date_window[0] if is_archive else today_str), now_ts - 86400
+    is_adm = bool(user.get("is_admin"))
+
+    # Fast Dashboard Cache (serves 100+ concurrent users in <1ms with zero CPU recomputation!)
+    dash_key = f"{'arch' if is_archive else 'live'}:{active_date}:{'|'.join(sorted(k.lower() for k in user_kws[:8]))}"
+    dash_ttl = 180.0 if is_archive else float(DASHBOARD_CACHE_TTL)
+    if not force and not live_filter:
+        cached_ent = FEED_PAYLOAD_CACHE.get(dash_key)
+        if cached_ent and (now_ts - cached_ent["ts"] < dash_ttl) and cached_ent["ver"] == DATA_VERSION:
+            return _slice_feed_response(
+                cached_ent["base"], cached_ent["items"], page, page_size, is_adm,
+                cached_ent["x_status"], cached_ent["x_error"],
+            )
 
     # NOTE: Never overwrite global ACTIVE_KEYWORDS with an employee's personal filters!
     sheet_extra_x: List[Dict[str, Any]] = []
@@ -3570,7 +3930,6 @@ async def api_feed(
             get_news(user_kws, "en", None, True),
             get_news(user_kws, "hi", None, True),
             get_tv(False),
-            get_fb_serper(user_kws, False, ttl_override=1800),
         ]
         if GSHEET_WEBHOOK_URL:
             lf_tasks.append(gsheet_query_cached(q=user_kws[0], limit=120))
@@ -3579,9 +3938,9 @@ async def api_feed(
         news_en = lf_res[1] if isinstance(lf_res[1], list) else []
         news_hi = lf_res[2] if isinstance(lf_res[2], list) else []
         live_tv = lf_res[3] if isinstance(lf_res[3], list) else []
-        fb_serp_lf = lf_res[4] if isinstance(lf_res[4], list) else []
-        if len(lf_res) > 5 and isinstance(lf_res[5], list):
-            for gs_it in lf_res[5]:
+        fb_serp_lf = []
+        if len(lf_res) > 4 and isinstance(lf_res[4], list):
+            for gs_it in lf_res[4]:
                 if gs_it.get("source") == "X":
                     sheet_extra_x.append(gs_it)
                 else:
@@ -3599,7 +3958,7 @@ async def api_feed(
                 get_x_filter_live(user_kws, force), get_x_leaders_live(False),
                 get_news(user_kws, "en", None, force), get_news(user_kws, "hi", None, force),
                 get_papers(False), get_youtube(False), get_extra(False), get_tv(False),
-                get_fb_serper(user_kws, False, ttl_override=1800), get_meta_political_ads(False),
+                get_fb_serper(DEFAULT_KEYWORDS, False), get_meta_political_ads(False),
             )
             base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
             x_res = (x_res[0] + base_x, x_res[1], x_res[2])
@@ -3788,16 +4147,11 @@ async def api_feed(
 
     total = max(len(deduped), 1)
     pct = lambda n: round(n / total * 100, 1)  # noqa: E731
-    is_adm = bool(user.get("is_admin"))
-    sources = [{"name": n, "ok": h["ok"], "age_s": int(now_ts - h["ts"]), "count": h["count"], "error": h["error"],
-                "last_ok_s": int(now_ts - h["last_ok"]) if h["last_ok"] else None} for n, h in sorted(SOURCE_HEALTH.items())] if is_adm else []
 
-    payload = {
+    base_payload = {
         "server_time": now_ts, "updated_at": now_ist.strftime("%d %b %Y, %I:%M:%S %p IST"),
         "mode": "archive" if is_archive else "live", "active_date": active_date, "today_date": today_str,
         "saved_days": sorted(DAY_STORES.keys(), reverse=True),
-        "x_status": x_status if is_adm else "live",
-        "x_error": x_error if is_adm else "",
         "count": len(deduped),
         "learning": {"tokens": len(LEARNED_LEXICON), "overrides": len(ITEM_OVERRIDES)},
         "stats": {
@@ -3814,13 +4168,18 @@ async def api_feed(
         "districts": sorted([{"name": k, **v} for k, v in district_stats.items()], key=lambda x: (x["negative"], x["total"]), reverse=True)[:10],
         "departments": sorted([{"name": k, **v} for k, v in dept_stats.items()], key=lambda x: (x["negative"], x["total"]), reverse=True),
         "accounts": accounts_list, "handles": handles_list[:200], "leaders": leaders_list,
-        "sources": sources, "live_tv": live_tv, "items": deduped,
+        "live_tv": live_tv,
     }
-    if is_adm:
-        payload["x_pool"] = get_x_pool_report()
-        payload["gsheet"] = get_gsheet_status_local()
-        payload["fb_sources"] = get_fb_sources_status()
-    return payload
+
+    FEED_PAYLOAD_CACHE[dash_key] = {
+        "ts": now_ts, "ver": DATA_VERSION, "base": base_payload, "items": deduped,
+        "x_status": x_status, "x_error": x_error,
+    }
+    if len(FEED_PAYLOAD_CACHE) > 40:
+        for old_k in sorted(FEED_PAYLOAD_CACHE, key=lambda k: FEED_PAYLOAD_CACHE[k]["ts"])[:15]:
+            FEED_PAYLOAD_CACHE.pop(old_k, None)
+
+    return _slice_feed_response(base_payload, deduped, page, page_size, is_adm, x_status, x_error)
 
 
 
@@ -3960,7 +4319,7 @@ async def _fetch_twikit_trends() -> Tuple[List[Dict[str, Any]], List[Dict[str, A
 async def _fetch_trends24(slug: str, source_label: str) -> List[Dict[str, Any]]:
     url = f"https://trends24.in/{slug.strip('/')}/"
     try:
-        r = await HTTP.get(url, headers=HEADERS, timeout=9)
+        r = await _sem_get(url, kind="http", headers=HEADERS, timeout=9)
         if r.status_code != 200:
             return []
         body = r.text
@@ -3993,7 +4352,7 @@ async def _fetch_trends24(slug: str, source_label: str) -> List[Dict[str, Any]]:
 async def _fetch_getdaytrends(slug: str, source_label: str) -> List[Dict[str, Any]]:
     url = f"https://getdaytrends.com/{slug.strip('/')}/"
     try:
-        r = await HTTP.get(url, headers=HEADERS, timeout=9)
+        r = await _sem_get(url, kind="http", headers=HEADERS, timeout=9)
         if r.status_code != 200:
             return []
         body = r.text
@@ -4025,7 +4384,7 @@ async def _fetch_getdaytrends(slug: str, source_label: str) -> List[Dict[str, An
 async def _fetch_iamrohit_trends(slug: str, source_label: str) -> List[Dict[str, Any]]:
     url = f"https://twitter-trends.iamrohit.in/{slug.strip('/')}"
     try:
-        r = await HTTP.get(url, headers=HEADERS, timeout=9)
+        r = await _sem_get(url, kind="http", headers=HEADERS, timeout=9)
         if r.status_code != 200:
             return []
         body = r.text
@@ -4085,11 +4444,12 @@ async def _fetch_local_rj_news_topics() -> List[Dict[str, Any]]:
     q = urllib.parse.quote("राजस्थान OR जयपुर OR भजनलाल when:12h")
     url = f"https://news.google.com/rss/search?q={q}&hl=hi&gl=IN&ceid=IN:hi"
     try:
-        r = await HTTP.get(url, headers=HEADERS, timeout=8)
+        r = await _sem_get(url, kind="news", headers=HEADERS, timeout=8)
         r.raise_for_status()
+        parsed = await asyncio.to_thread(feedparser.parse, r.content)
         out = []
         seen: Set[str] = set()
-        for e in feedparser.parse(r.content).entries[:12]:
+        for e in parsed.entries[:12]:
             title = clean_text(e.get("title", ""))
             src = ""
             if " - " in title:
@@ -4358,7 +4718,7 @@ async def api_watchlist_add(req: WatchlistAddReq, user: Dict[str, Any] = Depends
         u["watchlist"] = wl
         mark_auth_dirty()
         record_user_event(user["email"], "WATCHLIST", f"Added @{h}", ip=user["ip"], device=user["device"])
-        asyncio.create_task(save_state())
+        schedule_save()
 
     items, status, err = await fetch_watchlist_handles([h], force=True)
     return {"ok": True, "handle": h, "handles": wl, "status": status if user.get("is_admin") else "live", "error": err if user.get("is_admin") else "", "fetched": len(items)}
@@ -4374,7 +4734,7 @@ async def api_watchlist_delete(handle: str, user: Dict[str, Any] = Depends(requi
     u["watchlist"] = wl
     mark_auth_dirty()
     record_user_event(user["email"], "WATCHLIST", f"Removed @{h}", ip=user["ip"], device=user["device"])
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True, "handles": wl}
 
 
@@ -4484,7 +4844,7 @@ async def flush_gsheet_queue(batch_size: int = 100) -> Dict[str, Any]:
         rows = [_tweet_to_sheet_row(GSHEET_PENDING[k]) for k in keys if k in GSHEET_PENDING]
         payload = {"action": "append", "secret": GSHEET_SECRET, "rows": rows}
         try:
-            r = await HTTP.post(GSHEET_WEBHOOK_URL, json=payload, headers={"Content-Type": "application/json"}, timeout=24)
+            r = await _sem_post(GSHEET_WEBHOOK_URL, kind="gsheet", json=payload, headers={"Content-Type": "application/json"}, timeout=24)
             r.raise_for_status()
             data = r.json()
             if not data.get("ok"):
@@ -4523,7 +4883,7 @@ async def gsheet_fetch_remote_stats() -> Dict[str, Any]:
         params = {"action": "stats"}
         if GSHEET_SECRET:
             params["secret"] = GSHEET_SECRET
-        r = await HTTP.get(GSHEET_WEBHOOK_URL, params=params, timeout=15)
+        r = await _sem_get(GSHEET_WEBHOOK_URL, kind="gsheet", params=params, timeout=15)
         r.raise_for_status()
         data = r.json()
         if data.get("ok"):
@@ -4556,7 +4916,7 @@ async def gsheet_query_rows(q: str = "", date: str = "", sentiment: str = "", so
     if GSHEET_SECRET:
         params["secret"] = GSHEET_SECRET
     try:
-        r = await HTTP.get(GSHEET_WEBHOOK_URL, params=params, timeout=18)
+        r = await _sem_get(GSHEET_WEBHOOK_URL, kind="gsheet", params=params, timeout=18)
         r.raise_for_status()
         data = r.json()
         if not data.get("ok"):
@@ -4666,7 +5026,7 @@ async def admin_sheet_export_xlsx(
     s_neu = [header] + [_to_row(it) for it in rows_items if it.get("sentiment") == "neutral"]
     s_med = [header] + [_to_row(it) for it in rows_items if it.get("source") != "X"]
 
-    xlsx = build_xlsx_bytes([
+    xlsx = await asyncio.to_thread(build_xlsx_bytes, [
         ("All Archive", s_all),
         ("Positive", s_pos),
         ("Negative", s_neg),
@@ -4711,7 +5071,7 @@ _TOPIC_CANON_GROUPS: List[Tuple[str, List[str]]] = [
     ("T:TRANSFER", ["transfer", "तबादला", "तबादले", "ias ", "ips ", "ras तबादला", "फेरबदल"]),
     ("T:ASSEMBLY", ["vidhan sabha", "assembly", "विधानसभा", "सत्र", "बिल", "विधेयक"]),
     ("T:LOCAL_POLLS", ["panchayat", "पंचायत", "निकाय चुनाव", "नगर निगम", "जिला प्रमुख", "सरपंच", "उपचुनाव", "bypoll"]),
-    ("T:FARMER", ["farmer", "kisan", "किसान", "खाद", "यूरिया", "फसल", "msp", "मंडी", "ओलावृष्टि"]),
+    ("T:FARMER", ["farmer", "kisan", "urea", "fertilizer", "dap", "किसान", "खाद", "यूरिया", "फसल", "msp", "मंडी", "ओलावृष्टि"]),
     ("T:POWER_ENERGY", ["electricity", "discom", "power cut", "solar", "बिजली", "कटौती", "डिस्कॉम", "सोलर", "ऊर्जा"]),
     ("T:HEALTH", ["hospital", "sms hospital", "doctor", "अस्पताल", "डॉक्टर", "चिकित्सा", "स्वास्थ्य", "चिरंजीवी"]),
     ("T:METRO_ROAD", ["metro", "highway", "jda", "अतिक्रमण", "बुलडोजर", "bulldozer", "मेट्रो", "हाईवे", "जेडीए", "रिंग रोड"]),
@@ -4824,40 +5184,168 @@ def _is_rj_news_item(it: Dict[str, Any]) -> bool:
     return _is_rajasthan_trend(it.get("text", "") + " " + it.get("author", ""))
 
 
-def _story_signature(it: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
-    """Returns (strong_anchors, content_tokens) normalized across Hindi + English."""
+_GENERIC_EVENT_TOPICS = {
+    "T:WEATHER", "T:ACCIDENT", "T:CRIME_MURDER", "T:PROTEST",
+    "T:COURT", "T:HEALTH", "T:TOURISM_FEST", "T:CABINET", "T:TRANSFER",
+}
+_SPECIFIC_EVENT_TOPICS = {
+    "T:PAPER_LEAK", "T:RPSC_EXAM", "T:REET_TEACHER", "T:RSSB_BHARTI",
+    "T:ERCP_WATER", "T:BUDGET_FIN", "T:ACB_CORRUPTION", "T:ASSEMBLY",
+    "T:LOCAL_POLLS", "T:FARMER", "T:POWER_ENERGY", "T:METRO_ROAD",
+}
+
+# Words too generic on Rajasthan news desks to link two unrelated stories by themselves
+_TOP10_GENERIC_WORDS = _TOP5_STOP | {
+    "bhajanlal", "sharma", "gehlot", "ashok", "sachin", "pilot", "dotasra", "diya", "kumari",
+    "vasundhara", "raje", "kirodi", "meena", "jully", "tikaram", "beniwal", "hanuman",
+    "dilawar", "madan", "rathore", "shekhawat", "bairwa", "prem", "chand", "roat", "rajkumar",
+    "modi", "rahul", "gandhi", "congress", "bjp", "rajcmo", "cmo", "police", "court", "govt",
+    "government", "sarkar", "vidhan", "sabha", "mla", "mp", "neta", "leader", "party", "worker",
+    "jaipur", "jodhpur", "udaipur", "kota", "ajmer", "bikaner", "bharatpur", "sikar", "alwar",
+    "barmer", "nagaur", "jhunjhunu", "bhilwara", "pali", "dausa", "churu", "tonk", "karauli",
+    "dholpur", "jhalawar", "banswara", "jaisalmer", "chittorgarh", "ganganagar", "hanumangarh",
+    "sawai", "madhopur", "meeting", "rally", "visit", "speech", "order", "action", "report",
+    "case", "probe", "arrest", "arrested", "accused", "death", "dead", "killed", "injured",
+    "viral", "photo", "photos", "exclusive", "special", "today", "update", "updates", "alert",
+    "भजनलाल", "शर्मा", "गहलोत", "अशोक", "सचिन", "पायलट", "डोटासरा", "दिया", "दीया", "कुमारी",
+    "वसुंधरा", "राजे", "किरोड़ी", "किरोड़ीलाल", "मीणा", "जूली", "टीकाराम", "बेनीवाल", "हनुमान",
+    "दिलावर", "मदन", "राठौड़", "शेखावत", "बैरवा", "प्रेमचंद", "रोत", "राजकुमार", "मोदी", "राहुल",
+    "कांग्रेस", "भाजपा", "बीजेपी", "पुलिस", "सरकार", "प्रशासन", "विभाग", "अधिकारी", "बैठक",
+    "दौरा", "बयान", "आदेश", "कार्रवाई", "जांच", "गिरफ्तार", "गिरफ्तारी", "आरोपी", "मौत", "घायल",
+    "जयपुर", "जोधपुर", "उदयपुर", "कोटा", "अजमेर", "बीकानेर", "भरतपुर", "सीकर", "अलवर", "बाड़मेर",
+    "नागौर", "झुंझुनू", "झुंझुनूं", "भीलवाड़ा", "पाली", "दौसा", "चूरू", "टोंक", "करौली", "धौलपुर",
+    "झालावाड़", "बांसवाड़ा", "जैसलमेर", "चित्तौड़गढ़", "गंगानगर", "हनुमानगढ़", "सवाई", "माधोपुर",
+    "राजस्थान", "नेता", "विधायक", "सांसद", "पार्टी", "रैली", "भाषण", "फैसला", "वायरल", "तस्वीर",
+}
+
+# Cross-lingual Hindi <-> English specific story keywords so Hindi Paper + English Web + X match accurately!
+_BILINGUAL_STORY_MAP: List[Tuple[str, List[str]]] = [
+    ("W:SOG", ["sog", "एसओजी"]),
+    ("W:ATS", ["ats", "एटीएस"]),
+    ("W:ACB", ["acb", "एसीबी", "anti corruption"]),
+    ("W:ED", ["enforcement directorate", "प्रवर्तन निदेशालय"]),
+    ("W:CBI", ["cbi", "सीबीआई"]),
+    ("W:JDA", ["jda", "जेडीए"]),
+    ("W:SMS_HOSP", ["sms hospital", "एसएमएस अस्पताल", "सवाई मानसिंह अस्पताल"]),
+    ("W:RPSC", ["rpsc", "आरपीएससी"]),
+    ("W:RSSB", ["rssb", "rsmssb", "कर्मचारी चयन बोर्ड"]),
+    ("W:REET", ["reet", "रीट"]),
+    ("W:RAS", ["ras exam", "ras mains", "ras pre", "आरएएस"]),
+    ("W:SI_BHARTI", ["si bharti", "sub inspector", "एसआई भर्ती", "सब इंस्पेक्टर"]),
+    ("W:PATWARI", ["patwari", "पटवारी"]),
+    ("W:CET", ["cet exam", "सीईटी"]),
+    ("W:ERCP", ["ercp", "ईआरसीपी", "pkc-ercp", "पार्वती कालीसिंध"]),
+    ("W:YAMUNA", ["yamuna", "यमुना"]),
+    ("W:METRO", ["metro", "मेट्रो"]),
+    ("W:RINGROAD", ["ring road", "रिंग रोड"]),
+    ("W:HIGHWAY", ["highway", "expressway", "हाईवे", "एक्सप्रेसवे", "nh-"]),
+    ("W:BULLDOZER", ["bulldozer", "encroachment", "बुलडोजर", "अतिक्रमण"]),
+    ("W:PAPERLEAK", ["paper leak", "paperleak", "पेपर लीक", "ओएमआर", "omr"]),
+    ("W:UREA", ["urea", "fertilizer", "खाद", "यूरिया", "डीएपी", "dap"]),
+    ("W:MSP", ["msp", "mandi", "एमएसपी", "मंडी", "न्यूनतम समर्थन मूल्य"]),
+    ("W:SOLAR", ["solar", "सोलर", "सौर ऊर्जा"]),
+    ("W:DISCOM", ["discom", "power cut", "बिजली कटौती", "डिस्कॉम"]),
+    ("W:KHATUSHAM", ["khatushyam", "khatu shyam", "खाटूश्याम", "खाटू श्याम"]),
+    ("W:PUSHKAR", ["pushkar", "पुष्कर"]),
+    ("W:RANTHAMBORE", ["ranthambore", "रणथंभौर", "tiger", "बाघ"]),
+    ("W:CHIRANJEEVI", ["chiranjeevi", "maa yojana", "चिरंजीवी", "मां योजना"]),
+    ("W:PANCHAYAT", ["panchayat", "sarpanch", "zila pramukh", "पंचायत", "सरपंच", "जिला प्रमुख"]),
+    ("W:NIGAM", ["nagar nigam", "municipal", "नगर निगम", "निकाय"]),
+    ("W:BUDGET", ["budget", "बजट"]),
+    ("W:COLDWAVE", ["cold wave", "heatwave", "sheetlahar", "शीतलहर", "लू", "पारा", "कोहरा", "fog"]),
+    ("W:RAIN_HAIL", ["rainfall", "hailstorm", "ओलावृष्टि", "ओले", "भारी बारिश", "मानसून", "monsoon"]),
+    ("W:FIRE", ["fire broke", "massive fire", "भीषण आग", "आग लगी", "अग्निकांड", "ब्लास्ट", "blast", "धमाका"]),
+    ("W:BUS_TRUCK", ["bus", "truck", "tanker", "dumper", "train", "बस", "ट्रक", "टैंकर", "डंपर", "ट्रेन"]),
+    ("W:ENCOUNTER", ["encounter", "फायरिंग", "firing", "एनकाउंटर", "मुठभेड़", "गैंगस्टर", "gangster"]),
+    ("W:BRIBE", ["bribe", "trap", "रिश्वत", "घूस", "ट्रैप"]),
+    ("W:STRIKE", ["strike", "chakka jam", "हड़ताल", "चक्का जाम", "धरना", "प्रदर्शन", "आंदोलन"]),
+    ("W:TRANSFER", ["ias", "ips", "ras", "तबादला सूची", "तबादले", "transfer list"]),
+    ("W:HIGHCOURT", ["high court", "supreme court", "हाईकोर्ट", "सुप्रीम कोर्ट"]),
+    ("W:CABINET", ["cabinet", "कैबिनेट", "मंत्रिमंडल"]),
+]
+_BILINGUAL_STORY_RX = [(code, compile_terms(terms, full=False)) for code, terms in _BILINGUAL_STORY_MAP]
+
+
+def _story_signature(it: Dict[str, Any]) -> Dict[str, Any]:
+    """Extracts cleanly separated (entities, topics, specific_words) with ZERO leader/district double-counting."""
     text = it.get("text", "")
     low = text.lower()
-    anchors: Set[str] = set()
-    tokens: Set[str] = set()
-
-    for code, rx in _TOPIC_CANON_RX:
-        if rx.search(low):
-            anchors.add(code)
-            tokens.add(code)
+    entities: Set[str] = set()
+    topics: Set[str] = set()
+    specific: Set[str] = set()
 
     for lid in (it.get("leaders") or []):
         if lid != "cmo":
-            anchors.add("L:" + lid)
-            tokens.add("L:" + lid)
+            entities.add("L:" + lid)
     dist = it.get("district", "Statewide")
     if dist and dist != "Statewide":
-        d_tok = "D:" + dist.lower()
-        tokens.add(d_tok)
-        if dist != "Jaipur":
-            anchors.add(d_tok)
+        entities.add("D:" + dist.lower())
+
+    for code, rx in _TOPIC_CANON_RX:
+        if rx.search(low):
+            topics.add(code)
+
+    for wcode, rx in _BILINGUAL_STORY_RX:
+        if rx.search(low):
+            specific.add(wcode)
 
     cleaned = re.sub(r"https?://\S+|[@#]\w+", " ", low)
     for w in re.findall(r"[a-z]{3,}|[\u0900-\u097F]{2,}", cleaned):
-        if w in _TOP5_STOP or len(w) > 26:
+        if w in _TOP10_GENERIC_WORDS or len(w) > 26:
             continue
-        grp = _ALIAS_LOOKUP.get(compact_text(w))
-        canon = "A:" + compact_text(grp[0]) if grp else w
-        tokens.add(canon)
-        if len(w) >= 5 or grp:
-            anchors.add(canon)
+        # Normalize simple Hindi/English plurals & suffixes lightly
+        if not DEVANAGARI.search(w) and len(w) >= 5 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        specific.add(w)
 
-    return anchors, tokens
+    # Also capture distinctive 2+ digit numbers (e.g., NH-48, 2000 posts, ₹500 crore) excluding years 2024-2027
+    for num in re.findall(r"\b\d{2,6}\b", cleaned):
+        if num not in ("2024", "2025", "2026", "2027", "10", "12", "18", "24"):
+            specific.add("N:" + num)
+
+    return {"entities": entities, "topics": topics, "specific": specific}
+
+
+def _same_story_score(seed_sig: Dict[str, Any], cand_sig: Dict[str, Any]) -> float:
+    """
+    Returns > 0 ONLY when candidate is genuinely about the SAME news event as seed.
+    Prevents unrelated stories about the same leader or district from ever mixing!
+    """
+    s_spec, c_spec = seed_sig["specific"], cand_sig["specific"]
+    s_top, c_top = seed_sig["topics"], cand_sig["topics"]
+    s_ent, c_ent = seed_sig["entities"], cand_sig["entities"]
+
+    shared_spec = s_spec & c_spec
+    shared_top = s_top & c_top
+    shared_ent = s_ent & c_ent
+    non_jaipur_ent = {e for e in shared_ent if e != "D:jaipur"}
+
+    n_spec = len(shared_spec)
+    min_spec = max(1, min(len(s_spec), len(c_spec)))
+    spec_overlap = n_spec / min_spec
+    spec_jaccard = n_spec / max(1, len(s_spec | c_spec))
+
+    # Case 1: Strong specific-word overlap (at least 3 shared specific words, OR 2+ with good overlap ratio)
+    if n_spec >= 3 and spec_overlap >= 0.25:
+        return 10.0 + n_spec * 3.0 + len(shared_top) * 2.0 + len(shared_ent) * 1.5 + spec_jaccard * 5.0
+    if n_spec >= 2 and (spec_jaccard >= 0.16 or spec_overlap >= 0.34 or len(shared_top) >= 1 or len(non_jaipur_ent) >= 1):
+        return 7.0 + n_spec * 2.5 + len(shared_top) * 2.0 + len(shared_ent) * 1.5 + spec_jaccard * 4.0
+
+    # Case 2: Very specific canonical Rajasthan event topic (e.g., PAPER_LEAK, ERCP, RPSC, REET, ACB) + at least 1 shared specific word OR non-Jaipur entity
+    shared_specific_topics = shared_top & _SPECIFIC_EVENT_TOPICS
+    if shared_specific_topics and (n_spec >= 1 or (len(shared_specific_topics) >= 2 and len(shared_ent) >= 1)):
+        return 6.0 + len(shared_specific_topics) * 2.5 + n_spec * 2.5 + len(non_jaipur_ent) * 1.5
+
+    # Case 3: Cross-lingual strong keyword (W:...) + 2 shared entities (e.g. same leader + same non-Jaipur district)
+    shared_bilingual = [t for t in shared_spec if t.startswith("W:")]
+    if shared_bilingual and len(non_jaipur_ent) >= 2:
+        return 6.0 + len(shared_bilingual) * 2.5 + len(non_jaipur_ent) * 1.5
+
+    # Case 4: Generic topic (CRIME, ACCIDENT, WEATHER, PROTEST, COURT, HEALTH) -> MUST also share at least 1 specific word AND 1 entity (never match two random crimes/accidents!)
+    if shared_top and n_spec >= 1 and len(non_jaipur_ent) >= 1:
+        return 5.0 + n_spec * 2.5 + len(non_jaipur_ent) * 1.5
+
+    return 0.0
 
 
 def _story_search_term(cluster: Dict[str, Any], headline: str) -> str:
@@ -4872,8 +5360,9 @@ def _story_search_term(cluster: Dict[str, Any], headline: str) -> str:
 
 def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str = "", is_archive: bool = False) -> Dict[str, Any]:
     """
-    Identifies Rajasthan's Top 10 Double-Verified Current-Date Stories when covered
-    across multiple platforms (Paper, Web News, YouTube, X) on active_date.
+    Identifies Rajasthan's Top 10 Double-Verified Current-Date Stories using strict
+    anchor-centric clustering so Paper, Web News, YouTube & X inside every card
+    are strictly verified to be about the EXACT same news event.
     """
     now_ts = time.time()
     if not active_date:
@@ -4884,80 +5373,91 @@ def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str =
         if _is_rj_news_item(it) and _is_verified_current_item(it, active_date, now_ts, is_archive)
     ]
 
+    # Seed clusters with Paper -> Web News -> YouTube -> X so mainstream headlines anchor every story
     plat_order = {"Paper": 0, "Web News": 1, "YouTube": 2, "X": 3}
     ordered = sorted(verified_rj, key=lambda x: (plat_order.get(_platform_bucket(x.get("source", "")), 4), -float(x.get("ts", 0))))
 
+    sig_cache: Dict[str, Dict[str, Any]] = {}
+    for it in ordered:
+        sig_cache[it["id"]] = _story_signature(it)
+
     clusters: List[Dict[str, Any]] = []
     for it in ordered:
-        anchors, tokens = _story_signature(it)
-        if not tokens:
+        sig = sig_cache[it["id"]]
+        if not sig["specific"] and not sig["topics"]:
             continue
+
         best_c = None
         best_score = 0.0
         for cl in clusters:
-            shared_tok = tokens & cl["tokens"]
-            if not shared_tok:
-                continue
-            shared_anc = anchors & cl["anchors"]
-            non_leader_shared = [t for t in shared_tok if not t.startswith("L:") and t != "D:jaipur"]
-            jaccard = len(shared_tok) / max(1, len(tokens | cl["tokens"]))
-            matched = (
-                len(non_leader_shared) >= 2
-                or (len(non_leader_shared) >= 1 and len(shared_anc) >= 2)
-                or (len(shared_tok) >= 2 and jaccard >= 0.22)
-            )
-            if matched:
-                sc = len(shared_anc) * 2.0 + len(non_leader_shared) * 1.5 + jaccard * 3.0
-                if sc > best_score:
-                    best_score = sc
-                    best_c = cl
+            # Strict anchor-centric comparison against the cluster's FIXED seed signature (zero drift!)
+            sc = _same_story_score(cl["seed_sig"], sig)
+            if sc > best_score:
+                best_score = sc
+                best_c = cl
 
         plat = _platform_bucket(it.get("source", ""))
         if best_c is None:
             clusters.append({
-                "items": [it],
-                "anchors": set(anchors),
-                "tokens": set(tokens),
-                "platforms": {plat: [it]},
-                "outlets": {it.get("author", "")},
+                "seed": it,
+                "seed_sig": sig,
+                "items": [(it, 99.0)],
+                "platforms": {plat: [(it, 99.0)]},
                 "latest_ts": float(it.get("ts", 0)),
             })
         else:
-            best_c["items"].append(it)
-            best_c["platforms"].setdefault(plat, []).append(it)
-            best_c["outlets"].add(it.get("author", ""))
+            best_c["items"].append((it, best_score))
+            best_c["platforms"].setdefault(plat, []).append((it, best_score))
             best_c["latest_ts"] = max(best_c["latest_ts"], float(it.get("ts", 0)))
-            if len(best_c["items"]) <= 6:
-                best_c["anchors"] |= (anchors & best_c["anchors"])
-                best_c["tokens"] |= set(list(tokens)[:6])
 
     ALL_4 = ["Paper", "Web News", "YouTube", "X"]
 
-    def _build_story(cl: Dict[str, Any]) -> Dict[str, Any]:
-        plats_present = [p for p in ALL_4 if p in cl["platforms"]]
-        plats_missing = [p for p in ALL_4 if p not in cl["platforms"]]
+    def _build_story(cl: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        # Pick lead headline item: prefer Paper > Web News > YouTube > X (cluster seed already follows this order)
+        rep_item = cl["seed"]
+        rep_sig = cl["seed_sig"]
+        headline = rep_item.get("text", "")[:175]
+
+        # Re-verify every item in the cluster directly against the chosen headline item!
+        verified_items: List[Dict[str, Any]] = []
+        verified_plats: Dict[str, List[Tuple[Dict[str, Any], float]]] = {}
+        for it, _ in cl["items"]:
+            if it["id"] == rep_item["id"]:
+                sim = 100.0
+            else:
+                sim = _same_story_score(rep_sig, sig_cache[it["id"]])
+                if sim <= 0.0:
+                    continue
+            verified_items.append(it)
+            p = _platform_bucket(it.get("source", ""))
+            verified_plats.setdefault(p, []).append((it, sim))
+
+        if not verified_items:
+            return None
+
+        plats_present = [p for p in ALL_4 if p in verified_plats]
+        plats_missing = [p for p in ALL_4 if p not in verified_plats]
         p_cnt = len(plats_present)
-        media_cnt = sum(1 for p in ("Paper", "Web News", "YouTube") if p in cl["platforms"])
+        media_cnt = sum(1 for p in ("Paper", "Web News", "YouTube") if p in verified_plats)
+        outlets = {x.get("author", "") for x in verified_items if x.get("author")}
 
-        rep_item = None
-        for pref in ("Paper", "Web News", "YouTube", "X"):
-            if pref in cl["platforms"]:
-                rep_item = sorted(cl["platforms"][pref], key=lambda x: x.get("ts", 0), reverse=True)[0]
-                break
-        headline = (rep_item or cl["items"][0]).get("text", "")[:175]
-
-        pos = sum(1 for x in cl["items"] if x.get("sentiment") == "positive")
-        neg = sum(1 for x in cl["items"] if x.get("sentiment") == "negative")
-        neu = sum(1 for x in cl["items"] if x.get("sentiment") == "neutral")
+        pos = sum(1 for x in verified_items if x.get("sentiment") == "positive")
+        neg = sum(1 for x in verified_items if x.get("sentiment") == "negative")
+        neu = sum(1 for x in verified_items if x.get("sentiment") == "neutral")
         dom_sent = "negative" if neg > max(pos, neu) else ("positive" if pos > max(neg, neu) else "neutral")
 
+        # For each platform, pick the evidence item with the HIGHEST similarity to the headline first!
         evidence = []
         for p in plats_present:
-            top_p = sorted(cl["platforms"][p], key=lambda x: (x.get("likes", 0) + x.get("retweets", 0), x.get("ts", 0)), reverse=True)[0]
+            top_p, _sim = sorted(
+                verified_plats[p],
+                key=lambda pair: (round(pair[1], 1), pair[0].get("likes", 0) + pair[0].get("retweets", 0), pair[0].get("ts", 0)),
+                reverse=True,
+            )[0]
             evidence.append({
                 "platform": p,
                 "author": top_p.get("author", p),
-                "text": top_p.get("text", "")[:140],
+                "text": top_p.get("text", "")[:145],
                 "url": top_p.get("url", ""),
                 "date_ist": top_p.get("date_ist", active_date),
                 "time_str": top_p.get("time_str", ""),
@@ -4966,7 +5466,7 @@ def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str =
 
         dist_counts: Dict[str, int] = {}
         dept_counts: Dict[str, int] = {}
-        for x in cl["items"]:
+        for x in verified_items:
             if x.get("district") and x["district"] != "Statewide":
                 dist_counts[x["district"]] = dist_counts.get(x["district"], 0) + 1
             if x.get("department") and x["department"] != "General / Admin":
@@ -4974,9 +5474,10 @@ def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str =
         top_dist = max(dist_counts, key=dist_counts.get) if dist_counts else "Rajasthan"
         top_dept = max(dept_counts, key=dept_counts.get) if dept_counts else "State News"
 
-        age_h = max(0.0, (now_ts - cl["latest_ts"]) / 3600.0)
+        latest_ts = max(float(x.get("ts", 0)) for x in verified_items)
+        age_h = max(0.0, (now_ts - latest_ts) / 3600.0)
         recency_bonus = max(0.0, 24.0 - age_h)
-        score = (p_cnt * 130.0) + (media_cnt * 45.0) + (len(cl["outlets"]) * 12.0) + min(len(cl["items"]), 25) * 2.0 + recency_bonus
+        score = (p_cnt * 135.0) + (media_cnt * 45.0) + (len(outlets) * 14.0) + min(len(verified_items), 25) * 2.0 + recency_bonus
 
         tier = (
             "ALL 4 PLATFORMS 🔥" if p_cnt == 4 else
@@ -4993,26 +5494,38 @@ def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str =
             "missing_platforms": plats_missing,
             "headline": headline,
             "search_query": _story_search_term(cl, headline),
-            "total_mentions": len(cl["items"]),
-            "outlet_count": len(cl["outlets"]),
-            "outlets": sorted(o for o in cl["outlets"] if o)[:6],
+            "total_mentions": len(verified_items),
+            "outlet_count": len(outlets),
+            "outlets": sorted(outlets)[:6],
             "district": top_dist,
             "department": top_dept,
             "positive": pos, "negative": neg, "neutral": neu, "sentiment": dom_sent,
-            "latest_ts": cl["latest_ts"],
-            "time_str": datetime.fromtimestamp(cl["latest_ts"], tz=IST).strftime("%I:%M %p"),
+            "latest_ts": latest_ts,
+            "time_str": datetime.fromtimestamp(latest_ts, tz=IST).strftime("%I:%M %p"),
             "evidence": evidence,
         }
 
-    built = [_build_story(c) for c in clusters]
-    # Tier 1: Covered across 3 or 4 platforms (Paper / Web News / YouTube / X)
+    built = [st for st in (_build_story(c) for c in clusters) if st is not None]
+    # Tier 1: Same story verified across 3 or 4 platforms (Paper / Web News / YouTube / X)
     tier_high = sorted([s for s in built if s["platform_count"] >= 3], key=lambda x: x["score"], reverse=True)
-    # Tier 2: Covered across 2 platforms including at least 1 mainstream media (Paper/Web/YT)
+    # Tier 2: Same story verified across 2 platforms including at least 1 mainstream media (Paper/Web/YT)
     tier_med = sorted([s for s in built if s["platform_count"] == 2 and s["media_count"] >= 1 and s["total_mentions"] >= 2], key=lambda x: x["score"], reverse=True)
-    # Tier 3: Multiple distinct news/media outlets on same date (never single-tweet X noise!)
+    # Tier 3: Same story covered by 2+ distinct news outlets on the same date
     tier_media = sorted([s for s in built if s["platform_count"] == 1 and s["media_count"] >= 1 and s["outlet_count"] >= 2], key=lambda x: x["score"], reverse=True)
-
+    # Tier 4 fallback: top fresh mainstream Paper/Web headlines if fewer than 10 cross-matched stories exist today
     chosen = (tier_high + tier_med + tier_media)[:10]
+    if len(chosen) < 10:
+        used_hl = {s["headline"] for s in chosen}
+        singles = sorted(
+            [s for s in built if s["media_count"] >= 1 and s["headline"] not in used_hl],
+            key=lambda x: (x["platform_count"], x["latest_ts"]), reverse=True,
+        )
+        for s in singles:
+            s["tier"] = "LATEST MEDIA"
+            chosen.append(s)
+            if len(chosen) >= 10:
+                break
+
     for i, st in enumerate(chosen, start=1):
         st["rank"] = i
 
@@ -5090,6 +5603,7 @@ def get_fb_sources_status() -> Dict[str, Any]:
         "serper_keys_count": len(s_keys),
         "serper_calls_session": SERPER_CALLS_SESSION,
         "serper_ttl_min": int(FB_SERPER_TTL / 60),
+        "scrapecreators_configured": bool(SCRAPECREATORS_API_KEY),
         "meta_ads_configured": bool(META_AD_TOKEN),
         "rss_fb_configured": any(n.upper().startswith(("FB:", "IG:")) for n, _ in EXTRA_FEEDS),
         "clipper_ready": True,
@@ -5158,8 +5672,8 @@ async def get_fb_serper(kw: List[str], force: bool = False, ttl_override: Option
             idx = (SERPER_KEY_TURN + step) % n
             api_key = keys[idx]
             try:
-                r = await HTTP.post(
-                    "https://google.serper.dev/search",
+                r = await _sem_post(
+                    "https://google.serper.dev/search", kind="http",
                     headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
                     json={"q": q, "gl": "in", "hl": "hi", "tbs": "qdr:d", "num": 20},
                     timeout=12,
@@ -5243,7 +5757,7 @@ async def get_meta_political_ads(force: bool = False) -> List[Dict[str, Any]]:
             "fields": "id,page_name,ad_creative_bodies,ad_creative_link_titles,ad_snapshot_url,ad_delivery_start_time,spend,impressions,currency,bylines,publisher_platforms",
         }
         try:
-            r = await HTTP.get(url, params=params, timeout=14)
+            r = await _sem_get(url, kind="http", params=params, timeout=14)
             if r.status_code != 200:
                 err_txt = r.text[:160]
                 health_fail("Meta Political Ads", f"HTTP {r.status_code}: {err_txt}")
@@ -5329,7 +5843,7 @@ async def rotate_clip_token(user: Dict[str, Any] = Depends(require_user)):
         raise HTTPException(401, "user_not_found")
     u["clip_token"] = secrets.token_urlsafe(24)
     mark_auth_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {"ok": True, "clip_token": u["clip_token"]}
 
 
@@ -5370,9 +5884,262 @@ async def fb_clip_post(req: FbClipReq, user: Dict[str, Any] = Depends(require_cl
     ingest_items([item])
     record_user_event(user["email"], "FB_CLIP", f"[{plat}] {author}: {text[:110]}", ip=user["ip"], device=user["device"])
     mark_meta_dirty()
-    asyncio.create_task(save_state())
+    schedule_save()
     return {
         "ok": True, "id": item["id"], "sentiment": item["sentiment"],
         "risk": item["risk"], "district": item["district"], "department": item["department"],
         "message": f"CIU Watch mein save ho gaya ({item['sentiment'].upper()})!",
+    }
+
+
+
+# ============================================================================
+# DEDICATED FACEBOOK KEYWORD SEARCH ENGINE (/api/fb/search)
+#   - Engine 1: Serper.dev Google Indexing (site:facebook.com — 2,500 FREE searches, no card!)
+#               Supports All FB / Posts & Pages / Public Groups / Reels & Videos + 24h/7d/30d window
+#   - Engine 2: ScrapeCreators (/v1/facebook/search/videos — 100 FREE credits, real-time FB Videos & Reels)
+#   - Fallback: Local/Upstash + Google Sheet archived FB/IG posts + Direct Facebook search URL
+# ============================================================================
+def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool = True) -> str:
+    variants = expand_keyword_variants(query, include_bilingual=True, max_variants=3)
+    if not variants:
+        variants = [query.strip()]
+    terms = " OR ".join(_fmt_x_term(v) for v in variants[:3])
+    sc = (scope or "all").strip().lower()
+    if sc == "groups":
+        site_q = "site:facebook.com/groups"
+    elif sc == "reels":
+        site_q = "(site:facebook.com/reel OR site:facebook.com/watch OR site:facebook.com/videos)"
+    elif sc == "posts":
+        site_q = "(site:facebook.com/*/posts OR site:facebook.com/permalink.php OR site:facebook.com/photo OR site:facebook.com/story.php)"
+    else:
+        site_q = "site:facebook.com"
+    geo = " Rajasthan" if (rajasthan_only and "rajasthan" not in query.lower() and "राजस्थान" not in query) else ""
+    return f"{site_q} ({terms}){geo}"
+
+
+async def _fb_search_serper_direct(query: str, scope: str = "all", window: str = "7d", rajasthan_only: bool = True, force: bool = False) -> Tuple[List[Dict[str, Any]], str]:
+    global SERPER_CALLS_SESSION, SERPER_KEY_TURN
+    keys = get_serper_keys()
+    if not keys:
+        return [], "SERPER_API_KEY not set"
+    tbs_map = {"24h": "qdr:d", "7d": "qdr:w", "30d": "qdr:m", "any": ""}
+    tbs = tbs_map.get((window or "7d").lower(), "qdr:w")
+    q_str = _build_fb_serper_query(query, scope=scope, rajasthan_only=rajasthan_only)
+    cache_key = f"fb_kw_serp:{q_str.lower()}:{tbs}"
+
+    async def factory():
+        global SERPER_CALLS_SESSION, SERPER_KEY_TURN
+        n = len(keys)
+        last_err = ""
+        for step in range(n):
+            idx = (SERPER_KEY_TURN + step) % n
+            api_key = keys[idx]
+            try:
+                body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": "hi", "num": 20}
+                if tbs:
+                    body["tbs"] = tbs
+                r = await _sem_post(
+                    "https://google.serper.dev/search", kind="http",
+                    headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+                    json=body,
+                    timeout=12,
+                )
+                if r.status_code in (401, 402, 403, 429):
+                    last_err = f"Serper HTTP {r.status_code}: {r.text[:100]}"
+                    continue
+                r.raise_for_status()
+                data = _json_loads(r.content)
+                SERPER_CALLS_SESSION += 1
+                SERPER_KEY_TURN = (idx + 1) % n
+                items: List[Dict[str, Any]] = []
+                for row in (data.get("organic") or [])[:20]:
+                    link = safe_url(row.get("link", ""))
+                    if not link or "facebook.com" not in link.lower():
+                        continue
+                    title = clean_text(row.get("title", ""))
+                    snippet = clean_text(row.get("snippet", ""))
+                    author = _extract_fb_author(title, link)
+                    body_txt = snippet if len(snippet) >= 20 else title
+                    if title and snippet and title.lower()[:25] not in snippet.lower():
+                        clean_title = re.sub(r"\s*[-|–—]\s*Facebook.*$", "", title, flags=re.I).strip()
+                        body_txt = f"{clean_title} — {snippet}" if len(clean_title) < 95 else snippet
+                    if not body_txt or len(body_txt) < 10:
+                        continue
+                    ts = _parse_relative_date(row.get("date", ""))
+                    it = build_item(
+                        id_=f"fbs_{hid(link)}", source="FACEBOOK", author=author,
+                        text=body_txt[:750], url=link, ts=ts,
+                    )
+                    it["fb_kind"] = "serper"
+                    if "/groups/" in link.lower():
+                        it["fb_sub"] = "group"
+                    elif "/reel/" in link.lower() or "/watch" in link.lower() or "/videos/" in link.lower():
+                        it["fb_sub"] = "reel"
+                    else:
+                        it["fb_sub"] = "post"
+                    items.append(it)
+                health_ok(f"FB Keyword Search ({SERPER_CALLS_SESSION} used)", len(items))
+                return {"items": items, "err": ""}
+            except Exception as e:
+                last_err = str(e)[:120]
+        health_fail("FB Keyword Search", last_err or "Serper error")
+        return {"items": [], "err": last_err or "Serper request failed"}
+
+    res = await swr(cache_key, FB_SEARCH_CACHE_TTL, factory, force=force, min_gap=60)
+    return res.get("items", []), res.get("err", "")
+
+
+async def _fb_search_scrapecreators_videos(query: str, rajasthan_only: bool = True, force: bool = False) -> Tuple[List[Dict[str, Any]], str]:
+    """Optional real-time public Facebook Videos & Reels keyword search via ScrapeCreators API (100 free credits)."""
+    if not SCRAPECREATORS_API_KEY:
+        return [], ""
+    q_text = query.strip()
+    if rajasthan_only and "rajasthan" not in q_text.lower() and "राजस्थान" not in q_text:
+        q_text = f"{q_text} Rajasthan"
+    cache_key = f"fb_kw_sc:{q_text.lower()}"
+
+    async def factory():
+        try:
+            r = await _sem_get(
+                "https://api.scrapecreators.com/v1/facebook/search/videos", kind="http",
+                headers={"x-api-key": SCRAPECREATORS_API_KEY, "Content-Type": "application/json"},
+                params={"query": q_text},
+                timeout=16,
+            )
+            if r.status_code != 200:
+                err_s = f"ScrapeCreators HTTP {r.status_code}: {r.text[:100]}"
+                health_fail("FB Reels API", err_s)
+                return {"items": [], "err": err_s}
+            data = _json_loads(r.content)
+            raw_list = data if isinstance(data, list) else (data.get("videos") or data.get("data") or data.get("results") or [])
+            items: List[Dict[str, Any]] = []
+            for row in raw_list[:20]:
+                if not isinstance(row, dict):
+                    continue
+                link = safe_url(str(row.get("url") or row.get("permalink") or row.get("link") or ""))
+                title = clean_text(str(row.get("title") or row.get("name") or ""))
+                desc = clean_text(str(row.get("description") or row.get("text") or row.get("caption") or ""))
+                body_txt = desc if len(desc) >= 15 else (title or desc)
+                if title and desc and title.lower()[:25] not in desc.lower():
+                    body_txt = f"{title} — {desc}"
+                if not body_txt:
+                    continue
+                author_obj = row.get("author") or row.get("owner") or row.get("channel")
+                if isinstance(author_obj, dict):
+                    author = clean_text(str(author_obj.get("name") or author_obj.get("username") or "Facebook Video"))
+                else:
+                    author = clean_text(str(author_obj or row.get("page_name") or _extract_fb_author(title, link)))
+                vid_id = str(row.get("id") or row.get("video_id") or "")
+                ts = parse_timestamp(row.get("creation_time") or row.get("published_at") or row.get("date") or row.get("timestamp"))
+                likes = int(row.get("likes") or row.get("reactions_count") or row.get("reaction_count") or 0)
+                shares = int(row.get("shares") or row.get("shares_count") or 0)
+                it = build_item(
+                    id_=f"fbsc_{vid_id or hid(link or body_txt[:60])}",
+                    source="FACEBOOK", author=author or "Facebook Video",
+                    text=body_txt[:750], url=link, ts=ts, likes=likes, retweets=shares,
+                )
+                it["fb_kind"] = "reels_api"
+                it["fb_sub"] = "reel"
+                items.append(it)
+            health_ok("FB Reels API", len(items))
+            return {"items": items, "err": ""}
+        except Exception as e:
+            health_fail("FB Reels API", e)
+            return {"items": [], "err": str(e)[:120]}
+
+    res = await swr(cache_key, FB_SEARCH_CACHE_TTL, factory, force=force, min_gap=60)
+    return res.get("items", []), res.get("err", "")
+
+
+@app.get("/api/fb/search")
+async def api_fb_keyword_search(
+    q: str = Query(..., min_length=2, max_length=80),
+    scope: str = Query(default="all"),
+    window: str = Query(default="7d"),
+    rajasthan_only: bool = Query(default=True),
+    force: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    query_clean = clean_text(q)[:80]
+    if len(query_clean) < 2:
+        raise HTTPException(400, "Kam se kam 2 letters ka keyword daalein.")
+    sc = (scope or "all").strip().lower()
+    if sc not in ("all", "posts", "groups", "reels"):
+        sc = "all"
+    win = (window or "7d").strip().lower()
+    if win not in ("24h", "7d", "30d", "any"):
+        win = "7d"
+
+    serper_on = bool(get_serper_keys())
+    sc_on = bool(SCRAPECREATORS_API_KEY)
+    tasks: List[Awaitable[Any]] = []
+    if serper_on:
+        tasks.append(_fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force))
+    if sc_on and sc in ("all", "reels"):
+        tasks.append(_fb_search_scrapecreators_videos(query_clean, rajasthan_only=rajasthan_only, force=force))
+
+    live_items: List[Dict[str, Any]] = []
+    engines_used: List[str] = []
+    errors: List[str] = []
+
+    if tasks:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for idx_r, res in enumerate(results):
+            if isinstance(res, tuple):
+                its, err = res
+                if its:
+                    live_items.extend(its)
+                    engines_used.append("Serper Google FB" if (serper_on and idx_r == 0) else "ScrapeCreators FB Reels")
+                if err:
+                    errors.append(err)
+
+    if live_items:
+        ingest_items(live_items)
+
+    # Merge matching local/cached/clipped/RSS/Ad Facebook items so results are complete!
+    pool: List[Dict[str, Any]] = list(live_items)
+    for it in list(MANUAL_STORE.values()) + all_recent_media(time.time(), hours_back=72):
+        if it.get("source") in ("FACEBOOK", "INSTAGRAM") and matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')}", [query_clean]):
+            pool.append(it)
+    if GSHEET_WEBHOOK_URL and len(pool) < 10:
+        gs_fb = await gsheet_query_cached(q=query_clean, source="FACEBOOK", limit=40)
+        pool.extend(gs_fb)
+
+    seen_ids: Set[str] = set()
+    seen_urls: Set[str] = set()
+    final_items: List[Dict[str, Any]] = []
+    for it in sorted(pool, key=lambda x: x.get("ts", 0), reverse=True):
+        u_norm = (it.get("url") or "").split("?")[0].lower()
+        if it["id"] in seen_ids or (u_norm and u_norm in seen_urls):
+            continue
+        if sc == "groups" and "/groups/" not in u_norm and it.get("fb_sub") != "group":
+            continue
+        if sc == "reels" and it.get("fb_sub") != "reel" and not any(x in u_norm for x in ("/reel/", "/watch", "/videos/")):
+            continue
+        seen_ids.add(it["id"])
+        if u_norm:
+            seen_urls.add(u_norm)
+        final_items.append(it)
+
+    record_user_event(user["email"], "FB_SEARCH", f'q="{query_clean}" scope={sc} win={win} -> {len(final_items)} hits', ip=user["ip"], device=user["device"])
+    fb_direct_url = f"https://www.facebook.com/search/posts/?q={urllib.parse.quote(query_clean + (' Rajasthan' if rajasthan_only else ''))}"
+    setup_hint = ""
+    if not serper_on and not sc_on:
+        setup_hint = "Live public Facebook keyword search ke liye Render Environment mein SERPER_API_KEY (serper.dev — 2,500 free searches, no card) add karein."
+
+    return {
+        "ok": True,
+        "query": query_clean,
+        "scope": sc,
+        "window": win,
+        "rajasthan_only": rajasthan_only,
+        "count": len(final_items),
+        "serper_configured": serper_on,
+        "scrapecreators_configured": sc_on,
+        "engines_used": engines_used,
+        "fb_direct_url": fb_direct_url,
+        "setup_hint": setup_hint if user.get("is_admin") else "",
+        "errors": errors if user.get("is_admin") else [],
+        "items": final_items[:60],
     }
