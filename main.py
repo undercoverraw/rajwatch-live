@@ -23,6 +23,7 @@ from xml.sax.saxutils import escape as xml_escape
 import feedparser
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from twikit import Client
@@ -46,12 +47,18 @@ UPSTASH_URL = os.getenv("UPSTASH_REDIS_REST_URL", "").strip().rstrip("/")
 UPSTASH_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN", "").strip()
 GSHEET_WEBHOOK_URL = os.getenv("GSHEET_WEBHOOK_URL", "").strip()
 GSHEET_SECRET = os.getenv("GSHEET_SECRET", "").strip()
+FB_SERPER_TTL = max(600, int(os.getenv("FB_SERPER_TTL_SECONDS", "3600")))
+META_AD_TOKEN = os.getenv("META_AD_TOKEN", "").strip()
+META_GRAPH_VERSION = os.getenv("META_GRAPH_VERSION", "v27.0").strip() or "v27.0"
+META_AD_TTL = max(900, int(os.getenv("META_AD_TTL_SECONDS", "3600")))
 
 # ============================================================================
 # AUTH, OTP EMAIL & HIDDEN ADMIN CONFIGURATION (Render Environment Variables)
 # ============================================================================
 _raw_admins = os.getenv("ADMIN_EMAILS", "") or os.getenv("ADMIN_EMAIL", "")
 ADMIN_EMAILS: Set[str] = {e.strip().lower() for e in _raw_admins.split(",") if e.strip()}
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
+DEPT_ACCOUNTS_ENV = os.getenv("DEPT_ACCOUNTS", "").strip()
 BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
 SMTP_EMAIL = os.getenv("SMTP_EMAIL", "").strip()
 SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "").replace(" ", "").strip()
@@ -766,12 +773,16 @@ GSHEET_STATE: Dict[str, Any] = {
     "synced_session": 0, "sheet_total": 0, "sheet_pos": 0, "sheet_neg": 0, "sheet_neu": 0,
     "last_sync_ts": 0.0, "last_err": "",
 }
+SERPER_CALLS_SESSION: int = 0
+SERPER_KEY_TURN: int = 0
 cookie_turn = 0
 
 # Auth & Silent Telemetry Stores
-USERS_DB: Dict[str, Dict[str, Any]] = {}        # email -> profile + counters
+USERS_DB: Dict[str, Dict[str, Any]] = {}        # email/id -> profile + counters
+DEPT_ACCOUNTS_DB: Dict[str, Dict[str, Any]] = {}  # dept_id -> {id, name, notes, pwd_hash, pwd_salt, disabled, created_at, created_by, source}
 SESSIONS_DB: Dict[str, Dict[str, Any]] = {}     # token -> {email, created_at, expires_at, ip, device}
 OTP_STORE: Dict[str, Dict[str, Any]] = {}       # email -> {hash, salt, expires, attempts, last_sent, hour_count, hour_start, name, role}
+LOGIN_FAIL_LOG: Dict[str, List[float]] = {}     # ip:id -> [fail_ts, ...]
 AUDIT_LOGS: Dict[str, List[Dict[str, Any]]] = {}  # YYYY-MM-DD -> [event, ...]
 
 _dirty_meta = False
@@ -933,8 +944,84 @@ def client_ip(req: Request) -> str:
     return xff or (req.client.host if req.client else "unknown")
 
 
+_DEPT_ID_RX = re.compile(r"^[a-z0-9][a-z0-9._@\-]{2,58}$")
+
+
 def _otp_hash(otp: str, salt: str) -> str:
     return hashlib.sha256(f"{salt}:{otp}".encode("utf-8")).hexdigest()
+
+
+def _pwd_hash(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", (password or "").encode("utf-8"), salt.encode("utf-8"), 120000).hex()
+
+
+def _verify_pwd(password: str, salt: str, expected_hash: str) -> bool:
+    if not password or not salt or not expected_hash:
+        return False
+    return secrets.compare_digest(_pwd_hash(password, salt), expected_hash)
+
+
+def _check_pwd_rate_limit(ip: str, ident: str):
+    key = f"{ip}:{ident}"
+    now = time.time()
+    recent = [t for t in LOGIN_FAIL_LOG.get(key, []) if now - t < 600]
+    LOGIN_FAIL_LOG[key] = recent
+    if len(recent) >= 8:
+        wait_m = max(1, int((600 - (now - recent[0])) / 60) + 1)
+        raise HTTPException(429, f"Bahut zyada galat password attempts. {wait_m} minute baad dobara koshish karein.")
+
+
+def _record_pwd_fail(ip: str, ident: str):
+    key = f"{ip}:{ident}"
+    now = time.time()
+    arr = [t for t in LOGIN_FAIL_LOG.get(key, []) if now - t < 600]
+    arr.append(now)
+    LOGIN_FAIL_LOG[key] = arr
+    if len(LOGIN_FAIL_LOG) > 500:
+        for k in list(LOGIN_FAIL_LOG)[:150]:
+            LOGIN_FAIL_LOG.pop(k, None)
+
+
+def _clear_pwd_fail(ip: str, ident: str):
+    LOGIN_FAIL_LOG.pop(f"{ip}:{ident}", None)
+
+
+def _sync_env_dept_accounts():
+    """Optional env bootstrap: DEPT_ACCOUNTS='media_cell:Pass@123:Media Cell;police_desk:Pass@456:Police Desk'"""
+    if not DEPT_ACCOUNTS_ENV:
+        return
+    now = time.time()
+    for part in re.split(r"[;\n]+", DEPT_ACCOUNTS_ENV):
+        part = part.strip()
+        if not part or ":" not in part:
+            continue
+        bits = [b.strip() for b in part.split(":")]
+        if len(bits) < 2:
+            continue
+        did = bits[0].lower()
+        pwd = bits[1]
+        dname = clean_text(bits[2])[:60] if len(bits) >= 3 and bits[2] else did
+        notes = clean_text(bits[3])[:80] if len(bits) >= 4 else "Env Configured"
+        if not _DEPT_ID_RX.match(did) or len(pwd) < 4 or is_admin_email(did):
+            continue
+        if did not in DEPT_ACCOUNTS_DB:
+            salt = secrets.token_hex(12)
+            DEPT_ACCOUNTS_DB[did] = {
+                "id": did, "name": dname, "notes": notes,
+                "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt),
+                "disabled": False, "created_at": now, "created_by": "ENV", "source": "env",
+            }
+
+
+def _active_sessions_by_user() -> Dict[str, int]:
+    now = time.time()
+    counts: Dict[str, int] = {}
+    for s in SESSIONS_DB.values():
+        if s.get("expires_at", 0) > now:
+            em = s.get("email", "")
+            if em:
+                counts[em] = counts.get(em, 0) + 1
+    return counts
 
 
 def _send_gmail_smtp_sync(to_email: str, subject: str, text_body: str, html_body: str):
@@ -1260,12 +1347,14 @@ async def load_state():
         try:
             a = json.loads(auth_raw)
             USERS_DB.update(a.get("users") or {})
+            DEPT_ACCOUNTS_DB.update(a.get("dept_accounts") or {})
             now = time.time()
             for tok, s in (a.get("sessions") or {}).items():
                 if isinstance(s, dict) and s.get("expires_at", 0) > now:
                     SESSIONS_DB[tok] = s
         except Exception as e:
             log.warning("Auth load fail: %s", e)
+    _sync_env_dept_accounts()
 
     dates = _recent_dates(RETENTION_DAYS)
     audit_dates = _recent_dates(min(3, AUDIT_RETENTION_DAYS))
@@ -1387,7 +1476,7 @@ async def save_state(force: bool = False):
         _dirty_auth = False
         now = time.time()
         live_sessions = {k: v for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) > now}
-        auth_str = json.dumps({"users": USERS_DB, "sessions": live_sessions}, ensure_ascii=False)
+        auth_str = json.dumps({"users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB, "sessions": live_sessions}, ensure_ascii=False)
         tasks.append(_kv_set_key(AUTH_KEY, auth_str, ttl=2592000))  # 30 days TTL for user registry
 
     for d in list(days_to_save):
@@ -1448,13 +1537,14 @@ async def background_collector_loop():
                         seen_wh.add(hl)
                         watched_union.append(hl)
 
-            # Non-X media runs freely in parallel; X calls are paced via X_CALL_LOCK so zero Cloudflare bursts!
-            n_en, n_hi, papers, yt, extra = await asyncio.gather(
+            # Non-X media runs freely in parallel; Serper FB & Meta Ads have 1-hour TTL so zero credit waste!
+            n_en, n_hi, papers, yt, extra, fb_serp, fb_ads = await asyncio.gather(
                 get_news(kw, "en", None, False), get_news(kw, "hi", None, False),
                 get_papers(False), get_youtube(False), get_extra(False),
+                get_fb_serper(kw, False), get_meta_political_ads(False),
                 return_exceptions=True,
             )
-            media_batch = [it for res in (n_en, n_hi, papers, yt, extra) if isinstance(res, list) for it in res]
+            media_batch = [it for res in (n_en, n_hi, papers, yt, extra, fb_serp, fb_ads) if isinstance(res, list) for it in res]
             if media_batch:
                 ingest_items(media_batch)
 
@@ -1499,6 +1589,13 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="CIU Watch", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ============================================================================
@@ -1520,11 +1617,18 @@ async def require_user(
     user = USERS_DB.get(em)
     if not user:
         raise HTTPException(status_code=401, detail="user_not_found")
-    if user.get("blocked"):
+    dept_rec = DEPT_ACCOUNTS_DB.get(em)
+    if user.get("blocked") or (dept_rec and dept_rec.get("disabled")):
         SESSIONS_DB.pop(tok, None)
         raise HTTPException(status_code=403, detail="account_blocked")
     user["last_active"] = time.time()
-    return {"email": em, "name": user.get("name", em), "role": user.get("role", ""), "is_admin": is_admin_email(em), "token": tok, "ip": client_ip(request), "device": parse_device(request.headers.get("user-agent", ""))}
+    is_shared = bool(dept_rec or user.get("is_shared_dept"))
+    return {
+        "email": em, "name": user.get("name", em), "role": user.get("role", ""),
+        "is_admin": is_admin_email(em), "is_shared_dept": is_shared,
+        "account_type": "admin" if is_admin_email(em) else ("department" if is_shared else "team_otp"),
+        "token": tok, "ip": client_ip(request), "device": parse_device(request.headers.get("user-agent", "")),
+    }
 
 
 async def require_admin(user: Dict[str, Any] = Depends(require_user)) -> Dict[str, Any]:
@@ -1548,9 +1652,111 @@ class VerifyOtpReq(BaseModel):
     role: str = ""
 
 
+class PasswordLoginReq(BaseModel):
+    identifier: str
+    password: str
+
+
+def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, dev: str, event_name: str, detail: str) -> Dict[str, Any]:
+    now = time.time()
+    is_shared = (account_type == "department")
+    u = USERS_DB.get(em)
+    if not u:
+        USERS_DB[em] = {
+            "email": em, "name": name, "role": role, "account_type": account_type, "is_shared_dept": is_shared,
+            "created_at": now, "last_login": now, "last_active": now,
+            "login_count": 1, "total_active_seconds": 0, "active_seconds_by_day": {},
+            "last_ip": ip, "last_device": dev, "ips": [ip], "devices": [dev],
+            "counts": {}, "day_counts": {}, "keywords": [], "watchlist": [],
+            "clip_token": secrets.token_urlsafe(24), "blocked": False,
+        }
+        u = USERS_DB[em]
+    else:
+        u["name"] = name or u.get("name", em)
+        if role:
+            u["role"] = role
+        u["account_type"] = account_type
+        u["is_shared_dept"] = is_shared
+        u["blocked"] = False
+        u["last_login"] = now
+        u["last_active"] = now
+        u["login_count"] = int(u.get("login_count", 0)) + 1
+        if not u.get("clip_token"):
+            u["clip_token"] = secrets.token_urlsafe(24)
+
+    tok = secrets.token_urlsafe(32)
+    SESSIONS_DB[tok] = {"email": em, "created_at": now, "expires_at": now + SESSION_TTL_SECONDS, "ip": ip, "device": dev}
+    if len(SESSIONS_DB) > 1200:
+        for old_t in sorted(SESSIONS_DB, key=lambda x: SESSIONS_DB[x].get("created_at", 0))[:250]:
+            SESSIONS_DB.pop(old_t, None)
+
+    record_user_event(em, event_name, detail, ip=ip, device=dev)
+    mark_auth_dirty()
+    asyncio.create_task(save_state())
+    return {
+        "token": tok,
+        "user": {
+            "email": em, "name": u["name"], "role": u.get("role", ""),
+            "is_admin": is_admin_email(em),
+            "is_shared_dept": is_shared,
+            "account_type": account_type,
+            "keywords": [] if is_shared else list(u.get("keywords") or []),
+            "clip_token": u.get("clip_token", ""),
+        },
+    }
+
+
+@app.post("/api/auth/login-password")
+async def auth_login_password(req: PasswordLoginReq, request: Request):
+    ident = (req.identifier or "").strip().lower()
+    pwd = (req.password or "").strip()
+    if not ident or not pwd:
+        raise HTTPException(400, "Login ID aur Password dono daalein.")
+    ip = client_ip(request)
+    dev = parse_device(request.headers.get("user-agent", ""))
+    _check_pwd_rate_limit(ip, ident)
+
+    # 1. Admin Direct Password Login (Zero OTP!)
+    if is_admin_email(ident):
+        if not ADMIN_PASSWORD:
+            raise HTTPException(503, "Admin direct login ke liye Render Environment mein ADMIN_PASSWORD add karein (tab tak Email OTP tab use karein).")
+        if not secrets.compare_digest(pwd, ADMIN_PASSWORD):
+            _record_pwd_fail(ip, ident)
+            raise HTTPException(401, "Galat Admin Password.")
+        _clear_pwd_fail(ip, ident)
+        u_prev = USERS_DB.get(ident) or {}
+        adm_name = u_prev.get("name") or ident.split("@")[0].replace(".", " ").title()
+        res = _issue_session(ident, adm_name, u_prev.get("role") or "Administrator", "admin", ip, dev, "ADMIN_LOGIN", f"Direct Admin password login ({dev})")
+        now = time.time()
+        res["online_count"] = sum(1 for u in USERS_DB.values() if not u.get("blocked") and now - u.get("last_active", 0) <= 150)
+        res["x_pool"] = get_x_pool_report()
+        return res
+
+    # 2. Shared Department Account Login (Single ID + Password, Concurrent Multi-Device Support!)
+    dept = DEPT_ACCOUNTS_DB.get(ident)
+    if dept:
+        if dept.get("disabled"):
+            raise HTTPException(403, "Yeh Department ID administrator ne disable kar diya hai.")
+        if not _verify_pwd(pwd, dept.get("pwd_salt", ""), dept.get("pwd_hash", "")):
+            _record_pwd_fail(ip, ident)
+            raise HTTPException(401, "Galat Department ID ya Password.")
+        _clear_pwd_fail(ip, ident)
+        return _issue_session(
+            ident, dept.get("name") or ident, dept.get("notes") or "Department Desk",
+            "department", ip, dev, "DEPT_LOGIN", f"Department shared login ({dev})",
+        )
+
+    _record_pwd_fail(ip, ident)
+    raise HTTPException(401, "Galat Login ID ya Password. Individual team members Email OTP tab use karein.")
+
+
 @app.post("/api/auth/request-otp")
 async def auth_request_otp(req: RequestOtpReq, request: Request):
     em = (req.email or "").strip().lower()
+    if em in DEPT_ACCOUNTS_DB:
+        return {"status": "use_password", "message": "Yeh Department Shared ID hai — ID & Password tab se seedha login karein (OTP ki zaroorat nahi)."}
+    if is_admin_email(em) and ADMIN_PASSWORD:
+        return {"status": "use_password", "message": "Admin login ke liye OTP nahi chahiye — ID & Password tab mein apna password daal kar seedha login karein."}
     if not _EMAIL_RX.match(em):
         raise HTTPException(400, "Sahi email address daalein.")
     if ALLOWED_DOMAINS:
@@ -1634,7 +1840,7 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
             "created_at": now, "last_login": now, "last_active": now,
             "login_count": 1, "total_active_seconds": 0, "active_seconds_by_day": {},
             "last_ip": ip, "last_device": dev, "ips": [ip], "devices": [dev],
-            "counts": {}, "day_counts": {}, "keywords": [], "watchlist": [], "blocked": False,
+            "counts": {}, "day_counts": {}, "keywords": [], "watchlist": [], "clip_token": secrets.token_urlsafe(24), "blocked": False,
         }
     else:
         u["name"] = final_name
@@ -1653,12 +1859,16 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
     record_user_event(em, "SIGNUP" if is_new else "LOGIN", f"{'New account created' if is_new else 'OTP verified login'} ({dev})", ip=ip, device=dev)
     asyncio.create_task(save_state())
     u_obj = USERS_DB.get(em) or {}
+    if u_obj and not u_obj.get("clip_token"):
+        u_obj["clip_token"] = secrets.token_urlsafe(24)
+        mark_auth_dirty()
     return {
         "token": tok,
         "user": {
             "email": em, "name": final_name, "role": final_role,
             "is_admin": is_admin_email(em),
             "keywords": list(u_obj.get("keywords") or []),
+            "clip_token": u_obj.get("clip_token", ""),
         },
     }
 
@@ -1666,11 +1876,19 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
 @app.get("/api/auth/me")
 async def auth_me(user: Dict[str, Any] = Depends(require_user)):
     u_rec = USERS_DB.get(user["email"]) or {}
+    if u_rec and not u_rec.get("clip_token"):
+        u_rec["clip_token"] = secrets.token_urlsafe(24)
+        mark_auth_dirty()
+        asyncio.create_task(save_state())
     out: Dict[str, Any] = {
         "authenticated": True,
         "user": {
             "email": user["email"], "name": user["name"], "role": user["role"],
-            "is_admin": user["is_admin"], "keywords": list(u_rec.get("keywords") or []),
+            "is_admin": user["is_admin"],
+            "is_shared_dept": bool(user.get("is_shared_dept")),
+            "account_type": user.get("account_type", "team_otp"),
+            "keywords": [] if user.get("is_shared_dept") else list(u_rec.get("keywords") or []),
+            "clip_token": u_rec.get("clip_token", ""),
         },
     }
     if user["is_admin"]:
@@ -1698,6 +1916,8 @@ async def save_user_keywords(req: UserKeywordsReq, user: Dict[str, Any] = Depend
     if not u:
         raise HTTPException(401, "user_not_found")
     cleaned = sanitize_keywords(",".join(req.keywords or []))
+    if user.get("is_shared_dept"):
+        return {"ok": True, "keywords": cleaned[:10], "local_only": True}
     u["keywords"] = cleaned[:10]
     mark_auth_dirty()
     asyncio.create_task(save_state())
@@ -1738,7 +1958,7 @@ async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_use
                 by_day.pop(old_d, None)
         mark_auth_dirty()
 
-    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING", "TOP_NEWS"}
+    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING", "TOP_NEWS", "FB_CLIP"}
     for ev in (req.events or [])[:25]:
         et = (ev.type or "").upper().strip()
         if et in allowed_types:
@@ -1766,6 +1986,7 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
     fe = filter_email.strip().lower()
     fa = filter_action.strip().upper()
 
+    sess_by_user = _active_sessions_by_user()
     users_rows = []
     online_now = active_today = blocked_cnt = 0
     for em, u in USERS_DB.items():
@@ -1786,7 +2007,10 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
             "name": u.get("name", em),
             "role": u.get("role", ""),
             "is_admin": is_admin_email(em),
-            "blocked": bool(u.get("blocked")),
+            "is_shared_dept": bool(em in DEPT_ACCOUNTS_DB or u.get("is_shared_dept")),
+            "account_type": "admin" if is_admin_email(em) else ("department" if (em in DEPT_ACCOUNTS_DB or u.get("is_shared_dept")) else "team_otp"),
+            "active_sessions": int(sess_by_user.get(em, 0)),
+            "blocked": bool(u.get("blocked") or (DEPT_ACCOUNTS_DB.get(em) or {}).get("disabled")),
             "online": is_online,
             "created_at": _fmt_ist(u.get("created_at", 0)),
             "last_login": _fmt_ist(u.get("last_login", 0)),
@@ -1845,6 +2069,7 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
         "top_links": top_links,
         "x_pool": get_x_pool_report(),
         "gsheet": get_gsheet_status_local(),
+        "departments": _list_dept_accounts(target_date),
     }
 
 
@@ -1878,10 +2103,14 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
         raise HTTPException(400, "Admin account ko block nahi kiya ja sakta.")
     if act == "block":
         u["blocked"] = True
+        if em in DEPT_ACCOUNTS_DB:
+            DEPT_ACCOUNTS_DB[em]["disabled"] = True
         for tok in [k for k, v in SESSIONS_DB.items() if v.get("email") == em]:
             SESSIONS_DB.pop(tok, None)
     elif act == "unblock":
         u["blocked"] = False
+        if em in DEPT_ACCOUNTS_DB:
+            DEPT_ACCOUNTS_DB[em]["disabled"] = False
     elif act == "force_logout":
         for tok in [k for k, v in SESSIONS_DB.items() if v.get("email") == em]:
             SESSIONS_DB.pop(tok, None)
@@ -1890,6 +2119,172 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
     mark_auth_dirty()
     asyncio.create_task(save_state())
     return {"ok": True, "email": em, "blocked": bool(u.get("blocked"))}
+
+
+def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
+    now = time.time()
+    sess_counts = _active_sessions_by_user()
+    if not target_date:
+        target_date = datetime.now(IST).strftime("%Y-%m-%d")
+    out: List[Dict[str, Any]] = []
+    for did, d in DEPT_ACCOUNTS_DB.items():
+        u = USERS_DB.get(did) or {}
+        c_all = u.get("counts") or {}
+        dc = (u.get("day_counts") or {}).get(target_date, {})
+        sec_today = int((u.get("active_seconds_by_day") or {}).get(target_date, 0))
+        is_online = (not d.get("disabled")) and (now - float(u.get("last_active", 0)) <= 150)
+        out.append({
+            "id": did,
+            "name": d.get("name", did),
+            "notes": d.get("notes", ""),
+            "disabled": bool(d.get("disabled")),
+            "online": is_online,
+            "active_sessions": int(sess_counts.get(did, 0)),
+            "source": d.get("source", "panel"),
+            "created_at": _fmt_ist(d.get("created_at", 0)),
+            "created_by": d.get("created_by", ""),
+            "last_login": _fmt_ist(u.get("last_login", 0)),
+            "last_active": _fmt_ist(u.get("last_active", 0)),
+            "last_active_ts": float(u.get("last_active", 0)),
+            "login_count": int(u.get("login_count", 0)),
+            "active_mins_day": round(sec_today / 60.0, 1),
+            "actions_day": sum(int(v) for v in dc.values()),
+            "searches_total": int(c_all.get("SEARCH", 0)) + int(c_all.get("FILTER", 0)),
+            "last_device": u.get("last_device", ""),
+            "last_ip": u.get("last_ip", ""),
+        })
+    out.sort(key=lambda x: (not x["disabled"], x["active_sessions"], x["last_active_ts"]), reverse=True)
+    return out
+
+
+class CreateDeptReq(BaseModel):
+    login_id: str
+    name: str
+    password: str
+    notes: str = ""
+
+
+class UpdateDeptReq(BaseModel):
+    login_id: str
+    action: str  # reset_password | disable | enable | kick_all | delete
+    password: str = ""
+    name: str = ""
+    notes: str = ""
+
+
+@app.get("/api/admin/departments")
+async def admin_list_departments(admin: Dict[str, Any] = Depends(require_admin)):
+    return {
+        "admin_password_ready": bool(ADMIN_PASSWORD),
+        "departments": _list_dept_accounts(),
+    }
+
+
+@app.post("/api/admin/departments")
+async def admin_create_department(req: CreateDeptReq, admin: Dict[str, Any] = Depends(require_admin)):
+    did = (req.login_id or "").strip().lower()
+    name = clean_text(req.name)[:60]
+    pwd = (req.password or "").strip()
+    notes = clean_text(req.notes)[:80]
+    if not _DEPT_ID_RX.match(did):
+        raise HTTPException(400, "Login ID 3-58 characters ka hona chahiye (sirf a-z, 0-9, ., _, -, @ — koi space nahi).")
+    if is_admin_email(did):
+        raise HTTPException(400, "Admin email ko Department ID nahi banaya ja sakta.")
+    if len(name) < 2:
+        raise HTTPException(400, "Department ka naam kam se kam 2 letters ka daalein.")
+    if len(pwd) < 6:
+        raise HTTPException(400, "Password kam se kam 6 characters ka hona chahiye.")
+    if did in DEPT_ACCOUNTS_DB:
+        raise HTTPException(409, f"'{did}' pehle se bana hua hai. Password badalne ke liye Reset Pass use karein.")
+
+    salt = secrets.token_hex(12)
+    now = time.time()
+    DEPT_ACCOUNTS_DB[did] = {
+        "id": did, "name": name, "notes": notes,
+        "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt),
+        "disabled": False, "created_at": now, "created_by": admin["email"], "source": "panel",
+    }
+    # Pre-register clean profile in USERS_DB so it appears in Team Directory immediately
+    if did not in USERS_DB:
+        USERS_DB[did] = {
+            "email": did, "name": name, "role": notes or "Department Desk",
+            "account_type": "department", "is_shared_dept": True,
+            "created_at": now, "last_login": 0, "last_active": 0,
+            "login_count": 0, "total_active_seconds": 0, "active_seconds_by_day": {},
+            "last_ip": "", "last_device": "", "ips": [], "devices": [],
+            "counts": {}, "day_counts": {}, "keywords": [], "watchlist": [],
+            "clip_token": secrets.token_urlsafe(24), "blocked": False,
+        }
+    else:
+        USERS_DB[did]["name"] = name
+        USERS_DB[did]["role"] = notes or "Department Desk"
+        USERS_DB[did]["account_type"] = "department"
+        USERS_DB[did]["is_shared_dept"] = True
+        USERS_DB[did]["blocked"] = False
+
+    record_user_event(admin["email"], "DEPT_ADMIN", f"Created Dept ID: {did} ({name})", ip=admin["ip"], device=admin["device"])
+    mark_auth_dirty()
+    asyncio.create_task(save_state())
+    return {"ok": True, "login_id": did, "name": name, "departments": _list_dept_accounts()}
+
+
+@app.post("/api/admin/departments/update")
+async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = Depends(require_admin)):
+    did = (req.login_id or "").strip().lower()
+    act = (req.action or "").strip().lower()
+    dept = DEPT_ACCOUNTS_DB.get(did)
+    if not dept:
+        raise HTTPException(404, "Department ID nahi mila.")
+
+    def _kick_all_for(target_id: str) -> int:
+        toks = [k for k, v in SESSIONS_DB.items() if v.get("email") == target_id]
+        for t in toks:
+            SESSIONS_DB.pop(t, None)
+        return len(toks)
+
+    if act == "reset_password":
+        pwd = (req.password or "").strip()
+        if len(pwd) < 6:
+            raise HTTPException(400, "Naya password kam se kam 6 characters ka hona chahiye.")
+        salt = secrets.token_hex(12)
+        dept["pwd_salt"] = salt
+        dept["pwd_hash"] = _pwd_hash(pwd, salt)
+        dept["disabled"] = False
+        if req.name.strip():
+            dept["name"] = clean_text(req.name)[:60]
+        if req.notes.strip():
+            dept["notes"] = clean_text(req.notes)[:80]
+        if did in USERS_DB:
+            USERS_DB[did]["blocked"] = False
+            USERS_DB[did]["name"] = dept["name"]
+        kicked = _kick_all_for(did)
+        record_user_event(admin["email"], "DEPT_ADMIN", f"Reset password for {did} (kicked {kicked} devices)", ip=admin["ip"], device=admin["device"])
+    elif act == "disable":
+        dept["disabled"] = True
+        if did in USERS_DB:
+            USERS_DB[did]["blocked"] = True
+        kicked = _kick_all_for(did)
+        record_user_event(admin["email"], "DEPT_ADMIN", f"Disabled Dept ID: {did} (kicked {kicked})", ip=admin["ip"], device=admin["device"])
+    elif act == "enable":
+        dept["disabled"] = False
+        if did in USERS_DB:
+            USERS_DB[did]["blocked"] = False
+        record_user_event(admin["email"], "DEPT_ADMIN", f"Enabled Dept ID: {did}", ip=admin["ip"], device=admin["device"])
+    elif act == "kick_all":
+        kicked = _kick_all_for(did)
+        record_user_event(admin["email"], "DEPT_ADMIN", f"Logged out all {kicked} devices on {did}", ip=admin["ip"], device=admin["device"])
+    elif act == "delete":
+        _kick_all_for(did)
+        DEPT_ACCOUNTS_DB.pop(did, None)
+        if did in USERS_DB:
+            USERS_DB[did]["blocked"] = True
+        record_user_event(admin["email"], "DEPT_ADMIN", f"Deleted Dept ID: {did}", ip=admin["ip"], device=admin["device"])
+    else:
+        raise HTTPException(400, "Invalid action")
+
+    mark_auth_dirty()
+    asyncio.create_task(save_state())
+    return {"ok": True, "departments": _list_dept_accounts()}
 
 
 @app.get("/api/admin/x-pool")
@@ -2847,7 +3242,7 @@ async def health():
 
 @app.get("/api/ping")
 async def ping():
-    return {"auth_required": True, "auth_mode": "email_otp", "otp_ready": bool((BREVO_API_KEY and OTP_FROM_EMAIL) or (SMTP_EMAIL and SMTP_APP_PASSWORD))}
+    return {"auth_required": True, "auth_mode": "hybrid_password_otp", "admin_password_ready": bool(ADMIN_PASSWORD), "otp_ready": bool((BREVO_API_KEY and OTP_FROM_EMAIL) or (SMTP_EMAIL and SMTP_APP_PASSWORD))}
 
 
 @app.get("/api/pulse")
@@ -2980,6 +3375,7 @@ async def api_feed(
             get_news(user_kws, "en", None, True),
             get_news(user_kws, "hi", None, True),
             get_tv(False),
+            get_fb_serper(user_kws, False, ttl_override=1800),
         ]
         if GSHEET_WEBHOOK_URL:
             lf_tasks.append(gsheet_query_cached(q=user_kws[0], limit=80))
@@ -2988,32 +3384,35 @@ async def api_feed(
         news_en = lf_res[1] if isinstance(lf_res[1], list) else []
         news_hi = lf_res[2] if isinstance(lf_res[2], list) else []
         live_tv = lf_res[3] if isinstance(lf_res[3], list) else []
-        if len(lf_res) > 4 and isinstance(lf_res[4], list):
-            sheet_extra_x = lf_res[4]
+        fb_serp_lf = lf_res[4] if isinstance(lf_res[4], list) else []
+        if len(lf_res) > 5 and isinstance(lf_res[5], list):
+            sheet_extra_x = lf_res[5]
         base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
         x_res = (xf_res[0] + sheet_extra_x + base_x, xf_res[1], xf_res[2])
         x_ld_items = [t for t in all_recent_tweets(now_ts, hours_back=24) if t.get("leaders")]
-        fresh_media = news_hi + news_en
+        fresh_media = news_hi + news_en + fb_serp_lf
         ingest_items(fresh_media)
         media_pool = all_recent_media(now_ts, hours_back=24) + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
     else:
         # Regular dashboard sync: baseline feed + user's own personal filters (if any) without burst!
         if user_kws:
-            x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv = await asyncio.gather(
+            x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv, fb_serp, fb_ads = await asyncio.gather(
                 get_x_filter_live(user_kws, force), get_x_leaders_live(False),
                 get_news(user_kws, "en", None, force), get_news(user_kws, "hi", None, force),
                 get_papers(False), get_youtube(False), get_extra(False), get_tv(False),
+                get_fb_serper(user_kws, False, ttl_override=1800), get_meta_political_ads(False),
             )
             base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
             x_res = (x_res[0] + base_x, x_res[1], x_res[2])
         else:
-            x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv = await asyncio.gather(
+            x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv, fb_serp, fb_ads = await asyncio.gather(
                 get_x_live(DEFAULT_KEYWORDS, force), get_x_leaders_live(False),
                 get_news(DEFAULT_KEYWORDS, "en", None, force), get_news(DEFAULT_KEYWORDS, "hi", None, force),
                 get_papers(force), get_youtube(force), get_extra(force), get_tv(force),
+                get_fb_serper(DEFAULT_KEYWORDS, False), get_meta_political_ads(False),
             )
         x_ld_items = x_ld_res[0] if isinstance(x_ld_res, tuple) else []
-        fresh_media = news_hi + news_en + papers + yt_items + extra
+        fresh_media = news_hi + news_en + papers + yt_items + extra + (fb_serp if isinstance(fb_serp, list) else []) + (fb_ads if isinstance(fb_ads, list) else [])
         ingest_items(fresh_media)
         media_pool = all_recent_media(now_ts, hours_back=24) + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
 
@@ -3221,6 +3620,7 @@ async def api_feed(
     if is_adm:
         payload["x_pool"] = get_x_pool_report()
         payload["gsheet"] = get_gsheet_status_local()
+        payload["fb_sources"] = get_fb_sources_status()
     return payload
 
 
@@ -4350,3 +4750,314 @@ async def api_top_news(
     res = compute_top5_rajasthan_news(pool)
     res["active_date"] = active_date
     return res
+
+
+
+# ============================================================================
+# FREE ZERO-BUDGET FACEBOOK HYBRID ENGINE
+#   1) Serper.dev Google Indexing (site:facebook.com — 2,500 FREE searches, no card!)
+#   2) Meta Official Political Ad Library API (100% FREE forever!)
+#   3) 1-Click Chrome Extension Clipper (/api/fb/clip — Private District Groups & Posts!)
+# ============================================================================
+def get_serper_keys() -> List[str]:
+    keys: List[str] = []
+    for suf in [""] + [f"_{i}" for i in range(2, 11)]:
+        k = os.getenv(f"SERPER_API_KEY{suf}", "").strip()
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
+def get_fb_sources_status() -> Dict[str, Any]:
+    s_keys = get_serper_keys()
+    return {
+        "serper_configured": bool(s_keys),
+        "serper_keys_count": len(s_keys),
+        "serper_calls_session": SERPER_CALLS_SESSION,
+        "serper_ttl_min": int(FB_SERPER_TTL / 60),
+        "meta_ads_configured": bool(META_AD_TOKEN),
+        "rss_fb_configured": any(n.upper().startswith(("FB:", "IG:")) for n, _ in EXTRA_FEEDS),
+        "clipper_ready": True,
+    }
+
+
+def _parse_relative_date(s: str) -> Optional[float]:
+    raw = (s or "").strip().lower()
+    if not raw:
+        return None
+    now = time.time()
+    m = re.search(r"(\d+)\s*(sec|second|min|minute|hour|hr|day|week)", raw)
+    if m:
+        val, unit = int(m.group(1)), m.group(2)
+        mult = 1 if unit.startswith("sec") else (60 if unit.startswith("min") else (3600 if unit.startswith(("hour", "hr")) else (86400 if unit.startswith("day") else 604800)))
+        return max(0.0, now - val * mult)
+    return parse_timestamp(s)
+
+
+def _extract_fb_author(title: str, link: str) -> str:
+    t = clean_text(title or "")
+    # Common Google titles: "Bhajanlal Sharma - आज जयपुर में... | Facebook" or "First India News | Jaipur | Facebook"
+    t = re.sub(r"\s*[-|–—]\s*Facebook.*$", "", t, flags=re.I).strip()
+    t = re.sub(r"\s+on\s+Facebook.*$", "", t, flags=re.I).strip()
+    if " - " in t:
+        head = t.split(" - ", 1)[0].strip()
+        if 2 <= len(head) <= 60:
+            return head
+    if " | " in t:
+        head = t.split(" | ", 1)[0].strip()
+        if 2 <= len(head) <= 60:
+            return head
+    m = re.search(r"facebook\.com/(?:groups/|reel/|watch/\?v=)?([A-Za-z0-9._-]{3,45})", link or "", re.I)
+    if m and m.group(1).lower() not in ("share", "story.php", "permalink.php", "photo", "photo.php", "watch", "reel", "reels", "posts", "videos", "groups", "people", "p"):
+        return m.group(1)
+    return "Facebook Public"
+
+
+async def get_fb_serper(kw: List[str], force: bool = False, ttl_override: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Fetches public Rajasthan Facebook posts indexed by Google via Serper.dev free credits."""
+    global SERPER_CALLS_SESSION, SERPER_KEY_TURN
+    keys = get_serper_keys()
+    if not keys:
+        return []
+
+    top_kw = (kw[:5] if kw else DEFAULT_KEYWORDS[:5])
+    expanded: List[str] = []
+    seen_t: Set[str] = set()
+    for k in top_kw:
+        for v in expand_keyword_variants(k, include_bilingual=True, max_variants=2):
+            vl = v.lower()
+            if vl not in seen_t:
+                seen_t.add(vl)
+                expanded.append(_fmt_x_term(v))
+    q_terms = " OR ".join(expanded[:8]) or '"Bhajanlal" OR "RajCMO" OR "Rajasthan"'
+    q = f"site:facebook.com ({q_terms}) Rajasthan"
+    cache_key = "fb_serper:" + "|".join(sorted(k.lower() for k in top_kw))
+    ttl = float(ttl_override or FB_SERPER_TTL)
+
+    async def factory():
+        global SERPER_CALLS_SESSION, SERPER_KEY_TURN
+        prev = (CACHE.get(cache_key) or {}).get("val", [])
+        n = len(keys)
+        last_err = None
+        for step in range(n):
+            idx = (SERPER_KEY_TURN + step) % n
+            api_key = keys[idx]
+            try:
+                r = await HTTP.post(
+                    "https://google.serper.dev/search",
+                    headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+                    json={"q": q, "gl": "in", "hl": "hi", "tbs": "qdr:d", "num": 20},
+                    timeout=12,
+                )
+                if r.status_code in (401, 402, 403, 429):
+                    last_err = f"Serper HTTP {r.status_code}: {r.text[:100]}"
+                    continue
+                r.raise_for_status()
+                data = r.json()
+                SERPER_CALLS_SESSION += 1
+                SERPER_KEY_TURN = (idx + 1) % n
+                items: List[Dict[str, Any]] = []
+                for row in (data.get("organic") or [])[:20]:
+                    link = safe_url(row.get("link", ""))
+                    if not link or "facebook.com" not in link.lower():
+                        continue
+                    title = clean_text(row.get("title", ""))
+                    snippet = clean_text(row.get("snippet", ""))
+                    author = _extract_fb_author(title, link)
+                    body = snippet if len(snippet) >= 20 else title
+                    if title and snippet and title.lower()[:25] not in snippet.lower():
+                        clean_title = re.sub(r"\s*[-|–—]\s*Facebook.*$", "", title, flags=re.I).strip()
+                        body = f"{clean_title} — {snippet}" if len(clean_title) < 90 else snippet
+                    if not body or len(body) < 12:
+                        continue
+                    ts = _parse_relative_date(row.get("date", ""))
+                    it = build_item(
+                        id_=f"fbs_{hid(link)}", source="FACEBOOK", author=author,
+                        text=body[:700], url=link, ts=ts,
+                    )
+                    it["fb_kind"] = "serper"
+                    items.append(it)
+                health_ok(f"FB Serper ({SERPER_CALLS_SESSION} used)", len(items))
+                return items
+            except Exception as e:
+                last_err = str(e)
+        health_fail("FB Serper", last_err or "Serper fetch failed")
+        return prev
+
+    return await swr(cache_key, ttl, factory, force=force, min_gap=180)
+
+
+def _fmt_meta_range(obj: Any, currency: str = "") -> str:
+    if not isinstance(obj, dict):
+        return ""
+    lo, hi = obj.get("lower_bound"), obj.get("upper_bound")
+    if lo is None and hi is None:
+        return ""
+    sym = "₹" if currency.upper() == "INR" else (currency + " " if currency else "")
+    def _short(v):
+        try:
+            n = int(float(v))
+            if n >= 100000:
+                return f"{n/100000:.1f}L"
+            if n >= 1000:
+                return f"{n/1000:.0f}K"
+            return str(n)
+        except Exception:
+            return str(v)
+    if lo is not None and hi is not None:
+        return f"{sym}{_short(lo)}–{_short(hi)}"
+    return f"{sym}{_short(lo or hi)}+"
+
+
+async def get_meta_political_ads(force: bool = False) -> List[Dict[str, Any]]:
+    """Fetches LIVE active Rajasthan political/issue ads from Official FREE Meta Ad Library API."""
+    if not META_AD_TOKEN:
+        return []
+    key = "meta:rj_political_ads"
+
+    async def factory():
+        prev = (CACHE.get(key) or {}).get("val", [])
+        url = f"https://graph.facebook.com/{META_GRAPH_VERSION}/ads_archive"
+        params = {
+            "access_token": META_AD_TOKEN,
+            "ad_type": "POLITICAL_AND_ISSUE_ADS",
+            "ad_reached_countries": '["IN"]',
+            "ad_active_status": "ACTIVE",
+            "search_terms": "Rajasthan",
+            "limit": 25,
+            "fields": "id,page_name,ad_creative_bodies,ad_creative_link_titles,ad_snapshot_url,ad_delivery_start_time,spend,impressions,currency,bylines,publisher_platforms",
+        }
+        try:
+            r = await HTTP.get(url, params=params, timeout=14)
+            if r.status_code != 200:
+                err_txt = r.text[:160]
+                health_fail("Meta Political Ads", f"HTTP {r.status_code}: {err_txt}")
+                return prev
+            data = r.json()
+            items: List[Dict[str, Any]] = []
+            for ad in (data.get("data") or [])[:25]:
+                ad_id = str(ad.get("id") or "")
+                page_name = clean_text(ad.get("page_name") or "Political Advertiser")
+                bodies = ad.get("ad_creative_bodies") or []
+                titles = ad.get("ad_creative_link_titles") or []
+                body = clean_text(" · ".join([b for b in bodies if b][:1] + [t for t in titles if t][:1]))
+                if not body:
+                    body = f"Active Political Ad by {page_name}"
+                cur = str(ad.get("currency") or "INR")
+                spend_s = _fmt_meta_range(ad.get("spend"), cur)
+                imp_s = _fmt_meta_range(ad.get("impressions"), "")
+                byline = clean_text(str(ad.get("bylines") or ""))
+                plats = ad.get("publisher_platforms") or ["facebook"]
+                plat_str = "/".join(p.upper()[:2] for p in plats if isinstance(p, str)) or "FB"
+                snap_url = safe_url(ad.get("ad_snapshot_url") or "") or f"https://www.facebook.com/ads/library/?id={ad_id}"
+                ts = parse_timestamp(ad.get("ad_delivery_start_time") or "")
+                it = build_item(
+                    id_=f"fbad_{ad_id or hid(page_name, body[:50])}",
+                    source="FACEBOOK",
+                    author=f"{page_name} [AD · {plat_str}]",
+                    text=body[:700],
+                    url=snap_url,
+                    ts=ts,
+                )
+                it["is_ad"] = True
+                it["fb_kind"] = "meta_ad"
+                it["ad_spend"] = spend_s
+                it["ad_impressions"] = imp_s
+                it["ad_byline"] = byline[:100]
+                items.append(it)
+            health_ok("Meta Political Ads", len(items))
+            return items
+        except Exception as e:
+            health_fail("Meta Political Ads", e)
+            return prev
+
+    return await swr(key, META_AD_TTL, factory, force=force, min_gap=300)
+
+
+# ---- 1-Click Chrome Extension Clipper Auth & Endpoint (Private Groups + Posts + Reels) ----
+async def require_clipper_user(
+    request: Request,
+    x_clip_token: str = Header(default=""),
+    x_session_token: str = Header(default=""),
+) -> Dict[str, Any]:
+    ctok = (x_clip_token or "").strip()
+    if ctok:
+        for em, u in USERS_DB.items():
+            if u.get("clip_token") and secrets.compare_digest(str(u["clip_token"]), ctok):
+                if u.get("blocked"):
+                    raise HTTPException(403, "account_blocked")
+                u["last_active"] = time.time()
+                return {
+                    "email": em, "name": u.get("name", em), "role": u.get("role", ""),
+                    "is_admin": is_admin_email(em), "ip": client_ip(request),
+                    "device": parse_device(request.headers.get("user-agent", "")),
+                }
+        raise HTTPException(401, "invalid_clip_token")
+    return await require_user(request, x_session_token=x_session_token, session_token="")
+
+
+class FbClipReq(BaseModel):
+    platform: str = "FACEBOOK"
+    author: str
+    group_name: str = ""
+    text: str
+    url: str = ""
+    likes: int = 0
+    comments: int = 0
+    shares: int = 0
+
+
+@app.post("/api/user/clip-token/rotate")
+async def rotate_clip_token(user: Dict[str, Any] = Depends(require_user)):
+    u = USERS_DB.get(user["email"])
+    if not u:
+        raise HTTPException(401, "user_not_found")
+    u["clip_token"] = secrets.token_urlsafe(24)
+    mark_auth_dirty()
+    asyncio.create_task(save_state())
+    return {"ok": True, "clip_token": u["clip_token"]}
+
+
+@app.get("/api/fb/ping")
+async def fb_clip_ping(user: Dict[str, Any] = Depends(require_clipper_user)):
+    return {"ok": True, "user": user["name"], "email": user["email"], "sources": get_fb_sources_status() if user["is_admin"] else {}}
+
+
+@app.post("/api/fb/clip")
+async def fb_clip_post(req: FbClipReq, user: Dict[str, Any] = Depends(require_clipper_user)):
+    """Receives 1-click clipped posts from the team's Chrome Extension (Private Groups, Pages, Profiles, Reels)."""
+    plat = (req.platform or "FACEBOOK").upper().strip()
+    if plat not in ("FACEBOOK", "INSTAGRAM"):
+        plat = "FACEBOOK"
+    text = clean_text(req.text)[:1000]
+    author_raw = clean_text(req.author)[:80] or ("Facebook User" if plat == "FACEBOOK" else "Instagram User")
+    grp = clean_text(req.group_name)[:60]
+    author = f"{author_raw} · [{grp}]" if (grp and grp.lower() not in author_raw.lower()) else author_raw
+    url = safe_url(req.url)
+    if len(text) < 4 and not url:
+        raise HTTPException(400, "Post ka text ya link nahi mila.")
+    if not text:
+        text = f"Shared {plat.title()} post from {author}"
+
+    norm_key = url.split("?")[0] if url and ("/posts/" in url or "/permalink/" in url or "/reel/" in url or "/p/" in url) else (author_raw.lower() + "|" + text[:100].lower())
+    item_id = f"clip_{hid(plat, norm_key)}"
+    item = build_item(
+        id_=item_id, source=plat, author=author, text=text, url=url, ts=time.time(),
+        likes=max(0, int(req.likes or 0)), retweets=max(0, int(req.shares or 0)),
+    )
+    item["manual"] = True
+    item["fb_kind"] = "clipped"
+    item["clipped_by"] = user["name"]
+    MANUAL_STORE[item["id"]] = item
+    if len(MANUAL_STORE) > 350:
+        for k in sorted(MANUAL_STORE, key=lambda x: MANUAL_STORE[x]["ts"])[:50]:
+            MANUAL_STORE.pop(k, None)
+    ingest_items([item])
+    record_user_event(user["email"], "FB_CLIP", f"[{plat}] {author}: {text[:110]}", ip=user["ip"], device=user["device"])
+    mark_meta_dirty()
+    asyncio.create_task(save_state())
+    return {
+        "ok": True, "id": item["id"], "sentiment": item["sentiment"],
+        "risk": item["risk"], "district": item["district"], "department": item["department"],
+        "message": f"CIU Watch mein save ho gaya ({item['sentiment'].upper()})!",
+    }
