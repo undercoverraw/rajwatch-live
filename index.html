@@ -60,7 +60,7 @@
 </head>
 <body class="min-h-screen">
 
-  <!-- EMAIL OTP LOGIN GATE -->
+  <!-- PROFESSIONAL DUAL-MODE LOGIN GATE (Direct ID/Password + Team Email OTP) -->
   <div id="loginBox" class="fixed inset-0 z-[60] bg-[#050914]/98 backdrop-blur-md flex items-center justify-center p-4">
     <div class="glass-accent rounded-2xl p-6 w-full max-w-md space-y-4">
       <div class="flex items-center justify-between">
@@ -68,48 +68,78 @@
           <span class="h-3.5 w-3.5 rounded-full bg-sky-400 ring-4 ring-sky-400/20"></span>
           <div>
             <h2 class="text-xl font-extrabold tracking-wider text-white leading-none">CIU <span class="text-sky-400">WATCH</span></h2>
-            <p class="text-[11px] text-slate-400 mt-0.5">Team Access · Email OTP Verification</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">Media &amp; Social Intelligence Portal</p>
           </div>
         </div>
         <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-bold">SECURE</span>
       </div>
 
-      <!-- STEP 1: Email (+ Name for new accounts) -->
-      <div id="otpStep1" class="space-y-2.5">
-        <div>
-          <label class="block text-[11px] text-slate-300 font-semibold mb-1">Email Address</label>
-          <input id="loginEmail" type="email" autocomplete="email" class="field" placeholder="name@example.com" />
-        </div>
-        <div id="newAccountFields" class="space-y-2">
-          <div>
-            <label class="block text-[11px] text-slate-300 font-semibold mb-1">Full Name <span id="nameHint" class="text-slate-500 font-normal">(नए अकाउंट के लिए ज़रूरी)</span></label>
-            <input id="loginName" type="text" autocomplete="name" class="field" placeholder="अपना पूरा नाम लिखें" maxlength="60" />
-          </div>
-          <div>
-            <label class="block text-[11px] text-slate-300 font-semibold mb-1">Team / Designation <span class="text-slate-500 font-normal">(वैकल्पिक)</span></label>
-            <input id="loginRole" type="text" class="field" placeholder="e.g. Research, Social Desk, Jaipur" maxlength="50" />
-          </div>
-        </div>
-        <p id="loginErr" class="text-xs text-red-400 hidden"></p>
-        <p id="loginInfo" class="text-xs text-emerald-300 hidden"></p>
-        <button id="sendOtpBtn" onclick="requestOtp()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg transition">Send 6-Digit OTP →</button>
+      <!-- Segmented Auth Mode Switcher -->
+      <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950/90 border border-slate-800 text-xs">
+        <button id="loginTabPwd" type="button" onclick="setLoginMode('password')" class="py-2 px-2.5 rounded-lg bg-sky-600 text-white font-bold shadow transition">🔑 ID &amp; Password</button>
+        <button id="loginTabOtp" type="button" onclick="setLoginMode('otp')" class="py-2 px-2.5 rounded-lg text-slate-400 hover:text-white font-semibold transition">✉️ Team Email OTP</button>
       </div>
 
-      <!-- STEP 2: Verify 6-Digit OTP -->
-      <div id="otpStep2" class="hidden space-y-3">
-        <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-xs text-slate-300">
-          OTP भेजा गया है: <b id="otpSentEmail" class="text-sky-300"></b>
-          <div class="text-[11px] text-slate-500 mt-0.5">Inbox या Spam folder चेक करें (5 मिनट तक valid)।</div>
+      <!-- MODE 1: DIRECT ID & PASSWORD (Admin Zero-OTP + Shared Department Login) -->
+      <div id="pwdLoginPane" class="space-y-3">
+        <div>
+          <label class="block text-[11px] text-slate-300 font-semibold mb-1">Login ID / Email</label>
+          <input id="pwdLoginId" type="text" autocomplete="username" class="field" placeholder="Admin email ya Department ID" />
         </div>
         <div>
-          <label class="block text-[11px] text-slate-300 font-semibold mb-1">6-Digit OTP Code</label>
-          <input id="loginOtp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" class="field text-center text-xl font-extrabold tracking-[0.45em] text-emerald-300" placeholder="••••••" />
+          <label class="block text-[11px] text-slate-300 font-semibold mb-1">Password</label>
+          <div class="relative">
+            <input id="pwdLoginPass" type="password" autocomplete="current-password" class="field pr-10" placeholder="Enter your password" />
+            <button id="pwdEyeBtn" type="button" onclick="togglePwdVisibility()" title="Show/Hide Password" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-sky-300 text-xs font-bold">👁</button>
+          </div>
         </div>
-        <p id="otpErr" class="text-xs text-red-400 hidden"></p>
-        <button id="verifyOtpBtn" onclick="verifyOtp()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-sm shadow-lg transition">Verify &amp; Enter Dashboard</button>
-        <div class="flex items-center justify-between text-[11px] pt-1">
-          <button onclick="backToEmailStep()" class="text-slate-400 hover:text-white">← Change Email</button>
-          <button id="resendOtpBtn" onclick="requestOtp(true)" class="text-sky-400 hover:underline font-semibold">Resend OTP</button>
+        <p id="pwdErr" class="text-xs text-red-400 hidden"></p>
+        <p id="pwdInfo" class="text-xs text-sky-300 hidden"></p>
+        <button id="pwdLoginBtn" onclick="loginWithPassword()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg transition">Sign In to Dashboard →</button>
+        <div class="text-[11px] text-slate-500 text-center leading-relaxed pt-0.5">
+          Direct login for <span class="text-slate-300 font-semibold">Authorized Admins</span> &amp; <span class="text-slate-300 font-semibold">Department Desks</span> (No OTP required).
+        </div>
+      </div>
+
+      <!-- MODE 2: TEAM EMAIL OTP -->
+      <div id="otpLoginPane" class="hidden space-y-3">
+        <!-- STEP 1: Email (+ Name for new accounts) -->
+        <div id="otpStep1" class="space-y-2.5">
+          <div>
+            <label class="block text-[11px] text-slate-300 font-semibold mb-1">Email Address</label>
+            <input id="loginEmail" type="email" autocomplete="email" class="field" placeholder="name@example.com" />
+          </div>
+          <div id="newAccountFields" class="space-y-2">
+            <div>
+              <label class="block text-[11px] text-slate-300 font-semibold mb-1">Full Name <span id="nameHint" class="text-slate-500 font-normal">(नए अकाउंट के लिए ज़रूरी)</span></label>
+              <input id="loginName" type="text" autocomplete="name" class="field" placeholder="अपना पूरा नाम लिखें" maxlength="60" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-300 font-semibold mb-1">Team / Designation <span class="text-slate-500 font-normal">(वैकल्पिक)</span></label>
+              <input id="loginRole" type="text" class="field" placeholder="e.g. Research, Social Desk, Jaipur" maxlength="50" />
+            </div>
+          </div>
+          <p id="loginErr" class="text-xs text-red-400 hidden"></p>
+          <p id="loginInfo" class="text-xs text-emerald-300 hidden"></p>
+          <button id="sendOtpBtn" onclick="requestOtp()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg transition">Send 6-Digit OTP →</button>
+        </div>
+
+        <!-- STEP 2: Verify 6-Digit OTP -->
+        <div id="otpStep2" class="hidden space-y-3">
+          <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-xs text-slate-300">
+            OTP भेजा गया है: <b id="otpSentEmail" class="text-sky-300"></b>
+            <div class="text-[11px] text-slate-500 mt-0.5">Inbox या Spam folder चेक करें (5 मिनट तक valid)।</div>
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-300 font-semibold mb-1">6-Digit OTP Code</label>
+            <input id="loginOtp" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" class="field text-center text-xl font-extrabold tracking-[0.45em] text-emerald-300" placeholder="••••••" />
+          </div>
+          <p id="otpErr" class="text-xs text-red-400 hidden"></p>
+          <button id="verifyOtpBtn" onclick="verifyOtp()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-sm shadow-lg transition">Verify &amp; Enter Dashboard</button>
+          <div class="flex items-center justify-between text-[11px] pt-1">
+            <button onclick="backToEmailStep()" class="text-slate-400 hover:text-white">← Change Email</button>
+            <button id="resendOtpBtn" onclick="requestOtp(true)" class="text-sky-400 hover:underline font-semibold">Resend OTP</button>
+          </div>
         </div>
       </div>
     </div>
@@ -439,6 +469,20 @@
           <div id="watchFeed" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
         </div>
 
+        <!-- FB / IG HYBRID SUB-FILTER & 1-CLICK EXTENSION BAR -->
+        <div id="socialFilterBar" class="hidden glass-accent rounded-xl p-3 border-fuchsia-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[10px] font-extrabold text-fuchsia-300 uppercase tracking-wider mr-1">FB / IG:</span>
+            <button id="socSubALL" onclick="setSocialSub('ALL')" class="px-2.5 py-1 rounded-lg bg-fuchsia-600 text-white font-bold">All FB / IG</button>
+            <button id="socSubFB" onclick="setSocialSub('FB')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 font-semibold">📘 FB Posts</button>
+            <button id="socSubADS" onclick="setSocialSub('ADS')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-amber-300 font-semibold">💰 Meta Political Ads</button>
+            <button id="socSubCLIP" onclick="setSocialSub('CLIP')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-cyan-300 font-semibold">📌 Team Clipped</button>
+            <button id="socSubIG" onclick="setSocialSub('IG')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-pink-300 font-semibold">📷 Instagram</button>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="openManualModal()" class="px-2.5 py-1 rounded-lg bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400/50 text-fuchsia-200 font-bold">🧩 Extension Key / + Add</button>
+          </div>
+        </div>
         <div id="liveTvWall" class="hidden grid grid-cols-1 md:grid-cols-2 gap-3"></div>
         <div id="feed" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
       </section>
@@ -600,12 +644,15 @@
           <button id="admTabLogs" onclick="setAdminTab('logs')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold">2. Activity Timeline &amp; Top Searches</button>
           <button id="admTabXPool" onclick="setAdminTab('xpool')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-300 font-semibold">3. 🔑 Twitter API Pool (<span id="admXPoolPill">0/0</span>)</button>
           <button id="admTabSheet" onclick="setAdminTab('sheet')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-300 font-semibold">4. 📊 Sheet Archive (<span id="admSheetPill">0</span>)</button>
+          <button id="admTabDept" onclick="setAdminTab('dept')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-300 font-semibold">5. 🏢 Dept Access (<span id="admDeptPill">0</span>)</button>
         </div>
         <div id="admLogFilters" class="hidden flex flex-wrap items-center gap-1.5">
           <select id="admUserSelect" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"><option value="">All Users</option></select>
           <select id="admActionSelect" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-sky-300">
             <option value="ALL">All Actions</option>
-            <option value="LOGIN">Logins</option>
+            <option value="LOGIN">OTP Logins</option>
+            <option value="ADMIN_LOGIN">Admin Direct Logins</option>
+            <option value="DEPT_LOGIN">Department Logins</option>
             <option value="SIGNUP">New Signups</option>
             <option value="SEARCH">Searches</option>
             <option value="FILTER">Filters</option>
@@ -616,6 +663,7 @@
             <option value="TAB_VIEW">Tab Views</option>
             <option value="WATCHLIST">Handle Watch</option>
             <option value="TRENDING">Trending</option>
+            <option value="FB_CLIP">FB / IG 1-Click Clips</option>
           </select>
         </div>
       </div>
@@ -768,6 +816,74 @@
             </div>
           </div>
         </div>
+
+        <!-- View 5: Shared Department Accounts Management (ADMIN ONLY) -->
+        <div id="admDeptPane" class="hidden space-y-3">
+          <div class="bg-slate-950/85 border border-cyan-500/35 rounded-xl p-3.5 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-xs font-extrabold text-cyan-300 uppercase tracking-wide">🏢 Create Shared Department ID &amp; Password</h4>
+                <p class="text-[11px] text-slate-400">दूसरे विभाग (जैसे Police Desk, DIPR, CMO Media) के लिए 1 साझा ID &amp; Password बनाएँ — एक साथ कई लोग बिना OTP के लॉगिन कर सकेंगे (Admin Panel और X Errors उन्हें नहीं दिखेंगे)</p>
+              </div>
+              <span id="admPwdStatusPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-slate-900 border-slate-700 text-slate-300">Admin Direct Login: Checking...</span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <div>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Department Name *</label>
+                <input id="deptNameIn" type="text" maxlength="60" placeholder="e.g. DIPR Media Desk" class="field" />
+              </div>
+              <div>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Login ID * (no spaces)</label>
+                <input id="deptIdIn" type="text" maxlength="58" placeholder="e.g. dipr_desk ya dipr@ciu" class="field" />
+              </div>
+              <div>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Password * (min 6 chars)</label>
+                <div class="flex gap-1">
+                  <input id="deptPassIn" type="text" maxlength="50" placeholder="Strong password" class="field" />
+                  <button type="button" onclick="genDeptPassword()" title="Generate strong password" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold shrink-0">🎲</button>
+                </div>
+              </div>
+              <div>
+                <label class="block text-[10px] text-slate-400 font-semibold mb-1">Desk / Note (Optional)</label>
+                <div class="flex gap-1">
+                  <input id="deptNotesIn" type="text" maxlength="80" placeholder="e.g. Jaipur HQ" class="field" />
+                  <button id="createDeptBtn" type="button" onclick="createDeptAccount()" class="px-3 py-1 rounded-lg bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white text-xs font-bold whitespace-nowrap shrink-0">+ Create</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Instant Copyable Handover Credentials Banner -->
+          <div id="deptCredBox" class="hidden p-3.5 rounded-xl bg-emerald-950/45 border border-emerald-500/50 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="text-xs font-extrabold text-emerald-300">✅ Department Credentials Ready — Copy karke share karein (yeh password dobara plain text mein nahi dikhega)</div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="copyDeptHandover()" class="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold">📋 Copy Handover Message</button>
+                <button onclick="$('deptCredBox').classList.add('hidden')" class="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold">✕</button>
+              </div>
+            </div>
+            <pre id="deptCredPreview" class="p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 text-[11px] text-slate-200 font-mono whitespace-pre-wrap"></pre>
+          </div>
+
+          <!-- Department Accounts Directory Table -->
+          <div class="overflow-x-auto bg-slate-950/70 rounded-xl border border-slate-800">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
+                  <th class="py-2.5 px-3">Department &amp; Login ID</th>
+                  <th class="py-2.5 px-2 text-center">Status</th>
+                  <th class="py-2.5 px-2 text-center">Live Devices</th>
+                  <th class="py-2.5 px-2 text-center">Logins</th>
+                  <th class="py-2.5 px-2 text-center">Searches</th>
+                  <th class="py-2.5 px-3">Last Active / Device &amp; IP</th>
+                  <th class="py-2.5 px-3 text-right">Controls</th>
+                </tr>
+              </thead>
+              <tbody id="admDeptBody" class="divide-y divide-slate-800/70"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -818,13 +934,28 @@
     </div>
   </div>
 
-  <!-- MANUAL FB/IG MODAL -->
+  <!-- MANUAL FB/IG + 1-CLICK EXTENSION KEY MODAL -->
   <div id="manualModal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="glass rounded-2xl max-w-lg w-full p-5 space-y-2.5">
+    <div class="glass rounded-2xl max-w-lg w-full p-5 space-y-3 max-h-[90vh] overflow-y-auto thin-scroll">
       <div class="flex items-center justify-between">
-        <h3 class="text-base font-bold text-fuchsia-300">Facebook / Instagram पोस्ट जोड़ें</h3>
+        <h3 class="text-base font-bold text-fuchsia-300">Facebook / Instagram — 1-Click Extension &amp; Manual</h3>
         <button onclick="closeModal('manualModal')" class="text-slate-400 hover:text-white text-sm font-bold">✕ Close</button>
       </div>
+
+      <!-- 1-Click Chrome Extension Personal Setup Box -->
+      <div class="p-3 rounded-xl bg-slate-950/90 border border-cyan-500/40 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-extrabold text-cyan-300">🧩 1-Click Chrome Extension (Private Groups &amp; FB/IG)</span>
+          <button onclick="rotateClipToken()" title="पुरानी key बदलें" class="text-[10px] text-amber-300 hover:underline font-semibold">↻ Reset Key</button>
+        </div>
+        <p class="text-[11px] text-slate-400">Extension में नीचे दिया गया <b>Server URL</b> और अपनी निजी <b>Extension Key</b> पेस्ट करें — फिर Facebook के किसी भी Private Group या Post पर 1 क्लिक में सीधे यहाँ भेजें।</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+          <button onclick="copyServerUrl()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-bold text-left truncate">📋 Copy URL: <span id="clipSrvUrl"></span></button>
+          <button onclick="copyClipToken()" class="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/50 text-cyan-200 font-bold">🔑 Copy My Extension Key</button>
+        </div>
+      </div>
+
+      <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wide pt-1">या मैन्युअल पोस्ट जोड़ें:</div>
       <select id="mPlatform" class="field"><option value="FACEBOOK">Facebook</option><option value="INSTAGRAM">Instagram</option><option value="OTHER">Other</option></select>
       <input id="mAuthor" class="field" placeholder="किसने लिखा (पेज/अकाउंट का नाम)" maxlength="80" />
       <textarea id="mText" rows="4" class="field" placeholder="पोस्ट का text" maxlength="1000"></textarea>
@@ -847,7 +978,7 @@
   function saveUserKeywords() {
     const k = userKwStorageKey();
     if (k) localStorage.setItem(k, JSON.stringify(keywords));
-    if (currentUser) {
+    if (currentUser && !currentUser.is_shared_dept) {
       api("/api/user/keywords", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -866,7 +997,7 @@
   let trendingData = null, topNewsData = null, gsheetData = null, watchHandles = [], watchSelected = "", watchItems = [], watchSeenIds = new Set(), watchInitDone = false;
   let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
-  let currentSource = "SEARCH", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
+  let currentSource = "SEARCH", socialSubFilter = "ALL", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
   let activeKeywordFilter = null, allKeywordsActive = false, sentFilter = null;
   let selectedDistrict = null, selectedDept = null, selectedAccount = null, selectedHandle = null, selectedLeaderId = null;
   let leaderChartFocusId = null, customGraphState = null, pendingFeedback = null;
@@ -1087,6 +1218,66 @@
     }
     return r.json();
   }
+  let loginMode = "password";
+  let lastDeptHandover = "";
+  function setLoginMode(mode) {
+    loginMode = mode === "otp" ? "otp" : "password";
+    const isPwd = loginMode === "password";
+    $("pwdLoginPane").classList.toggle("hidden", !isPwd);
+    $("otpLoginPane").classList.toggle("hidden", isPwd);
+    $("loginTabPwd").className = isPwd
+      ? "py-2 px-2.5 rounded-lg bg-sky-600 text-white font-bold shadow transition"
+      : "py-2 px-2.5 rounded-lg text-slate-400 hover:text-white font-semibold transition";
+    $("loginTabOtp").className = !isPwd
+      ? "py-2 px-2.5 rounded-lg bg-sky-600 text-white font-bold shadow transition"
+      : "py-2 px-2.5 rounded-lg text-slate-400 hover:text-white font-semibold transition";
+    $("pwdErr").classList.add("hidden");
+    $("pwdInfo").classList.add("hidden");
+    $("loginErr").classList.add("hidden");
+    $("loginInfo").classList.add("hidden");
+    setTimeout(() => $(isPwd ? "pwdLoginId" : "loginEmail").focus(), 40);
+  }
+  function togglePwdVisibility() {
+    const inp = $("pwdLoginPass");
+    const isP = inp.type === "password";
+    inp.type = isP ? "text" : "password";
+    $("pwdEyeBtn").textContent = isP ? "🙈" : "👁";
+  }
+  async function loginWithPassword() {
+    const identifier = $("pwdLoginId").value.trim();
+    const password = $("pwdLoginPass").value.trim();
+    const errEl = $("pwdErr");
+    errEl.classList.add("hidden");
+    $("pwdInfo").classList.add("hidden");
+    if (!identifier || !password) {
+      errEl.textContent = "Login ID aur Password dono daalein.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    const btn = $("pwdLoginBtn");
+    btn.disabled = true; btn.textContent = "Signing in...";
+    try {
+      const r = await fetch("/api/auth/login-password", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier, password })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        errEl.textContent = data.detail || "Galat Login ID ya Password.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      $("pwdLoginPass").value = "";
+      localStorage.setItem("ciuwatch_token", data.token);
+      onAuthSuccess(data.user, data.online_count != null ? data.online_count : 1, data.x_pool || null);
+      showToast("स्वागत है, " + (data.user.name || data.user.email) + "!", "emerald");
+    } catch (e) {
+      errEl.textContent = "सर्वर से संपर्क नहीं हो पाया।";
+      errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false; btn.textContent = "Sign In to Dashboard →";
+    }
+  }
   function showLogin(errMsg = "") {
     $("loginBox").classList.remove("hidden");
     $("otpStep1").classList.remove("hidden");
@@ -1097,10 +1288,8 @@
     $("xErrorBox").classList.add("hidden");
     $("connBox").classList.add("hidden");
     $("sourceHealthCard").classList.add("hidden");
-    if (errMsg) { $("loginErr").textContent = errMsg; $("loginErr").classList.remove("hidden"); }
-    else $("loginErr").classList.add("hidden");
-    $("loginInfo").classList.add("hidden");
-    setTimeout(() => $("loginEmail").focus(), 50);
+    setLoginMode("password");
+    if (errMsg) { $("pwdErr").textContent = errMsg; $("pwdErr").classList.remove("hidden"); }
   }
   function backToEmailStep() {
     $("otpStep2").classList.add("hidden");
@@ -1121,6 +1310,14 @@
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { errEl.textContent = data.detail || "OTP नहीं भेजा जा सका।"; errEl.classList.remove("hidden"); return; }
+      if (data.status === "use_password") {
+        setLoginMode("password");
+        $("pwdLoginId").value = email;
+        $("pwdInfo").textContent = data.message || "ID & Password tab se direct login karein (No OTP).";
+        $("pwdInfo").classList.remove("hidden");
+        setTimeout(() => $("pwdLoginPass").focus(), 50);
+        return;
+      }
       if (data.status === "need_name") {
         $("nameHint").textContent = "(कृपया अपना पूरा नाम लिखें)";
         $("nameHint").className = "text-amber-400 font-bold";
@@ -1179,9 +1376,13 @@
     $("userPill").classList.remove("hidden");
 
     // Strict per-user filter isolation: load ONLY this user's saved filters (new user gets [] fresh dashboard!)
-    const serverKws = Array.isArray(user.keywords) ? user.keywords : null;
     const localKws = JSON.parse(localStorage.getItem(userKwStorageKey()) || "null");
-    keywords = serverKws !== null ? [...serverKws] : (Array.isArray(localKws) ? [...localKws] : []);
+    if (user.is_shared_dept) {
+      keywords = Array.isArray(localKws) ? [...localKws] : [];
+    } else {
+      const serverKws = Array.isArray(user.keywords) ? user.keywords : null;
+      keywords = serverKws !== null ? [...serverKws] : (Array.isArray(localKws) ? [...localKws] : []);
+    }
     if (userKwStorageKey()) localStorage.setItem(userKwStorageKey(), JSON.stringify(keywords));
 
     resetDashboardForUser();
@@ -1217,7 +1418,9 @@
     renderKeywords();
     showLogin();
   }
-  $("loginEmail").addEventListener("keydown", e => { if (e.key === "Enter") requestOtp(false); });
+  $("pwdLoginId").addEventListener("keydown", e => { if (e.key === "Enter") $("pwdLoginPass").focus(); });
+  $("pwdLoginPass").addEventListener("keydown", e => { if (e.key === "Enter") loginWithPassword(); });
+    $("loginEmail").addEventListener("keydown", e => { if (e.key === "Enter") requestOtp(false); });
   $("loginName").addEventListener("keydown", e => { if (e.key === "Enter") requestOtp(false); });
   $("loginOtp").addEventListener("keydown", e => { if (e.key === "Enter") verifyOtp(); });
 
@@ -1236,13 +1439,115 @@
     $("admTabLogs").className = tab === "logs" ? "px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold";
     $("admTabXPool").className = tab === "xpool" ? "px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-extrabold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-amber-300 font-semibold";
     $("admTabSheet").className = tab === "sheet" ? "px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-extrabold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-300 font-semibold";
+    $("admTabDept").className = tab === "dept" ? "px-3 py-1.5 rounded-lg bg-cyan-500 text-slate-950 font-extrabold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-300 font-semibold";
     $("admUsersPane").classList.toggle("hidden", tab !== "users");
     $("admLogsPane").classList.toggle("hidden", tab !== "logs");
     $("admXPoolPane").classList.toggle("hidden", tab !== "xpool");
     $("admSheetPane").classList.toggle("hidden", tab !== "sheet");
+    $("admDeptPane").classList.toggle("hidden", tab !== "dept");
     $("admLogFilters").classList.toggle("hidden", tab !== "logs");
     if (tab === "xpool") loadAdminXPool();
     if (tab === "sheet") loadAdminSheetStatus();
+    if (tab === "dept") loadAdminDepts();
+  }
+  function genDeptPassword() {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    let p = "CIU@";
+    for (let i = 0; i < 6; i++) p += chars[Math.floor(Math.random() * chars.length)];
+    $("deptPassIn").value = p;
+  }
+  function showDeptHandover(deptName, loginId, pwd) {
+    lastDeptHandover = `CIU Watch — Department Access
+Department: ${deptName}
+Portal: ${window.location.origin}
+Login ID: ${loginId}
+Password: ${pwd}
+
+Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
+    $("deptCredPreview").textContent = lastDeptHandover;
+    $("deptCredBox").classList.remove("hidden");
+  }
+  function copyDeptHandover() {
+    if (!lastDeptHandover) return;
+    if (navigator.clipboard) navigator.clipboard.writeText(lastDeptHandover).then(() => showToast("Login credentials copy ho gaye — ab WhatsApp/Email par share karein!", "emerald"));
+  }
+  function renderAdminDepts(list, adminPwdReady = null) {
+    const rows = Array.isArray(list) ? list : [];
+    $("admDeptPill").textContent = rows.filter(x => !x.disabled).length;
+    if (adminPwdReady !== null) {
+      const p = $("admPwdStatusPill");
+      if (adminPwdReady) {
+        p.textContent = "✓ Admin Direct Password Active";
+        p.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/20 border-emerald-500/40 text-emerald-300";
+      } else {
+        p.textContent = "⚠ Render mein ADMIN_PASSWORD add karein";
+        p.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 border-amber-500/40 text-amber-200";
+      }
+    }
+    $("admDeptBody").innerHTML = rows.map(d => {
+      const stBadge = d.disabled
+        ? '<span class="px-2 py-0.5 rounded bg-red-600/30 border border-red-500/50 text-red-200 font-bold text-[10px]">DISABLED</span>'
+        : d.online
+          ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>ONLINE</span>'
+          : '<span class="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 font-bold text-[10px]">ACTIVE</span>';
+      const toggleBtn = d.disabled
+        ? `<button data-act="deptenable" data-val="${esc(d.id)}" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">Enable</button>`
+        : `<button data-act="deptdisable" data-val="${esc(d.id)}" class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">Disable</button>`;
+      return `<tr class="hover:bg-slate-900/70 align-top">
+        <td class="py-2.5 px-3">
+          <div class="font-bold text-white">${esc(d.name)} ${d.source === "env" ? '<span class="ml-1 px-1 py-0.5 rounded bg-slate-800 text-slate-400 text-[9px]">ENV</span>' : ""}</div>
+          <div class="text-[11px] text-cyan-300 font-mono font-semibold">${esc(d.id)}</div>
+          ${d.notes ? `<div class="text-[10px] text-slate-400">${esc(d.notes)}</div>` : ""}
+        </td>
+        <td class="py-2.5 px-2 text-center">${stBadge}</td>
+        <td class="py-2.5 px-2 text-center"><span class="px-2 py-0.5 rounded-full bg-slate-800 text-white font-extrabold text-[11px]">${d.active_sessions || 0}</span></td>
+        <td class="py-2.5 px-2 text-center font-bold text-slate-200">${d.login_count || 0}</td>
+        <td class="py-2.5 px-2 text-center font-bold text-amber-300">${d.searches_total || 0}</td>
+        <td class="py-2.5 px-3 text-[10px]"><div class="text-slate-200">${esc(d.last_active)}</div><div class="text-slate-400">${esc(d.last_device || "-")} · ${esc(d.last_ip || "-")}</div></td>
+        <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
+          <button data-act="deptresetpwd" data-val="${esc(d.id)}" data-name="${esc(d.name)}" class="px-2 py-0.5 rounded bg-sky-600/25 border border-sky-500/40 text-sky-200 text-[10px] font-bold">🔑 Reset Pass</button>
+          <button data-act="deptkick" data-val="${esc(d.id)}" title="Force logout all devices" class="px-2 py-0.5 rounded bg-slate-800 border border-slate-600 text-slate-200 text-[10px] font-bold">Kick All</button>
+          ${toggleBtn}
+          <button data-act="deptdelete" data-val="${esc(d.id)}" title="Delete ID" class="px-1.5 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300 text-[10px] font-bold">🗑</button>
+        </td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="7" class="py-8 text-center text-slate-500">अभी कोई Department Shared ID नहीं बनी है। ऊपर से पहला Department ID बनाएँ।</td></tr>';
+  }
+  async function loadAdminDepts() {
+    if (!currentUser || !currentUser.is_admin) return;
+    try {
+      const r = await api("/api/admin/departments");
+      renderAdminDepts(r.departments || [], Boolean(r.admin_password_ready));
+    } catch (e) { showToast("Dept list error: " + e.message, "amber"); }
+  }
+  async function createDeptAccount() {
+    if (!currentUser || !currentUser.is_admin) return;
+    const name = $("deptNameIn").value.trim(), login_id = $("deptIdIn").value.trim().toLowerCase();
+    const password = $("deptPassIn").value.trim(), notes = $("deptNotesIn").value.trim();
+    if (!name || !login_id || !password) return showToast("Department Name, Login ID aur Password teeno zaroori hain.", "amber");
+    const btn = $("createDeptBtn"); btn.disabled = true; btn.textContent = "Saving...";
+    try {
+      const r = await api("/api/admin/departments", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, login_id, password, notes })
+      });
+      renderAdminDepts(r.departments || []);
+      showDeptHandover(name, login_id, password);
+      $("deptNameIn").value = ""; $("deptIdIn").value = ""; $("deptPassIn").value = ""; $("deptNotesIn").value = "";
+      showToast(`Department ID '${login_id}' ban gaya!`, "emerald");
+    } catch (e) { showToast("Create fail: " + e.message, "amber"); }
+    finally { btn.disabled = false; btn.textContent = "+ Create"; }
+  }
+  async function updateDeptAccount(login_id, action, extra = {}) {
+    try {
+      const r = await api("/api/admin/departments/update", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({ login_id, action }, extra))
+      });
+      renderAdminDepts(r.departments || []);
+      if (action === "reset_password" && extra.password) showDeptHandover(extra.deptName || login_id, login_id, extra.password);
+      showToast(`Department '${login_id}' updated (${action}).`, "emerald");
+    } catch (e) { showToast("Update fail: " + e.message, "amber"); }
   }
   function renderAdminSheetStatus(gs) {
     if (!gs) return;
@@ -1481,6 +1786,7 @@
       $("adminReportBtn").textContent = `👥 Team (${sm.online_now || 0} online)`;
       if (d.x_pool) renderAdminXPool(d.x_pool);
       if (d.gsheet) renderAdminSheetStatus(d.gsheet);
+      if (Array.isArray(d.departments)) renderAdminDepts(d.departments);
 
       // Populate user dropdown preserving selection
       const prevEm = $("admUserSelect").value;
@@ -1493,7 +1799,11 @@
           : u.online
             ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>ONLINE</span>'
             : '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">OFFLINE</span>';
-        const roleTag = u.is_admin ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">ADMIN</span>' : (u.role ? `<span class="ml-1 text-[10px] text-slate-400">· ${esc(u.role)}</span>` : "");
+        const roleTag = u.is_admin
+          ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">ADMIN</span>'
+          : (u.is_shared_dept
+              ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[9px] font-bold">🏢 DEPT${u.active_sessions > 1 ? " · " + u.active_sessions + " devices" : ""}</span>`
+              : (u.role ? `<span class="ml-1 text-[10px] text-slate-400">· ${esc(u.role)}</span>` : ""));
         const confPill = u.ai_conflicts > 0 ? `<div class="text-[9px] text-amber-400 font-bold">⚠ ${u.ai_conflicts} flag</div>` : "";
         const blockBtn = u.is_admin ? "" : (u.blocked
           ? `<button data-act="admunblock" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">Unblock</button>`
@@ -1749,6 +2059,15 @@
     });
     renderAccounts();
   }
+  function setSocialSub(sub) {
+    socialSubFilter = sub;
+    const map = { ALL: "bg-fuchsia-600 text-white font-bold", FB: "bg-sky-600 text-white font-bold", ADS: "bg-amber-500 text-slate-950 font-extrabold", CLIP: "bg-cyan-500 text-slate-950 font-extrabold", IG: "bg-pink-600 text-white font-bold" };
+    ["ALL", "FB", "ADS", "CLIP", "IG"].forEach(k => {
+      const b = $("socSub" + k);
+      if (b) b.className = "px-2.5 py-1 rounded-lg " + (k === sub ? map[k] : "bg-slate-800 text-slate-300 font-semibold");
+    });
+    feedSig = ""; renderFeed();
+  }
   function setGraphScope(scope) {
     graphScope = scope; customGraphState = null;
     $("cgResetBtn").classList.add("hidden"); $("cgMeta").classList.add("hidden");
@@ -1912,6 +2231,16 @@
       case "admblock": adminUserAct(v, "block"); break;
       case "admunblock": adminUserAct(v, "unblock"); break;
       case "admkick": adminUserAct(v, "force_logout"); break;
+      case "deptdisable": updateDeptAccount(v, "disable"); break;
+      case "deptenable": updateDeptAccount(v, "enable"); break;
+      case "deptkick": updateDeptAccount(v, "kick_all"); break;
+      case "deptdelete": if (confirm(`Department ID '${v}' ko permanently delete karna hai?`)) updateDeptAccount(v, "delete"); break;
+      case "deptresetpwd": {
+        const np = prompt(`'${v}' ke liye naya password daalein (min 6 chars):`);
+        if (np && np.trim().length >= 6) updateDeptAccount(v, "reset_password", { password: np.trim(), deptName: el.dataset.name || v });
+        else if (np !== null) showToast("Password kam se kam 6 characters ka hona chahiye.", "amber");
+        break;
+      }
       case "trendsearch": {
         queueEvent("TRENDING", "Search trend: " + v);
         $("instantSearch").value = v;
@@ -2334,7 +2663,12 @@
 
   function showView(name) {
     ["feed", "accountsView", "handlesView", "leadersView", "topNewsView", "trendingView", "watchlistView", "liveTvWall"].forEach(id => $(id).classList.toggle("hidden", id !== name));
-    if (name !== "feed") $("searchHandlesBox").classList.add("hidden");
+    if (name !== "feed") {
+      $("searchHandlesBox").classList.add("hidden");
+      $("socialFilterBar").classList.add("hidden");
+    } else {
+      $("socialFilterBar").classList.toggle("hidden", currentSource !== "SOCIAL");
+    }
   }
 
   // ---------- TOP 5 RAJASTHAN CROSS-PLATFORM NEWS ----------
@@ -2712,7 +3046,13 @@
       if (currentSource === "NEWSPAPER" && it.source !== "NEWSPAPER") return false;
       if (currentSource === "NEWS" && it.source !== "NEWS") return false;
       if (currentSource === "YOUTUBE" && it.source !== "YOUTUBE") return false;
-      if (currentSource === "SOCIAL" && it.source !== "FACEBOOK" && it.source !== "INSTAGRAM") return false;
+      if (currentSource === "SOCIAL") {
+        if (it.source !== "FACEBOOK" && it.source !== "INSTAGRAM") return false;
+        if (socialSubFilter === "FB" && (it.source !== "FACEBOOK" || it.is_ad)) return false;
+        if (socialSubFilter === "ADS" && !it.is_ad) return false;
+        if (socialSubFilter === "CLIP" && it.fb_kind !== "clipped") return false;
+        if (socialSubFilter === "IG" && it.source !== "INSTAGRAM") return false;
+      }
       if (currentSource === "HINDI" && it.language !== "Hindi") return false;
       if (currentSource === "ENGLISH" && it.language !== "English") return false;
       if (sentFilter && it.sentiment !== sentFilter) return false;
@@ -2731,7 +3071,7 @@
     lastFilteredItems = filtered;
     $("postCount").textContent = filtered.length + " posts";
 
-    const sig = currentSource + "|" + filtered.map(i => i.id + ":" + i.sentiment).join(",") + "|" + (allKeywordsActive ? "ALLKW" : (activeKeywordFilter || "")) + "|" + (selectedHandle || "") + "|" + (selectedAccount || "") + "|" + (selectedLeaderId || "") + "|" + selectedDate + "|" + q;
+    const sig = currentSource + ":" + socialSubFilter + "|" + filtered.map(i => i.id + ":" + i.sentiment).join(",") + "|" + (allKeywordsActive ? "ALLKW" : (activeKeywordFilter || "")) + "|" + (selectedHandle || "") + "|" + (selectedAccount || "") + "|" + (selectedLeaderId || "") + "|" + selectedDate + "|" + q;
     if (sig === feedSig && newIdSet.size === 0) return;
     feedSig = sig;
 
@@ -2747,6 +3087,12 @@
       const eng = (it.source === "X" || it.source === "FACEBOOK" || it.source === "INSTAGRAM") ? `❤ ${it.likes} &nbsp; 🔁 ${it.retweets}` : esc(it.department);
       const del = it.manual ? `<button data-act="delmanual" data-val="${esc(it.id)}" class="ml-2 text-slate-500 hover:text-red-400" title="हटाएँ">🗑</button>` : "";
       const trainTag = it.user_corrected ? (it.flagged_conflict ? '<span class="text-[9px] text-amber-300 font-bold">⚠ Override</span>' : '<span class="text-[9px] text-violet-300 font-bold">🧠 Learned</span>') : "";
+      const fbBadge = it.is_ad
+        ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 font-extrabold">💰 AD${it.ad_spend ? " · " + esc(it.ad_spend) : ""}</span>`
+        : (it.fb_kind === "clipped" ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-bold">📌 Clipped${it.clipped_by ? " (" + esc(it.clipped_by.split(" ")[0]) + ")" : ""}</span>`
+        : (it.fb_kind === "serper" ? '<span class="px-1.5 py-0.5 rounded bg-blue-500/20 border border-blue-400/40 text-blue-200 font-bold">🔎 FB Web</span>' : ""));
+      const adExtra = it.is_ad && (it.ad_byline || it.ad_impressions)
+        ? `<div class="text-[10px] text-amber-200/90 bg-amber-950/35 border border-amber-500/30 rounded-lg px-2 py-1 mb-2">${it.ad_byline ? "Paid by: <b>" + esc(it.ad_byline) + "</b>" : ""}${it.ad_byline && it.ad_impressions ? " · " : ""}${it.ad_impressions ? "Reach: <b>" + esc(it.ad_impressions) + "</b>" : ""}</div>` : "";
       const openMeta = `[${it.source}] ${it.author} | ${it.url}`;
 
       const rBtn = (mode, label, activeCls) => {
@@ -2757,11 +3103,11 @@
       return `<article class="glass rounded-xl p-4 border ${border} hover:border-sky-500/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
         <div>
           <div class="flex items-center justify-between gap-2 text-[10px] mb-2">
-            <div class="flex items-center gap-1 flex-wrap">${srcBadge(it)} ${sent} ${nb} ${trainTag}<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">${esc(it.district)}</span></div>
+            <div class="flex items-center gap-1 flex-wrap">${srcBadge(it)} ${fbBadge} ${sent} ${nb} ${trainTag}<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">${esc(it.district)}</span></div>
             <span class="text-emerald-300 font-semibold whitespace-nowrap">${timeLabel(it)}</span>
           </div>
           <p class="text-xs font-semibold text-sky-300 mb-1 cursor-pointer hover:underline" data-act="${it.source === "X" ? "handle" : "account"}" data-val="${esc(it.source === "X" ? (it.handle || it.author) : it.author)}">${esc(it.author)}</p>
-          <p class="text-[13px] text-slate-100 leading-relaxed mb-2.5 break-words">${highlightText(it.text)}</p>
+          ${adExtra}<p class="text-[13px] text-slate-100 leading-relaxed mb-2.5 break-words">${highlightText(it.text)}</p>
         </div>
         <div class="space-y-1.5 pt-2 border-t border-slate-800/80">
           <div class="flex items-center justify-between gap-2 text-[10px]">
@@ -2784,7 +3130,28 @@
 
   // ---------- modals & exports ----------
   function closeModal(id) { $(id).classList.add("hidden"); }
-  function openManualModal() { $("mErr").classList.add("hidden"); $("manualModal").classList.remove("hidden"); }
+  function openManualModal() {
+    $("mErr").classList.add("hidden");
+    $("clipSrvUrl").textContent = window.location.origin;
+    $("manualModal").classList.remove("hidden");
+  }
+  function copyServerUrl() {
+    const u = window.location.origin;
+    if (navigator.clipboard) navigator.clipboard.writeText(u).then(() => showToast("Server URL कॉपी हो गया: " + u, "emerald"));
+  }
+  function copyClipToken() {
+    const tok = (currentUser && currentUser.clip_token) || localStorage.getItem("ciuwatch_token") || "";
+    if (!tok) return showToast("पहले लॉगिन करें।", "amber");
+    if (navigator.clipboard) navigator.clipboard.writeText(tok).then(() => showToast("आपकी निजी Extension Key कॉपी हो गई! Chrome Extension में पेस्ट करें।", "emerald"));
+  }
+  async function rotateClipToken() {
+    if (!confirm("नई Extension Key बनानी है? पुरानी key बंद हो जाएगी।")) return;
+    try {
+      const r = await api("/api/user/clip-token/rotate", { method: "POST" });
+      if (currentUser && r.clip_token) currentUser.clip_token = r.clip_token;
+      showToast("नई Extension Key बन गई — अब Copy बटन दबाएँ।", "emerald");
+    } catch (e) { showToast("Reset fail: " + e.message, "amber"); }
+  }
   async function submitManual() {
     const err = $("mErr"), when = $("mWhen").value ? $("mWhen").value.replace("T", " ") : "";
     const body = { platform: $("mPlatform").value, author: $("mAuthor").value.trim(), text: $("mText").value.trim(), url: $("mUrl").value.trim(), posted_at: when, likes: parseInt($("mLikes").value || "0", 10) || 0 };
