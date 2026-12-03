@@ -469,22 +469,57 @@
           <div id="watchFeed" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
         </div>
 
-        <!-- FB / IG HYBRID SUB-FILTER & 1-CLICK EXTENSION BAR -->
-        <div id="socialFilterBar" class="hidden glass-accent rounded-xl p-3 border-fuchsia-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <span class="text-[10px] font-extrabold text-fuchsia-300 uppercase tracking-wider mr-1">FB / IG:</span>
-            <button id="socSubALL" onclick="setSocialSub('ALL')" class="px-2.5 py-1 rounded-lg bg-fuchsia-600 text-white font-bold">All FB / IG</button>
-            <button id="socSubFB" onclick="setSocialSub('FB')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 font-semibold">📘 FB Posts</button>
-            <button id="socSubADS" onclick="setSocialSub('ADS')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-amber-300 font-semibold">💰 Meta Political Ads</button>
-            <button id="socSubCLIP" onclick="setSocialSub('CLIP')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-cyan-300 font-semibold">📌 Team Clipped</button>
-            <button id="socSubIG" onclick="setSocialSub('IG')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-pink-300 font-semibold">📷 Instagram</button>
+        <!-- FB / IG LIVE KEYWORD SEARCH & HYBRID SUB-FILTER BAR -->
+        <div id="socialFilterBar" class="hidden glass-accent rounded-xl p-3 border-fuchsia-500/45 space-y-2.5 text-xs">
+          <!-- Row 1: Dedicated Facebook Live Keyword Search -->
+          <form onsubmit="runFbKeywordSearch(event)" class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[10px] font-extrabold text-sky-300 uppercase tracking-wider">🔎 FB Keyword:</span>
+            <input id="fbSearchInput" type="text" maxlength="80" placeholder="Facebook par live search (e.g. RPSC, Bhajanlal, Jaipur)..." class="bg-slate-950 border border-fuchsia-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white flex-1 min-w-[200px] focus:outline-none focus:border-sky-400" />
+            <select id="fbSearchScope" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-sky-200 font-semibold focus:outline-none">
+              <option value="all">All Facebook</option>
+              <option value="posts">Posts &amp; Pages</option>
+              <option value="groups">Public Groups</option>
+              <option value="reels">Reels &amp; Videos</option>
+            </select>
+            <select id="fbSearchWindow" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-amber-200 font-semibold focus:outline-none">
+              <option value="24h">Last 24h</option>
+              <option value="7d" selected>Last 7 Days</option>
+              <option value="30d">Last 30 Days</option>
+              <option value="any">Any Time</option>
+            </select>
+            <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900/90 border border-slate-700 text-[11px] text-slate-200 cursor-pointer select-none">
+              <input id="fbSearchRjOnly" type="checkbox" checked class="accent-sky-500" />
+              <span>RJ Only</span>
+            </label>
+            <button id="fbSearchBtn" type="submit" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-fuchsia-600 to-sky-600 hover:from-fuchsia-500 hover:to-sky-500 text-white font-bold whitespace-nowrap shadow">🔎 Search FB</button>
+            <a id="fbDirectOpenBtn" href="https://www.facebook.com/search/posts/?q=Rajasthan" target="_blank" rel="noopener noreferrer" onclick="updateFbDirectLink()" title="Direct Facebook par kholein (Chrome Extension se private posts clip karne ke liye)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 font-bold whitespace-nowrap">FB ↗</a>
+          </form>
+
+          <!-- Active FB Keyword Search Status Strip -->
+          <div id="fbSearchStatusBar" class="hidden flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-sky-950/55 border border-sky-500/40 text-[11px] text-sky-200">
+            <span id="fbSearchStatusText"></span>
+            <button type="button" onclick="clearFbKeywordSearch()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold">✕ Back to All FB/IG</button>
           </div>
-          <div class="flex items-center gap-1.5">
+
+          <!-- Row 2: Sub-Filters & 1-Click Extension -->
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[10px] font-extrabold text-fuchsia-300 uppercase tracking-wider mr-1">Filter:</span>
+              <button id="socSubALL" onclick="setSocialSub('ALL')" class="px-2.5 py-1 rounded-lg bg-fuchsia-600 text-white font-bold">All FB / IG</button>
+              <button id="socSubFB" onclick="setSocialSub('FB')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 font-semibold">📘 FB Posts</button>
+              <button id="socSubADS" onclick="setSocialSub('ADS')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-amber-300 font-semibold">💰 Meta Political Ads</button>
+              <button id="socSubCLIP" onclick="setSocialSub('CLIP')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-cyan-300 font-semibold">📌 Team Clipped</button>
+              <button id="socSubIG" onclick="setSocialSub('IG')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-pink-300 font-semibold">📷 Instagram</button>
+            </div>
             <button onclick="openManualModal()" class="px-2.5 py-1 rounded-lg bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400/50 text-fuchsia-200 font-bold">🧩 Extension Key / + Add</button>
           </div>
         </div>
         <div id="liveTvWall" class="hidden grid grid-cols-1 md:grid-cols-2 gap-3"></div>
         <div id="feed" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        <div id="feedLoadMoreWrap" class="hidden flex flex-col items-center gap-1.5 py-3">
+          <button id="feedLoadMoreBtn" onclick="loadMoreFeed()" class="px-5 py-2 rounded-xl bg-slate-800 hover:bg-sky-600/30 border border-sky-500/45 text-sky-200 text-xs font-bold shadow transition">Load More Posts ↓</button>
+          <span id="feedPageInfo" class="text-[11px] text-slate-400"></span>
+        </div>
       </section>
 
       <!-- RIGHT ANALYTICS & GRAPHS PANE -->
@@ -664,6 +699,7 @@
             <option value="WATCHLIST">Handle Watch</option>
             <option value="TRENDING">Trending</option>
             <option value="FB_CLIP">FB / IG 1-Click Clips</option>
+            <option value="FB_SEARCH">FB Keyword Searches</option>
           </select>
         </div>
       </div>
@@ -1038,11 +1074,13 @@
   let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
   let currentSource = "SEARCH", socialSubFilter = "ALL", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
+  let fbSearchState = null;
   let activeKeywordFilter = null, allKeywordsActive = false, sentFilter = null;
   let selectedDistrict = null, selectedDept = null, selectedAccount = null, selectedHandle = null, selectedLeaderId = null;
   let leaderChartFocusId = null, customGraphState = null, pendingFeedback = null;
 
   let selectedDate = "", soundOn = true, allItems = [], lastFilteredItems = [], latestPayload = null;
+  let feedPage = 1, feedPageSize = 120, feedHasMore = false, feedTotalItems = 0, feedLoadingMore = false;
   let seenIds = new Set(), firstLoad = true;
   let hourlyChartObj = null, donutChartObj = null, leaderChartObj = null, leaderBuzzChartObj = null;
   let lastHourlySig = "", lastDonutSig = "", lastLeaderChartSig = "", lastBuzzSig = "";
@@ -2180,6 +2218,52 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     });
     feedSig = ""; renderFeed();
   }
+  function updateFbDirectLink() {
+    const q = ($("fbSearchInput") && $("fbSearchInput").value.trim()) || "Rajasthan";
+    const rj = $("fbSearchRjOnly") && $("fbSearchRjOnly").checked;
+    const fullQ = (rj && !/rajasthan|राजस्थान/i.test(q)) ? (q + " Rajasthan") : q;
+    const a = $("fbDirectOpenBtn");
+    if (a) a.href = "https://www.facebook.com/search/posts/?q=" + encodeURIComponent(fullQ);
+  }
+  async function runFbKeywordSearch(e) {
+    if (e) e.preventDefault();
+    if (!currentUser) return;
+    const q = $("fbSearchInput").value.trim();
+    if (q.length < 2) return showToast("Kam se kam 2 letters ka Facebook keyword daalein.", "amber");
+    const scope = $("fbSearchScope").value || "all";
+    const win = $("fbSearchWindow").value || "7d";
+    const rj = $("fbSearchRjOnly").checked;
+    updateFbDirectLink();
+    const btn = $("fbSearchBtn");
+    btn.disabled = true; btn.textContent = "Searching...";
+    try {
+      const data = await api(`/api/fb/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}&window=${encodeURIComponent(win)}&rajasthan_only=${rj}`);
+      fbSearchState = data;
+      if (data.fb_direct_url && $("fbDirectOpenBtn")) $("fbDirectOpenBtn").href = data.fb_direct_url;
+      // Merge newly found FB posts into allItems so clicking Sentiment Suggest works seamlessly
+      const have = new Set(allItems.map(x => x.id));
+      (data.items || []).forEach(it => { if (!have.has(it.id)) { have.add(it.id); allItems.unshift(it); } });
+      const bar = $("fbSearchStatusBar"), txt = $("fbSearchStatusText");
+      const engStr = (data.engines_used && data.engines_used.length) ? (" · Engine: " + data.engines_used.join(" + ")) : "";
+      const hintStr = data.setup_hint ? (" · ⚠ " + data.setup_hint) : "";
+      txt.textContent = `FB Keyword "${data.query}" (${scope.toUpperCase()} · ${win}): ${data.count} posts mile${engStr}${hintStr}`;
+      bar.classList.remove("hidden");
+      feedSig = "";
+      renderFeed();
+      showToast(`Facebook par "${q}" ke ${data.count} posts mile!`, data.count > 0 ? "emerald" : "sky");
+    } catch (err) {
+      showToast("FB Search error: " + err.message, "amber");
+    } finally {
+      btn.disabled = false; btn.textContent = "🔎 Search FB";
+    }
+  }
+  function clearFbKeywordSearch() {
+    fbSearchState = null;
+    if ($("fbSearchInput")) $("fbSearchInput").value = "";
+    if ($("fbSearchStatusBar")) $("fbSearchStatusBar").classList.add("hidden");
+    feedSig = "";
+    renderFeed();
+  }
   function setGraphScope(scope) {
     graphScope = scope; customGraphState = null;
     $("cgResetBtn").classList.add("hidden"); $("cgMeta").classList.add("hidden");
@@ -2789,6 +2873,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     if (name !== "feed") {
       $("searchHandlesBox").classList.add("hidden");
       $("socialFilterBar").classList.add("hidden");
+      $("feedLoadMoreWrap").classList.add("hidden");
     } else {
       $("socialFilterBar").classList.toggle("hidden", currentSource !== "SOCIAL");
     }
@@ -3148,6 +3233,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
 
     if (currentSource === "SEARCH" && !hasFilter) {
       $("searchHandlesBox").classList.add("hidden");
+      $("feedLoadMoreWrap").classList.add("hidden");
       $("postCount").textContent = "Blank";
       lastFilteredItems = []; feedSig = "BLANK";
       container.innerHTML = `<div class="col-span-full rounded-2xl border border-dashed border-slate-700/80 bg-[#080f1f]/70 py-20 px-6 text-center space-y-3">
@@ -3165,7 +3251,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       return;
     }
 
-    const baseFiltered = allItems.filter(it => {
+    const feedSourcePool = (currentSource === "SOCIAL" && fbSearchState && Array.isArray(fbSearchState.items)) ? fbSearchState.items : allItems;
+    const baseFiltered = feedSourcePool.filter(it => {
       if (currentSource === "X" && it.source !== "X") return false;
       if (currentSource === "NEWSPAPER" && it.source !== "NEWSPAPER") return false;
       if (currentSource === "NEWS" && it.source !== "NEWS") return false;
@@ -3195,7 +3282,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     lastFilteredItems = filtered;
     $("postCount").textContent = filtered.length + " posts";
 
-    const sig = currentSource + ":" + socialSubFilter + "|" + filtered.map(i => i.id + ":" + i.sentiment).join(",") + "|" + (allKeywordsActive ? "ALLKW" : (activeKeywordFilter || "")) + "|" + (selectedHandle || "") + "|" + (selectedAccount || "") + "|" + (selectedLeaderId || "") + "|" + selectedDate + "|" + q;
+    const sig = currentSource + ":" + socialSubFilter + ":" + (fbSearchState ? fbSearchState.query + ":" + fbSearchState.scope + ":" + fbSearchState.window : "") + "|" + filtered.map(i => i.id + ":" + i.sentiment).join(",") + "|" + (allKeywordsActive ? "ALLKW" : (activeKeywordFilter || "")) + "|" + (selectedHandle || "") + "|" + (selectedAccount || "") + "|" + (selectedLeaderId || "") + "|" + selectedDate + "|" + q;
     if (sig === feedSig && newIdSet.size === 0) return;
     feedSig = sig;
 
@@ -3214,7 +3301,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       const fbBadge = it.is_ad
         ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 font-extrabold">💰 AD${it.ad_spend ? " · " + esc(it.ad_spend) : ""}</span>`
         : (it.fb_kind === "clipped" ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-bold">📌 Clipped${it.clipped_by ? " (" + esc(it.clipped_by.split(" ")[0]) + ")" : ""}</span>`
-        : (it.fb_kind === "serper" ? '<span class="px-1.5 py-0.5 rounded bg-blue-500/20 border border-blue-400/40 text-blue-200 font-bold">🔎 FB Web</span>' : ""));
+        : (it.fb_kind === "reels_api" ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 font-bold">🎬 FB Reels</span>'
+        : (it.fb_kind === "serper" ? (it.fb_sub === "group" ? '<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 font-bold">👥 FB Group</span>' : (it.fb_sub === "reel" ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 font-bold">🎬 FB Video</span>' : '<span class="px-1.5 py-0.5 rounded bg-blue-500/20 border border-blue-400/40 text-blue-200 font-bold">🔎 FB Search</span>')) : "")));
       const adExtra = it.is_ad && (it.ad_byline || it.ad_impressions)
         ? `<div class="text-[10px] text-amber-200/90 bg-amber-950/35 border border-amber-500/30 rounded-lg px-2 py-1 mb-2">${it.ad_byline ? "Paid by: <b>" + esc(it.ad_byline) + "</b>" : ""}${it.ad_byline && it.ad_impressions ? " · " : ""}${it.ad_impressions ? "Reach: <b>" + esc(it.ad_impressions) + "</b>" : ""}</div>` : "";
       const openMeta = `[${it.source}] ${it.author} | ${it.url}`;
@@ -3250,6 +3338,55 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
         </div>
       </article>`;
     }).join("");
+    updateFeedPaginationUI();
+  }
+  function updateFeedPaginationUI() {
+    const wrap = $("feedLoadMoreWrap"), btn = $("feedLoadMoreBtn"), info = $("feedPageInfo");
+    if (!wrap || !btn || !info) return;
+    if (currentSource === "LIVE_TV" || currentSource === "LEADERS" || currentSource === "TRENDING" || currentSource === "TOP_NEWS" || currentSource === "WATCHLIST" || currentSource === "HANDLES" || currentSource === "ACCOUNTS") {
+      wrap.classList.add("hidden");
+      return;
+    }
+    if (feedHasMore && feedTotalItems > allItems.length) {
+      wrap.classList.remove("hidden");
+      btn.disabled = feedLoadingMore;
+      btn.textContent = feedLoadingMore ? "Loading more posts..." : `Load More Posts (+${Math.min(feedPageSize, feedTotalItems - allItems.length)}) ↓`;
+      info.textContent = `Loaded ${allItems.length} of ${feedTotalItems} posts (Page ${feedPage})`;
+    } else {
+      wrap.classList.add("hidden");
+    }
+  }
+  async function loadMoreFeed() {
+    if (!currentUser || feedLoadingMore || !feedHasMore) return;
+    feedLoadingMore = true;
+    updateFeedPaginationUI();
+    try {
+      const qTxt = ($("instantSearch") && $("instantSearch").value.trim()) || "";
+      let reqKws = [];
+      if (activeKeywordFilter) reqKws = [activeKeywordFilter];
+      else if (qTxt.length >= 2) reqKws = [qTxt];
+      else if (keywords.length) reqKws = keywords;
+      const dateParam = selectedDate ? "&date=" + encodeURIComponent(selectedDate) : "";
+      const nextPage = feedPage + 1;
+      const data = await api(`/api/feed?keywords=${encodeURIComponent(reqKws.join(","))}&force=false&page=${nextPage}&page_size=${feedPageSize}${dateParam}`);
+      const more = data.items || [];
+      const have = new Set(allItems.map(x => x.id));
+      more.forEach(it => { if (!have.has(it.id)) { have.add(it.id); allItems.push(it); } });
+      if (data.pagination) {
+        feedPage = data.pagination.page || nextPage;
+        feedHasMore = Boolean(data.pagination.has_more);
+        feedTotalItems = data.pagination.total_items || allItems.length;
+      } else {
+        feedHasMore = false;
+      }
+      feedSig = "";
+      renderFeed();
+    } catch (e) {
+      showToast("Load more fail: " + e.message, "amber");
+    } finally {
+      feedLoadingMore = false;
+      updateFeedPaginationUI();
+    }
   }
 
   // ---------- modals & exports ----------
@@ -3362,7 +3499,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       }
       const dateParam = selectedDate ? "&date=" + encodeURIComponent(selectedDate) : "";
       const lfParam = liveFilter ? "&live_filter=true" : "";
-      const data = await api(`/api/feed?keywords=${encodeURIComponent(reqKws.join(","))}&force=${force}${lfParam}${dateParam}`, { signal: myCtrl.signal });
+      const data = await api(`/api/feed?keywords=${encodeURIComponent(reqKws.join(","))}&force=${force}${lfParam}${dateParam}&page=1&page_size=${feedPageSize}`, { signal: myCtrl.signal });
       if (myCtrl !== activeCtrl) return;
       latestPayload = data; lastOkTs = Date.now(); lastServerTime = data.server_time || (Date.now() / 1000);
       missedX = 0; missedMedia = 0; failCount = 0;
@@ -3443,6 +3580,13 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       }
     });
     allItems = data.items || [];
+    if (data.pagination) {
+      feedPage = data.pagination.page || 1;
+      feedHasMore = Boolean(data.pagination.has_more);
+      feedTotalItems = data.pagination.total_items || allItems.length;
+    } else {
+      feedPage = 1; feedHasMore = false; feedTotalItems = allItems.length;
+    }
     renderCharts(data); renderRadars(); renderFeed(newIds); updatePauseUI();
 
     if (!firstLoad && !isArchive && newIds.size > 0) {
