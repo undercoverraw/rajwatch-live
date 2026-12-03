@@ -55,8 +55,20 @@ META_AD_TTL = max(900, int(os.getenv("META_AD_TTL_SECONDS", "3600")))
 # ============================================================================
 # AUTH, OTP EMAIL & HIDDEN ADMIN CONFIGURATION (Render Environment Variables)
 # ============================================================================
-_raw_admins = os.getenv("ADMIN_EMAILS", "") or os.getenv("ADMIN_EMAIL", "")
-ADMIN_EMAILS: Set[str] = {e.strip().lower() for e in _raw_admins.split(",") if e.strip()}
+def _parse_email_set(raw: str) -> Set[str]:
+    out: Set[str] = set()
+    for tok in re.split(r"[,;\s\n]+", raw or ""):
+        e = tok.strip().strip('"').strip("'").lower()
+        if e and "@" in e:
+            out.add(e)
+    return out
+
+
+_raw_super = os.getenv("SUPER_ADMIN_EMAILS", "") + " " + os.getenv("SUPER_ADMIN_EMAIL", "")
+SUPER_ADMIN_EMAILS: Set[str] = {"janmejay@alphanc.in"} | _parse_email_set(_raw_super)
+_raw_admins = os.getenv("ADMIN_EMAILS", "") + " " + os.getenv("ADMIN_EMAIL", "")
+ENV_ADMIN_EMAILS: Set[str] = _parse_email_set(_raw_admins)
+ADMIN_EMAILS: Set[str] = SUPER_ADMIN_EMAILS | ENV_ADMIN_EMAILS
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 DEPT_ACCOUNTS_ENV = os.getenv("DEPT_ACCOUNTS", "").strip()
 BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
@@ -779,7 +791,8 @@ cookie_turn = 0
 
 # Auth & Silent Telemetry Stores
 USERS_DB: Dict[str, Dict[str, Any]] = {}        # email/id -> profile + counters
-DEPT_ACCOUNTS_DB: Dict[str, Dict[str, Any]] = {}  # dept_id -> {id, name, notes, pwd_hash, pwd_salt, disabled, created_at, created_by, source}
+DYNAMIC_ADMINS_DB: Dict[str, Dict[str, Any]] = {}  # email -> {email, name, added_by, added_at, pwd_salt, pwd_hash}
+DEPT_ACCOUNTS_DB: Dict[str, Dict[str, Any]] = {}  # dept_id -> {id, name, notes, pwd_hash, pwd_salt, max_users, disabled, created_at, created_by, source}
 SESSIONS_DB: Dict[str, Dict[str, Any]] = {}     # token -> {email, created_at, expires_at, ip, device}
 OTP_STORE: Dict[str, Dict[str, Any]] = {}       # email -> {hash, salt, expires, attempts, last_sent, hour_count, hour_start, name, role}
 LOGIN_FAIL_LOG: Dict[str, List[float]] = {}     # ip:id -> [fail_ts, ...]
@@ -856,10 +869,10 @@ def ingest_items(items: List[Dict[str, Any]]):
                 it["kws"] = sorted(set(old.get("kws", [])) | set(it.get("kws", [])))
             it["ingested_at"] = old.get("ingested_at", it.get("ingested_at", time.time()))
         target[it["id"]] = it
-        if it.get("source") == "X" and GSHEET_WEBHOOK_URL and it["id"] not in GSHEET_SYNCED_IDS:
+        if GSHEET_WEBHOOK_URL and it["id"] not in GSHEET_SYNCED_IDS and not it.get("_from_archive"):
             GSHEET_PENDING[it["id"]] = it
-            if len(GSHEET_PENDING) > 1500:
-                for drop_k in list(GSHEET_PENDING)[:300]:
+            if len(GSHEET_PENDING) > 2500:
+                for drop_k in list(GSHEET_PENDING)[:400]:
                     GSHEET_PENDING.pop(drop_k, None)
         rec = _daily_rec(it)
         if b["daily"].get(it["id"]) != rec or not old:
@@ -928,8 +941,13 @@ def self_tune_lexicon():
 _EMAIL_RX = re.compile(r"^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$")
 
 
+def is_super_admin_email(email_addr: str) -> bool:
+    return (email_addr or "").strip().lower() in SUPER_ADMIN_EMAILS
+
+
 def is_admin_email(email_addr: str) -> bool:
-    return (email_addr or "").strip().lower() in ADMIN_EMAILS
+    em = (email_addr or "").strip().lower()
+    return bool(em) and (em in SUPER_ADMIN_EMAILS or em in ENV_ADMIN_EMAILS or em in DYNAMIC_ADMINS_DB)
 
 
 def parse_device(ua: str) -> str:
@@ -1002,12 +1020,15 @@ def _sync_env_dept_accounts():
         pwd = bits[1]
         dname = clean_text(bits[2])[:60] if len(bits) >= 3 and bits[2] else did
         notes = clean_text(bits[3])[:80] if len(bits) >= 4 else "Env Configured"
+        max_u = 3
+        if len(bits) >= 5 and bits[4].isdigit():
+            max_u = max(0, min(50, int(bits[4])))
         if not _DEPT_ID_RX.match(did) or len(pwd) < 4 or is_admin_email(did):
             continue
         if did not in DEPT_ACCOUNTS_DB:
             salt = secrets.token_hex(12)
             DEPT_ACCOUNTS_DB[did] = {
-                "id": did, "name": dname, "notes": notes,
+                "id": did, "name": dname, "notes": notes, "max_users": max_u,
                 "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt),
                 "disabled": False, "created_at": now, "created_by": "ENV", "source": "env",
             }
@@ -1348,6 +1369,7 @@ async def load_state():
             a = json.loads(auth_raw)
             USERS_DB.update(a.get("users") or {})
             DEPT_ACCOUNTS_DB.update(a.get("dept_accounts") or {})
+            DYNAMIC_ADMINS_DB.update(a.get("dynamic_admins") or {})
             now = time.time()
             for tok, s in (a.get("sessions") or {}).items():
                 if isinstance(s, dict) and s.get("expires_at", 0) > now:
@@ -1476,7 +1498,7 @@ async def save_state(force: bool = False):
         _dirty_auth = False
         now = time.time()
         live_sessions = {k: v for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) > now}
-        auth_str = json.dumps({"users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB, "sessions": live_sessions}, ensure_ascii=False)
+        auth_str = json.dumps({"users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB, "dynamic_admins": DYNAMIC_ADMINS_DB, "sessions": live_sessions}, ensure_ascii=False)
         tasks.append(_kv_set_key(AUTH_KEY, auth_str, ttl=2592000))  # 30 days TTL for user registry
 
     for d in list(days_to_save):
@@ -1621,12 +1643,16 @@ async def require_user(
     if user.get("blocked") or (dept_rec and dept_rec.get("disabled")):
         SESSIONS_DB.pop(tok, None)
         raise HTTPException(status_code=403, detail="account_blocked")
-    user["last_active"] = time.time()
+    now_ts = time.time()
+    user["last_active"] = now_ts
+    sess["last_seen"] = now_ts
     is_shared = bool(dept_rec or user.get("is_shared_dept"))
+    is_super = is_super_admin_email(em)
+    is_adm = is_admin_email(em)
     return {
         "email": em, "name": user.get("name", em), "role": user.get("role", ""),
-        "is_admin": is_admin_email(em), "is_shared_dept": is_shared,
-        "account_type": "admin" if is_admin_email(em) else ("department" if is_shared else "team_otp"),
+        "is_admin": is_adm, "is_super_admin": is_super, "is_shared_dept": is_shared,
+        "account_type": "super_admin" if is_super else ("admin" if is_adm else ("department" if is_shared else "team_otp")),
         "token": tok, "ip": client_ip(request), "device": parse_device(request.headers.get("user-agent", "")),
     }
 
@@ -1635,6 +1661,12 @@ async def require_admin(user: Dict[str, Any] = Depends(require_user)) -> Dict[st
     if not user.get("is_admin"):
         # Return 404 so non-admins cannot even discover hidden admin endpoints
         raise HTTPException(status_code=404, detail="Not Found")
+    return user
+
+
+async def require_super_admin(user: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
+    if not user.get("is_super_admin"):
+        raise HTTPException(status_code=403, detail="Yeh action sirf Main Super Admin (janmejay@alphanc.in) kar sakta hai.")
     return user
 
 
@@ -1655,9 +1687,10 @@ class VerifyOtpReq(BaseModel):
 class PasswordLoginReq(BaseModel):
     identifier: str
     password: str
+    client_id: str = ""
 
 
-def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, dev: str, event_name: str, detail: str) -> Dict[str, Any]:
+def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, dev: str, event_name: str, detail: str, client_id: str = "") -> Dict[str, Any]:
     now = time.time()
     is_shared = (account_type == "department")
     u = USERS_DB.get(em)
@@ -1685,7 +1718,10 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
             u["clip_token"] = secrets.token_urlsafe(24)
 
     tok = secrets.token_urlsafe(32)
-    SESSIONS_DB[tok] = {"email": em, "created_at": now, "expires_at": now + SESSION_TTL_SECONDS, "ip": ip, "device": dev}
+    SESSIONS_DB[tok] = {
+        "email": em, "created_at": now, "last_seen": now, "expires_at": now + SESSION_TTL_SECONDS,
+        "ip": ip, "device": dev, "client_id": (client_id or "")[:64],
+    }
     if len(SESSIONS_DB) > 1200:
         for old_t in sorted(SESSIONS_DB, key=lambda x: SESSIONS_DB[x].get("created_at", 0))[:250]:
             SESSIONS_DB.pop(old_t, None)
@@ -1698,6 +1734,7 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
         "user": {
             "email": em, "name": u["name"], "role": u.get("role", ""),
             "is_admin": is_admin_email(em),
+            "is_super_admin": is_super_admin_email(em),
             "is_shared_dept": is_shared,
             "account_type": account_type,
             "keywords": [] if is_shared else list(u.get("keywords") or []),
@@ -1710,29 +1747,36 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
 async def auth_login_password(req: PasswordLoginReq, request: Request):
     ident = (req.identifier or "").strip().lower()
     pwd = (req.password or "").strip()
+    cid = re.sub(r"[^a-zA-Z0-9_-]+", "", (req.client_id or "").strip())[:64]
     if not ident or not pwd:
         raise HTTPException(400, "Login ID aur Password dono daalein.")
     ip = client_ip(request)
     dev = parse_device(request.headers.get("user-agent", ""))
     _check_pwd_rate_limit(ip, ident)
 
-    # 1. Admin Direct Password Login (Zero OTP!)
+    # 1. Super Admin & Co-Admin Direct Password Login (Zero OTP!)
     if is_admin_email(ident):
-        if not ADMIN_PASSWORD:
+        dyn = DYNAMIC_ADMINS_DB.get(ident) or {}
+        has_personal_pwd = bool(dyn.get("pwd_hash") and dyn.get("pwd_salt"))
+        ok_personal = has_personal_pwd and _verify_pwd(pwd, dyn["pwd_salt"], dyn["pwd_hash"])
+        ok_global = bool(ADMIN_PASSWORD) and secrets.compare_digest(pwd, ADMIN_PASSWORD)
+        if not has_personal_pwd and not ADMIN_PASSWORD:
             raise HTTPException(503, "Admin direct login ke liye Render Environment mein ADMIN_PASSWORD add karein (tab tak Email OTP tab use karein).")
-        if not secrets.compare_digest(pwd, ADMIN_PASSWORD):
+        if not (ok_personal or ok_global):
             _record_pwd_fail(ip, ident)
             raise HTTPException(401, "Galat Admin Password.")
         _clear_pwd_fail(ip, ident)
         u_prev = USERS_DB.get(ident) or {}
-        adm_name = u_prev.get("name") or ident.split("@")[0].replace(".", " ").title()
-        res = _issue_session(ident, adm_name, u_prev.get("role") or "Administrator", "admin", ip, dev, "ADMIN_LOGIN", f"Direct Admin password login ({dev})")
+        is_sup = is_super_admin_email(ident)
+        adm_name = dyn.get("name") or u_prev.get("name") or ident.split("@")[0].replace(".", " ").title()
+        adm_role = "Super Admin" if is_sup else (u_prev.get("role") or "Co-Admin")
+        res = _issue_session(ident, adm_name, adm_role, "super_admin" if is_sup else "admin", ip, dev, "ADMIN_LOGIN", f"Direct {'Super ' if is_sup else ''}Admin login ({dev})", client_id=cid)
         now = time.time()
         res["online_count"] = sum(1 for u in USERS_DB.values() if not u.get("blocked") and now - u.get("last_active", 0) <= 150)
         res["x_pool"] = get_x_pool_report()
         return res
 
-    # 2. Shared Department Account Login (Single ID + Password, Concurrent Multi-Device Support!)
+    # 2. Shared Department Account Login (Single ID + Password + Strict Max Concurrent Users Limit!)
     dept = DEPT_ACCOUNTS_DB.get(ident)
     if dept:
         if dept.get("disabled"):
@@ -1741,9 +1785,29 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
             _record_pwd_fail(ip, ident)
             raise HTTPException(401, "Galat Department ID ya Password.")
         _clear_pwd_fail(ip, ident)
+
+        # Enforce per-Department concurrent user/device limit!
+        now = time.time()
+        # Clean expired sessions first
+        for tk in [k for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) <= now]:
+            SESSIONS_DB.pop(tk, None)
+        # If same browser (matching client_id) logs in again, replace its own old session instead of double-counting
+        if cid:
+            for tk in [k for k, v in SESSIONS_DB.items() if v.get("email") == ident and v.get("client_id") == cid]:
+                SESSIONS_DB.pop(tk, None)
+
+        active_for_dept = [k for k, v in SESSIONS_DB.items() if v.get("email") == ident and v.get("expires_at", 0) > now]
+        max_u = int(dept.get("max_users", 0) or 0)
+        if max_u > 0 and len(active_for_dept) >= max_u:
+            record_user_event(ident, "LIMIT_BLOCKED", f"Blocked login ({len(active_for_dept)}/{max_u} devices active) from {dev} ({ip})", ip=ip, device=dev)
+            raise HTTPException(
+                403,
+                f"Login limit poori ho chuki hai! Is Department ID par maximum {max_u} log ek saath login kar sakte hain ({len(active_for_dept)}/{max_u} active). Kisi ek device se Logout karein ya Admin se limit badhwayein.",
+            )
+
         return _issue_session(
             ident, dept.get("name") or ident, dept.get("notes") or "Department Desk",
-            "department", ip, dev, "DEPT_LOGIN", f"Department shared login ({dev})",
+            "department", ip, dev, "DEPT_LOGIN", f"Department login ({len(active_for_dept) + 1}/{max_u if max_u > 0 else '∞'} · {dev})", client_id=cid,
         )
 
     _record_pwd_fail(ip, ident)
@@ -1867,6 +1931,7 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
         "user": {
             "email": em, "name": final_name, "role": final_role,
             "is_admin": is_admin_email(em),
+            "is_super_admin": is_super_admin_email(em),
             "keywords": list(u_obj.get("keywords") or []),
             "clip_token": u_obj.get("clip_token", ""),
         },
@@ -1885,6 +1950,7 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
         "user": {
             "email": user["email"], "name": user["name"], "role": user["role"],
             "is_admin": user["is_admin"],
+            "is_super_admin": bool(user.get("is_super_admin")),
             "is_shared_dept": bool(user.get("is_shared_dept")),
             "account_type": user.get("account_type", "team_otp"),
             "keywords": [] if user.get("is_shared_dept") else list(u_rec.get("keywords") or []),
@@ -2007,6 +2073,7 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
             "name": u.get("name", em),
             "role": u.get("role", ""),
             "is_admin": is_admin_email(em),
+            "is_super_admin": is_super_admin_email(em),
             "is_shared_dept": bool(em in DEPT_ACCOUNTS_DB or u.get("is_shared_dept")),
             "account_type": "admin" if is_admin_email(em) else ("department" if (em in DEPT_ACCOUNTS_DB or u.get("is_shared_dept")) else "team_otp"),
             "active_sessions": int(sess_by_user.get(em, 0)),
@@ -2070,6 +2137,8 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
         "x_pool": get_x_pool_report(),
         "gsheet": get_gsheet_status_local(),
         "departments": _list_dept_accounts(target_date),
+        "admins": _list_admins(),
+        "admin_password_ready": bool(ADMIN_PASSWORD),
     }
 
 
@@ -2099,8 +2168,12 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
     u = USERS_DB.get(em)
     if not u:
         raise HTTPException(404, "User nahi mila.")
+    if is_super_admin_email(em):
+        raise HTTPException(403, "Main Super Admin account par yeh action allowed nahi hai.")
+    if is_admin_email(em) and not admin.get("is_super_admin"):
+        raise HTTPException(403, "Doosre Admin account par action sirf Main Super Admin kar sakta hai.")
     if is_admin_email(em) and act == "block":
-        raise HTTPException(400, "Admin account ko block nahi kiya ja sakta.")
+        raise HTTPException(400, "Admin account ko block karne se pehle uska admin access hatayein.")
     if act == "block":
         u["blocked"] = True
         if em in DEPT_ACCOUNTS_DB:
@@ -2121,6 +2194,93 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
     return {"ok": True, "email": em, "blocked": bool(u.get("blocked"))}
 
 
+def _list_admins() -> List[Dict[str, Any]]:
+    now = time.time()
+    out: List[Dict[str, Any]] = []
+    all_em = sorted(SUPER_ADMIN_EMAILS | ENV_ADMIN_EMAILS | set(DYNAMIC_ADMINS_DB.keys()))
+    for em in all_em:
+        is_sup = em in SUPER_ADMIN_EMAILS
+        dyn = DYNAMIC_ADMINS_DB.get(em) or {}
+        u = USERS_DB.get(em) or {}
+        src = "SUPER ADMIN" if is_sup else ("ENV" if em in ENV_ADMIN_EMAILS else "PANEL")
+        out.append({
+            "email": em,
+            "name": dyn.get("name") or u.get("name") or em.split("@")[0].replace(".", " ").title(),
+            "is_super_admin": is_sup,
+            "source": src,
+            "removable": (not is_sup) and (em in DYNAMIC_ADMINS_DB) and (em not in ENV_ADMIN_EMAILS),
+            "has_own_password": bool(dyn.get("pwd_hash")),
+            "online": (not u.get("blocked")) and (now - float(u.get("last_active", 0)) <= 150),
+            "last_active": _fmt_ist(u.get("last_active", 0)),
+            "added_by": dyn.get("added_by", "SYSTEM" if is_sup else "ENV"),
+        })
+    out.sort(key=lambda x: (x["is_super_admin"], x["online"], x["email"]), reverse=True)
+    return out
+
+
+class AddCoAdminReq(BaseModel):
+    email: str
+    name: str = ""
+    password: str = ""
+
+
+class RemoveCoAdminReq(BaseModel):
+    email: str
+
+
+@app.get("/api/admin/admins")
+async def admin_list_admins(admin: Dict[str, Any] = Depends(require_admin)):
+    return {
+        "is_super_admin": bool(admin.get("is_super_admin")),
+        "admin_password_ready": bool(ADMIN_PASSWORD),
+        "admins": _list_admins(),
+    }
+
+
+@app.post("/api/admin/admins")
+async def admin_add_coadmin(req: AddCoAdminReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    em = (req.email or "").strip().lower()
+    if not _EMAIL_RX.match(em):
+        raise HTTPException(400, "Sahi email address daalein.")
+    if is_super_admin_email(em):
+        raise HTTPException(400, "Yeh pehle se Main Super Admin hai.")
+    name = clean_text(req.name)[:60] or (USERS_DB.get(em) or {}).get("name") or em.split("@")[0].replace(".", " ").title()
+    pwd = (req.password or "").strip()
+    if pwd and len(pwd) < 6:
+        raise HTTPException(400, "Agar alag password set kar rahe hain toh kam se kam 6 characters ka daalein.")
+    rec = DYNAMIC_ADMINS_DB.get(em) or {"email": em, "added_at": time.time(), "added_by": super_admin["email"]}
+    rec["name"] = name
+    rec["added_by"] = super_admin["email"]
+    if pwd:
+        salt = secrets.token_hex(12)
+        rec["pwd_salt"] = salt
+        rec["pwd_hash"] = _pwd_hash(pwd, salt)
+    DYNAMIC_ADMINS_DB[em] = rec
+    if em in USERS_DB:
+        USERS_DB[em]["blocked"] = False
+        USERS_DB[em]["role"] = "Co-Admin"
+    record_user_event(super_admin["email"], "ADMIN_GRANT", f"Granted Co-Admin to {em} ({name})", ip=super_admin["ip"], device=super_admin["device"])
+    mark_auth_dirty()
+    asyncio.create_task(save_state())
+    return {"ok": True, "email": em, "admins": _list_admins()}
+
+
+@app.post("/api/admin/admins/remove")
+async def admin_remove_coadmin(req: RemoveCoAdminReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    em = (req.email or "").strip().lower()
+    if is_super_admin_email(em):
+        raise HTTPException(400, "Main Super Admin ko remove nahi kiya ja sakta.")
+    if em in ENV_ADMIN_EMAILS and em not in DYNAMIC_ADMINS_DB:
+        raise HTTPException(400, "Yeh email Render Environment (ADMIN_EMAILS) mein likha hai — wahan se hatayein.")
+    DYNAMIC_ADMINS_DB.pop(em, None)
+    if em in USERS_DB and not is_admin_email(em):
+        USERS_DB[em]["role"] = "Team Member"
+    record_user_event(super_admin["email"], "ADMIN_GRANT", f"Removed Co-Admin: {em}", ip=super_admin["ip"], device=super_admin["device"])
+    mark_auth_dirty()
+    asyncio.create_task(save_state())
+    return {"ok": True, "admins": _list_admins()}
+
+
 def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
     now = time.time()
     sess_counts = _active_sessions_by_user()
@@ -2133,10 +2293,12 @@ def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
         dc = (u.get("day_counts") or {}).get(target_date, {})
         sec_today = int((u.get("active_seconds_by_day") or {}).get(target_date, 0))
         is_online = (not d.get("disabled")) and (now - float(u.get("last_active", 0)) <= 150)
+        max_u = int(d.get("max_users", 0) or 0)
         out.append({
             "id": did,
             "name": d.get("name", did),
             "notes": d.get("notes", ""),
+            "max_users": max_u,
             "disabled": bool(d.get("disabled")),
             "online": is_online,
             "active_sessions": int(sess_counts.get(did, 0)),
@@ -2162,21 +2324,25 @@ class CreateDeptReq(BaseModel):
     name: str
     password: str
     notes: str = ""
+    max_users: int = 3
 
 
 class UpdateDeptReq(BaseModel):
     login_id: str
-    action: str  # reset_password | disable | enable | kick_all | delete
+    action: str  # reset_password | set_limit | disable | enable | kick_all | delete
     password: str = ""
     name: str = ""
     notes: str = ""
+    max_users: Optional[int] = None
 
 
 @app.get("/api/admin/departments")
 async def admin_list_departments(admin: Dict[str, Any] = Depends(require_admin)):
     return {
         "admin_password_ready": bool(ADMIN_PASSWORD),
+        "is_super_admin": bool(admin.get("is_super_admin")),
         "departments": _list_dept_accounts(),
+        "admins": _list_admins(),
     }
 
 
@@ -2186,6 +2352,7 @@ async def admin_create_department(req: CreateDeptReq, admin: Dict[str, Any] = De
     name = clean_text(req.name)[:60]
     pwd = (req.password or "").strip()
     notes = clean_text(req.notes)[:80]
+    max_u = max(0, min(50, int(req.max_users if req.max_users is not None else 3)))
     if not _DEPT_ID_RX.match(did):
         raise HTTPException(400, "Login ID 3-58 characters ka hona chahiye (sirf a-z, 0-9, ., _, -, @ — koi space nahi).")
     if is_admin_email(did):
@@ -2200,11 +2367,10 @@ async def admin_create_department(req: CreateDeptReq, admin: Dict[str, Any] = De
     salt = secrets.token_hex(12)
     now = time.time()
     DEPT_ACCOUNTS_DB[did] = {
-        "id": did, "name": name, "notes": notes,
+        "id": did, "name": name, "notes": notes, "max_users": max_u,
         "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt),
         "disabled": False, "created_at": now, "created_by": admin["email"], "source": "panel",
     }
-    # Pre-register clean profile in USERS_DB so it appears in Team Directory immediately
     if did not in USERS_DB:
         USERS_DB[did] = {
             "email": did, "name": name, "role": notes or "Department Desk",
@@ -2222,10 +2388,10 @@ async def admin_create_department(req: CreateDeptReq, admin: Dict[str, Any] = De
         USERS_DB[did]["is_shared_dept"] = True
         USERS_DB[did]["blocked"] = False
 
-    record_user_event(admin["email"], "DEPT_ADMIN", f"Created Dept ID: {did} ({name})", ip=admin["ip"], device=admin["device"])
+    record_user_event(admin["email"], "DEPT_ADMIN", f"Created Dept ID: {did} ({name}, limit={max_u or 'unlimited'})", ip=admin["ip"], device=admin["device"])
     mark_auth_dirty()
     asyncio.create_task(save_state())
-    return {"ok": True, "login_id": did, "name": name, "departments": _list_dept_accounts()}
+    return {"ok": True, "login_id": did, "name": name, "max_users": max_u, "departments": _list_dept_accounts()}
 
 
 @app.post("/api/admin/departments/update")
@@ -2242,7 +2408,27 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
             SESSIONS_DB.pop(t, None)
         return len(toks)
 
-    if act == "reset_password":
+    if act == "set_limit":
+        if req.max_users is None:
+            raise HTTPException(400, "max_users number daalein (0 = Unlimited, ya 1-50).")
+        new_lim = max(0, min(50, int(req.max_users)))
+        dept["max_users"] = new_lim
+        kicked = 0
+        if new_lim > 0:
+            now = time.time()
+            act_toks = [
+                (k, float(v.get("last_seen", v.get("created_at", 0))))
+                for k, v in SESSIONS_DB.items()
+                if v.get("email") == did and v.get("expires_at", 0) > now
+            ]
+            if len(act_toks) > new_lim:
+                # Keep newest active devices, log out oldest excess devices
+                act_toks.sort(key=lambda x: x[1])
+                for old_tk, _ in act_toks[:len(act_toks) - new_lim]:
+                    SESSIONS_DB.pop(old_tk, None)
+                    kicked += 1
+        record_user_event(admin["email"], "DEPT_ADMIN", f"Set limit for {did} -> {new_lim or 'unlimited'} (kicked {kicked})", ip=admin["ip"], device=admin["device"])
+    elif act == "reset_password":
         pwd = (req.password or "").strip()
         if len(pwd) < 6:
             raise HTTPException(400, "Naya password kam se kam 6 characters ka hona chahiye.")
@@ -2999,7 +3185,10 @@ async def get_youtube(force: bool):
                 out = []
                 for e in feedparser.parse(r.content).entries[:8]:
                     vid, link = str(e.get("yt_videoid", "") or ""), e.get("link", "")
-                    out.append(build_item(id_=f"yt_{vid or hid(link)}", source="YOUTUBE", author=name, text=e.get("title", ""), url=link, ts=parse_timestamp(e.get("published") or e.get("updated")), video_id=vid))
+                    yt_ts = parse_timestamp(e.get("published") or e.get("updated"))
+                    if yt_ts is not None and (time.time() - yt_ts) > (RETENTION_DAYS * 86400):
+                        continue
+                    out.append(build_item(id_=f"yt_{vid or hid(link)}", source="YOUTUBE", author=name, text=e.get("title", ""), url=link, ts=yt_ts, video_id=vid))
                 health_ok(f"YT {name}", len(out))
                 return out
             except Exception as e:
@@ -3133,7 +3322,7 @@ async def submit_feedback(req: FeedbackReq, user: Dict[str, Any] = Depends(requi
     reevaluate_all_stores()
     if GSHEET_WEBHOOK_URL:
         upd_it = _find_item(req.item_id)
-        if upd_it and upd_it.get("source") == "X":
+        if upd_it:
             GSHEET_SYNCED_IDS.discard(req.item_id)
             GSHEET_PENDING[req.item_id] = upd_it
     mark_meta_dirty()
@@ -3352,24 +3541,30 @@ async def api_feed(
             get_x_archive(kw_list, force, date_window), get_news(kw_list, "en", date_window, force),
             get_news(kw_list, "hi", date_window, force), get_tv(False),
         ]
-        # If Upstash has expired/sparse data for this older date, auto-load seamlessly from Google Sheet!
-        if GSHEET_WEBHOOK_URL and len(saved_day["tweets"]) < 25:
-            tasks_arch.append(gsheet_query_cached(date=active_date, limit=300))
+        # If Upstash has expired/sparse data for this older date, auto-load ALL sources (X + Web News + Papers + YouTube + FB/IG) from Google Sheet!
+        sheet_extra_media: List[Dict[str, Any]] = []
+        if GSHEET_WEBHOOK_URL and (len(saved_day["tweets"]) < 25 or len(saved_day["media"]) < 15):
+            tasks_arch.append(gsheet_query_cached(date=active_date, limit=400))
         arch_res = await asyncio.gather(*tasks_arch, return_exceptions=True)
         x_res = arch_res[0] if isinstance(arch_res[0], tuple) else ([], "warning", "")
         news_en = arch_res[1] if isinstance(arch_res[1], list) else []
         news_hi = arch_res[2] if isinstance(arch_res[2], list) else []
         live_tv = arch_res[3] if isinstance(arch_res[3], list) else []
         if len(arch_res) > 4 and isinstance(arch_res[4], list):
-            sheet_extra_x = arch_res[4]
+            for gs_it in arch_res[4]:
+                if gs_it.get("source") == "X":
+                    sheet_extra_x.append(gs_it)
+                else:
+                    sheet_extra_media.append(gs_it)
         saved_x = list(saved_day["tweets"].values())
         saved_media = list(saved_day["media"].values())
         fresh_news = [it for it in (news_hi + news_en) if it.get("date_ist") == active_date]
         ingest_items(fresh_news)
         x_ld_items = saved_x + sheet_extra_x
-        media_pool = saved_media + fresh_news + [m for m in MANUAL_STORE.values() if m["date_ist"] == active_date]
+        media_pool = saved_media + sheet_extra_media + fresh_news + [m for m in MANUAL_STORE.values() if m["date_ist"] == active_date]
     elif live_filter and user_kws:
-        # Employee applied/added a filter -> fetch LIVE X + News + Google Sheet Archive fallback!
+        # Employee applied/added a filter -> fetch LIVE X + News + Google Sheet Archive (Tweets + News + YouTube + Papers)!
+        sheet_extra_media = []
         lf_tasks = [
             get_x_filter_live(user_kws, True),
             get_news(user_kws, "en", None, True),
@@ -3378,7 +3573,7 @@ async def api_feed(
             get_fb_serper(user_kws, False, ttl_override=1800),
         ]
         if GSHEET_WEBHOOK_URL:
-            lf_tasks.append(gsheet_query_cached(q=user_kws[0], limit=80))
+            lf_tasks.append(gsheet_query_cached(q=user_kws[0], limit=120))
         lf_res = await asyncio.gather(*lf_tasks, return_exceptions=True)
         xf_res = lf_res[0] if isinstance(lf_res[0], tuple) else ([], "warning", "")
         news_en = lf_res[1] if isinstance(lf_res[1], list) else []
@@ -3386,13 +3581,17 @@ async def api_feed(
         live_tv = lf_res[3] if isinstance(lf_res[3], list) else []
         fb_serp_lf = lf_res[4] if isinstance(lf_res[4], list) else []
         if len(lf_res) > 5 and isinstance(lf_res[5], list):
-            sheet_extra_x = lf_res[5]
+            for gs_it in lf_res[5]:
+                if gs_it.get("source") == "X":
+                    sheet_extra_x.append(gs_it)
+                else:
+                    sheet_extra_media.append(gs_it)
         base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
         x_res = (xf_res[0] + sheet_extra_x + base_x, xf_res[1], xf_res[2])
         x_ld_items = [t for t in all_recent_tweets(now_ts, hours_back=24) if t.get("leaders")]
         fresh_media = news_hi + news_en + fb_serp_lf
         ingest_items(fresh_media)
-        media_pool = all_recent_media(now_ts, hours_back=24) + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
+        media_pool = all_recent_media(now_ts, hours_back=24) + sheet_extra_media + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
     else:
         # Regular dashboard sync: baseline feed + user's own personal filters (if any) without burst!
         if user_kws:
@@ -3432,7 +3631,7 @@ async def api_feed(
     for it in sorted(media_pool, key=lambda x: x["ts"], reverse=True):
         if is_archive and it.get("date_ist") != active_date:
             continue
-        if not is_archive and it.get("ts", 0) < cutoff:
+        if not is_archive and it.get("ts", 0) < cutoff and not (live_filter and it.get("_from_archive")):
             continue
         norm = re.sub(r"[^a-zA-Z0-9\u0900-\u097F]+", "", it["text"].lower())[:50]
         k = f"{it['source']}_{norm}" if norm else it["id"]
@@ -4181,11 +4380,12 @@ async def api_watchlist_delete(handle: str, user: Dict[str, Any] = Depends(requi
 
 
 # ============================================================================
-# GOOGLE SHEET PERMANENT TWEET ARCHIVE (AUTO-SYNC + SEARCH FALLBACK + ADMIN EXPORT)
+# GOOGLE SHEET PERMANENT ARCHIVE — ALL SOURCES (X + WEB NEWS + PAPERS + YT + FB/IG)
 # ============================================================================
 def _tweet_to_sheet_row(it: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": str(it.get("id", "")),
+        "source": str(it.get("source", "X")).upper(),
         "date_ist": str(it.get("date_ist", "")),
         "time_str": str(it.get("time_str", "")),
         "sentiment": str(it.get("sentiment", "neutral")).lower(),
@@ -4210,6 +4410,19 @@ def _sheet_row_to_item(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
     if not tid:
         tid = f"gs_{hid(text[:60], str(r.get('url', '')))}"
+    src_raw = str(r.get("source") or "").strip().upper()
+    if src_raw not in ("X", "NEWS", "NEWSPAPER", "YOUTUBE", "FACEBOOK", "INSTAGRAM"):
+        if tid.startswith("yt_"):
+            src_raw = "YOUTUBE"
+        elif tid.startswith("newspaper_"):
+            src_raw = "NEWSPAPER"
+        elif tid.startswith(("gn_", "news_")):
+            src_raw = "NEWS"
+        elif tid.startswith(("fbs_", "fbad_", "clip_")):
+            src_raw = "FACEBOOK"
+        else:
+            src_raw = "X"
+
     ts_val = None
     try:
         if r.get("ts") and float(r["ts"]) > 1_000_000_000:
@@ -4228,13 +4441,12 @@ def _sheet_row_to_item(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             except Exception:
                 ts_val = time.time()
     item = build_item(
-        id_=tid, source="X",
-        author=str(r.get("author") or r.get("handle") or "X User"),
+        id_=tid, source=src_raw,
+        author=str(r.get("author") or r.get("handle") or src_raw),
         handle=str(r.get("handle") or ""),
         text=text, url=str(r.get("url") or ""), ts=ts_val,
         likes=int(r.get("likes") or 0), retweets=int(r.get("retweets") or 0),
     )
-    # Preserve stored sentiment if valid
     stored_sent = str(r.get("sentiment") or "").strip().lower()
     if stored_sent in ("positive", "negative", "neutral"):
         item["sentiment"] = stored_sent
@@ -4255,12 +4467,13 @@ def get_gsheet_status_local() -> Dict[str, Any]:
         "sheet_pos": int(GSHEET_STATE.get("sheet_pos", 0)),
         "sheet_neg": int(GSHEET_STATE.get("sheet_neg", 0)),
         "sheet_neu": int(GSHEET_STATE.get("sheet_neu", 0)),
+        "sheet_media": int(GSHEET_STATE.get("sheet_media", 0)),
         "last_sync_ist": _fmt_ist(GSHEET_STATE.get("last_sync_ts", 0)),
         "last_err": GSHEET_STATE.get("last_err", ""),
     }
 
 
-async def flush_gsheet_queue(batch_size: int = 80) -> Dict[str, Any]:
+async def flush_gsheet_queue(batch_size: int = 100) -> Dict[str, Any]:
     if not GSHEET_WEBHOOK_URL or not GSHEET_PENDING:
         return get_gsheet_status_local()
     lock = LOCKS.setdefault("gsheet_sync", asyncio.Lock())
@@ -4271,7 +4484,7 @@ async def flush_gsheet_queue(batch_size: int = 80) -> Dict[str, Any]:
         rows = [_tweet_to_sheet_row(GSHEET_PENDING[k]) for k in keys if k in GSHEET_PENDING]
         payload = {"action": "append", "secret": GSHEET_SECRET, "rows": rows}
         try:
-            r = await HTTP.post(GSHEET_WEBHOOK_URL, json=payload, headers={"Content-Type": "application/json"}, timeout=22)
+            r = await HTTP.post(GSHEET_WEBHOOK_URL, json=payload, headers={"Content-Type": "application/json"}, timeout=24)
             r.raise_for_status()
             data = r.json()
             if not data.get("ok"):
@@ -4279,9 +4492,8 @@ async def flush_gsheet_queue(batch_size: int = 80) -> Dict[str, Any]:
             for k in keys:
                 GSHEET_PENDING.pop(k, None)
                 GSHEET_SYNCED_IDS.add(k)
-            if len(GSHEET_SYNCED_IDS) > 6000:
-                # Trim oldest references while keeping memory light
-                for old_k in list(GSHEET_SYNCED_IDS)[:1500]:
+            if len(GSHEET_SYNCED_IDS) > 8000:
+                for old_k in list(GSHEET_SYNCED_IDS)[:2000]:
                     GSHEET_SYNCED_IDS.discard(old_k)
             GSHEET_STATE.update({
                 "configured": True, "ok": True,
@@ -4292,6 +4504,7 @@ async def flush_gsheet_queue(batch_size: int = 80) -> Dict[str, Any]:
                 "sheet_pos": int(data.get("positive", GSHEET_STATE.get("sheet_pos", 0))),
                 "sheet_neg": int(data.get("negative", GSHEET_STATE.get("sheet_neg", 0))),
                 "sheet_neu": int(data.get("neutral", GSHEET_STATE.get("sheet_neu", 0))),
+                "sheet_media": int(data.get("media", GSHEET_STATE.get("sheet_media", 0))),
                 "last_sync_ts": time.time(), "last_err": "",
             })
             health_ok("Google Sheet Archive", GSHEET_STATE["sheet_total"])
@@ -4322,6 +4535,7 @@ async def gsheet_fetch_remote_stats() -> Dict[str, Any]:
                 "sheet_pos": int(data.get("positive", 0)),
                 "sheet_neg": int(data.get("negative", 0)),
                 "sheet_neu": int(data.get("neutral", 0)),
+                "sheet_media": int(data.get("media", 0)),
                 "last_err": "",
             })
     except Exception as e:
@@ -4329,12 +4543,16 @@ async def gsheet_fetch_remote_stats() -> Dict[str, Any]:
     return get_gsheet_status_local()
 
 
-async def gsheet_query_rows(q: str = "", date: str = "", sentiment: str = "", limit: int = 120) -> List[Dict[str, Any]]:
+async def gsheet_query_rows(q: str = "", date: str = "", sentiment: str = "", source: str = "", limit: int = 120) -> List[Dict[str, Any]]:
     if not GSHEET_WEBHOOK_URL:
         return []
     variants = expand_keyword_variants(q, include_bilingual=True, max_variants=4) if q.strip() else []
     q_param = "|".join(variants) if variants else q.strip()
-    params: Dict[str, Any] = {"action": "search", "q": q_param, "date": date.strip(), "sentiment": sentiment.strip().lower(), "limit": min(max(10, limit), 3000)}
+    params: Dict[str, Any] = {
+        "action": "search", "q": q_param, "date": date.strip(),
+        "sentiment": sentiment.strip().lower(), "source": source.strip().upper(),
+        "limit": min(max(10, limit), 3000),
+    }
     if GSHEET_SECRET:
         params["secret"] = GSHEET_SECRET
     try:
@@ -4358,11 +4576,11 @@ async def gsheet_query_rows(q: str = "", date: str = "", sentiment: str = "", li
         return []
 
 
-async def gsheet_query_cached(q: str = "", date: str = "", sentiment: str = "", limit: int = 120) -> List[Dict[str, Any]]:
+async def gsheet_query_cached(q: str = "", date: str = "", sentiment: str = "", source: str = "", limit: int = 120) -> List[Dict[str, Any]]:
     if not GSHEET_WEBHOOK_URL:
         return []
-    key = f"gsq:{q.lower().strip()}:{date.strip()}:{sentiment.lower().strip()}:{limit}"
-    return await swr(key, 120, lambda: gsheet_query_rows(q=q, date=date, sentiment=sentiment, limit=limit), force=False, min_gap=20)
+    key = f"gsq:{q.lower().strip()}:{date.strip()}:{sentiment.lower().strip()}:{source.upper().strip()}:{limit}"
+    return await swr(key, 120, lambda: gsheet_query_rows(q=q, date=date, sentiment=sentiment, source=source, limit=limit), force=False, min_gap=20)
 
 
 @app.get("/api/admin/sheet-archive/status")
@@ -4374,16 +4592,19 @@ async def admin_sheet_status(admin: Dict[str, Any] = Depends(require_admin)):
 async def admin_sheet_sync_now(admin: Dict[str, Any] = Depends(require_admin)):
     if not GSHEET_WEBHOOK_URL:
         raise HTTPException(400, "Render Environment mein GSHEET_WEBHOOK_URL add nahi kiya gaya hai.")
-    # Queue any unsynced tweets currently in DAY_STORES so all-day tweets get pushed immediately!
+    # Queue ALL unsynced Tweets + Web News + Newspapers + YouTube + FB/IG across all days!
     for b in DAY_STORES.values():
-        for tid, tw in b["tweets"].items():
-            if tid not in GSHEET_SYNCED_IDS:
-                GSHEET_PENDING[tid] = tw
-    # Flush in batches (up to 4 batches = 320 tweets per click so request stays fast)
-    for _ in range(4):
+        for sub in ("tweets", "media"):
+            for tid, it in b[sub].items():
+                if tid not in GSHEET_SYNCED_IDS:
+                    GSHEET_PENDING[tid] = it
+    for tid, it in MANUAL_STORE.items():
+        if tid not in GSHEET_SYNCED_IDS:
+            GSHEET_PENDING[tid] = it
+    for _ in range(6):
         if not GSHEET_PENDING:
             break
-        await flush_gsheet_queue(batch_size=80)
+        await flush_gsheet_queue(batch_size=100)
     return {"ok": bool(GSHEET_STATE.get("ok")), "gsheet": get_gsheet_status_local()}
 
 
@@ -4392,11 +4613,12 @@ async def admin_sheet_search(
     q: str = Query(default=""),
     date: str = Query(default=""),
     sentiment: str = Query(default=""),
+    source: str = Query(default=""),
     admin: Dict[str, Any] = Depends(require_admin),
 ):
     if not GSHEET_WEBHOOK_URL:
         return {"ok": False, "configured": False, "items": [], "error": "GSHEET_WEBHOOK_URL not configured"}
-    items = await gsheet_query_rows(q=q, date=date, sentiment=sentiment, limit=150)
+    items = await gsheet_query_rows(q=q, date=date, sentiment=sentiment, source=source, limit=200)
     return {"ok": True, "configured": True, "count": len(items), "items": items}
 
 
@@ -4405,12 +4627,11 @@ async def admin_sheet_export_xlsx(
     date: str = Query(default=""),
     admin: Dict[str, Any] = Depends(require_admin),
 ):
-    """Exports ALL day's (or full archive) tweets separated into 4 sheets: All Tweets, Positive, Negative, Neutral."""
+    """Exports ALL sources (X, Web News, Papers, YouTube, FB/IG) into 5 sheets: All Archive, Positive, Negative, Neutral, News & YouTube."""
     rows_items: List[Dict[str, Any]] = []
     seen_ids: Set[str] = set()
     target_date = date.strip()
 
-    # 1. Pull from Google Sheet if connected (full permanent history!)
     if GSHEET_WEBHOOK_URL:
         gs_items = await gsheet_query_rows(q="", date=target_date, sentiment="", limit=3000)
         for it in gs_items:
@@ -4418,21 +4639,21 @@ async def admin_sheet_export_xlsx(
                 seen_ids.add(it["id"])
                 rows_items.append(it)
 
-    # 2. Also merge any recent Upstash/in-memory tweets not yet flushed to Google Sheet
     for d_key, b in DAY_STORES.items():
         if target_date and d_key != target_date:
             continue
-        for it in b["tweets"].values():
-            if it["id"] not in seen_ids:
-                seen_ids.add(it["id"])
-                rows_items.append(it)
+        for sub in ("tweets", "media"):
+            for it in b[sub].values():
+                if it["id"] not in seen_ids:
+                    seen_ids.add(it["id"])
+                    rows_items.append(it)
 
     rows_items.sort(key=lambda x: x.get("ts", 0), reverse=True)
-    header = ["Tweet ID", "Date (IST)", "Time (IST)", "Sentiment", "Confidence %", "Author", "Handle", "District", "Department", "Leaders", "Tweet Text", "Likes", "Retweets", "Link"]
+    header = ["Item ID", "Source", "Date (IST)", "Time (IST)", "Sentiment", "Confidence %", "Author", "Handle", "District", "Department", "Leaders", "Content / Headline", "Likes", "Retweets", "Link"]
 
     def _to_row(it: Dict[str, Any]) -> List[Any]:
         return [
-            it.get("id", ""), it.get("date_ist", ""), it.get("time_str", ""),
+            it.get("id", ""), str(it.get("source", "X")).upper(), it.get("date_ist", ""), it.get("time_str", ""),
             str(it.get("sentiment", "neutral")).upper(), int(it.get("confidence", 0) or 0),
             it.get("author", ""), it.get("handle", ""), it.get("district", ""),
             it.get("department", ""), ", ".join(it.get("leaders") or []),
@@ -4443,14 +4664,16 @@ async def admin_sheet_export_xlsx(
     s_pos = [header] + [_to_row(it) for it in rows_items if it.get("sentiment") == "positive"]
     s_neg = [header] + [_to_row(it) for it in rows_items if it.get("sentiment") == "negative"]
     s_neu = [header] + [_to_row(it) for it in rows_items if it.get("sentiment") == "neutral"]
+    s_med = [header] + [_to_row(it) for it in rows_items if it.get("source") != "X"]
 
     xlsx = build_xlsx_bytes([
-        ("All Tweets", s_all),
+        ("All Archive", s_all),
         ("Positive", s_pos),
         ("Negative", s_neg),
         ("Neutral", s_neu),
+        ("News & YouTube", s_med),
     ])
-    fname = f"CIU_Watch_Tweets_Archive_{target_date or 'ALL'}.xlsx"
+    fname = f"CIU_Watch_Full_Archive_{target_date or 'ALL'}.xlsx"
     return Response(
         content=xlsx,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -4459,7 +4682,7 @@ async def admin_sheet_export_xlsx(
 
 
 # ============================================================================
-# TOP 5 RAJASTHAN NEWS ENGINE (STRICT CROSS-PLATFORM CONVERGENCE: PAPER+WEB+YT+X)
+# TOP 10 RAJASTHAN NEWS ENGINE — DOUBLE DATE-VERIFIED CROSS-PLATFORM CONVERGENCE
 # ============================================================================
 _TOP5_STOP = STOPWORDS | {
     "cm", "pm", "bjp", "inc", "govt", "government", "minister", "state", "district", "city", "video",
@@ -4500,6 +4723,85 @@ _TOPIC_CANON_RX = [(code, compile_terms(terms, full=False)) for code, terms in _
 
 _RJ_MEDIA_OUTLETS = {"dainik bhaskar", "rajasthan patrika", "zee news rajasthan", "first india news", "zee rajasthan", "news18 rajasthan"}
 
+_MONTH_NAME_MAP = {
+    "jan": 1, "january": 1, "जनवरी": 1, "feb": 2, "february": 2, "फरवरी": 2,
+    "mar": 3, "march": 3, "मार्च": 3, "apr": 4, "april": 4, "अप्रैल": 4,
+    "may": 5, "मई": 5, "jun": 6, "june": 6, "जून": 6,
+    "jul": 7, "july": 7, "जुलाई": 7, "aug": 8, "august": 8, "अगस्त": 8,
+    "sep": 9, "sept": 9, "september": 9, "सितंबर": 9, "सितम्बर": 9,
+    "oct": 10, "october": 10, "अक्टूबर": 10, "अक्तूबर": 10,
+    "nov": 11, "november": 11, "नवंबर": 11, "नवम्बर": 11,
+    "dec": 12, "december": 12, "दिसंबर": 12, "दिसम्बर": 12,
+}
+_URL_YMD_RX = re.compile(r"(?:/|[-_])(202[0-9])[-_/](\d{1,2})(?:[-_/](\d{1,2}))?(?:/|[-_.]|$)")
+_TEXT_MY_RX = re.compile(
+    r"\b(" + "|".join(re.escape(k) for k in _MONTH_NAME_MAP.keys()) + r")\.?\s*,?\s*(202[0-9])\b",
+    re.I,
+)
+
+
+def _has_stale_embedded_date(url: str, text: str, target_dt: datetime) -> bool:
+    """Double-verifies URL & text for stale dates (e.g., 3-4 month old re-indexed articles or old YouTube videos)."""
+    # 1. Check URL path dates like /2026/08/15/ or /2025/11/
+    for m in _URL_YMD_RX.finditer(url or ""):
+        y, mo = int(m.group(1)), int(m.group(2))
+        d = int(m.group(3)) if m.group(3) else 15
+        if not (1 <= mo <= 12 and 1 <= d <= 31):
+            continue
+        try:
+            u_dt = datetime(y, mo, min(d, 28), tzinfo=IST)
+            # If URL embeds a date more than 4 days older than active_date -> stale!
+            if (target_dt - u_dt).days > 4:
+                return True
+        except Exception:
+            continue
+
+    # 2. Check explicit "Month Year" in headline/text (e.g., "August 2026" when today is Dec 2026)
+    for m in _TEXT_MY_RX.finditer(text or ""):
+        mo = _MONTH_NAME_MAP.get(m.group(1).lower(), 0)
+        y = int(m.group(2))
+        if mo:
+            months_diff = (target_dt.year - y) * 12 + (target_dt.month - mo)
+            if months_diff >= 2:
+                return True
+    return False
+
+
+def _is_verified_current_item(it: Dict[str, Any], active_date: str, now_ts: float, is_archive: bool) -> bool:
+    """Strict 3-layer freshness gate so 3-4 month old news NEVER appears in Top 10."""
+    # Layer 1: Reject approximate/undated items (where RSS lacked a real publication date)
+    if it.get("ts_approx"):
+        return False
+    ts_val = float(it.get("ts") or 0.0)
+    if ts_val < 1_500_000_000:
+        return False
+
+    try:
+        target_dt = datetime.strptime(active_date, "%Y-%m-%d").replace(tzinfo=IST)
+    except ValueError:
+        target_dt = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # Layer 2: Exact IST calendar date match (plus short early-morning window before 06:00 IST in live mode)
+    item_date = str(it.get("date_ist") or "")
+    if is_archive:
+        if item_date != active_date:
+            return False
+    else:
+        age_s = now_ts - ts_val
+        if age_s < -300 or age_s > 24 * 3600:
+            return False
+        now_ist = datetime.now(IST)
+        if item_date != active_date:
+            # Only allow yesterday's late-night posts during early morning hours (00:00 - 06:59 IST) & within 12h
+            if not (now_ist.hour < 7 and age_s <= 12 * 3600):
+                return False
+
+    # Layer 3: Double-check URL & headline text for stale embedded dates (3-4 month old re-indexed stories)
+    if _has_stale_embedded_date(it.get("url", ""), it.get("text", ""), target_dt):
+        return False
+
+    return True
+
 
 def _platform_bucket(source: str) -> str:
     s = (source or "").upper()
@@ -4529,13 +4831,11 @@ def _story_signature(it: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
     anchors: Set[str] = set()
     tokens: Set[str] = set()
 
-    # 1. Canonical topics (works identically across Hindi Paper, Hindi YouTube, English Web News & X!)
     for code, rx in _TOPIC_CANON_RX:
         if rx.search(low):
             anchors.add(code)
             tokens.add(code)
 
-    # 2. Leaders & non-generic districts
     for lid in (it.get("leaders") or []):
         if lid != "cmo":
             anchors.add("L:" + lid)
@@ -4544,10 +4844,9 @@ def _story_signature(it: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
     if dist and dist != "Statewide":
         d_tok = "D:" + dist.lower()
         tokens.add(d_tok)
-        if dist != "Jaipur":  # Specific district outside capital is a strong story anchor
+        if dist != "Jaipur":
             anchors.add(d_tok)
 
-    # 3. Clean Hindi + English words (mapped through alias lookup)
     cleaned = re.sub(r"https?://\S+|[@#]\w+", " ", low)
     for w in re.findall(r"[a-z]{3,}|[\u0900-\u097F]{2,}", cleaned):
         if w in _TOP5_STOP or len(w) > 26:
@@ -4562,7 +4861,6 @@ def _story_signature(it: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
 
 
 def _story_search_term(cluster: Dict[str, Any], headline: str) -> str:
-    # Prefer a crisp searchable leader/district/topic keyword from the headline
     raw_tags = re.findall(r"#[\w\u0900-\u097F]{3,30}", headline)
     if raw_tags:
         return raw_tags[0]
@@ -4572,17 +4870,22 @@ def _story_search_term(cluster: Dict[str, Any], headline: str) -> str:
     return words[0] if words else headline[:30]
 
 
-def compute_top5_rajasthan_news(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str = "", is_archive: bool = False) -> Dict[str, Any]:
     """
-    Identifies Rajasthan's Top 5 Breaking/Mainstream Stories ONLY when the same topic
-    is being talked about across multiple platforms (Paper, Web News, YouTube, X).
+    Identifies Rajasthan's Top 10 Double-Verified Current-Date Stories when covered
+    across multiple platforms (Paper, Web News, YouTube, X) on active_date.
     """
     now_ts = time.time()
-    rj_items = [it for it in items if _is_rj_news_item(it)]
+    if not active_date:
+        active_date = datetime.now(IST).strftime("%Y-%m-%d")
 
-    # Anchor clusters using Paper -> Web News -> YouTube -> X so headlines stay crisp & journalistic
+    verified_rj = [
+        it for it in items
+        if _is_rj_news_item(it) and _is_verified_current_item(it, active_date, now_ts, is_archive)
+    ]
+
     plat_order = {"Paper": 0, "Web News": 1, "YouTube": 2, "X": 3}
-    ordered = sorted(rj_items, key=lambda x: (plat_order.get(_platform_bucket(x.get("source", "")), 4), -float(x.get("ts", 0))))
+    ordered = sorted(verified_rj, key=lambda x: (plat_order.get(_platform_bucket(x.get("source", "")), 4), -float(x.get("ts", 0))))
 
     clusters: List[Dict[str, Any]] = []
     for it in ordered:
@@ -4596,7 +4899,6 @@ def compute_top5_rajasthan_news(items: List[Dict[str, Any]]) -> Dict[str, Any]:
             if not shared_tok:
                 continue
             shared_anc = anchors & cl["anchors"]
-            # Require real story overlap (prevents unrelated tweets from grouping just because both say 'Bhajanlal')
             non_leader_shared = [t for t in shared_tok if not t.startswith("L:") and t != "D:jaipur"]
             jaccard = len(shared_tok) / max(1, len(tokens | cl["tokens"]))
             matched = (
@@ -4625,7 +4927,6 @@ def compute_top5_rajasthan_news(items: List[Dict[str, Any]]) -> Dict[str, Any]:
             best_c["platforms"].setdefault(plat, []).append(it)
             best_c["outlets"].add(it.get("author", ""))
             best_c["latest_ts"] = max(best_c["latest_ts"], float(it.get("ts", 0)))
-            # Keep cluster tokens tight so it doesn't drift into a giant mega-cluster
             if len(best_c["items"]) <= 6:
                 best_c["anchors"] |= (anchors & best_c["anchors"])
                 best_c["tokens"] |= set(list(tokens)[:6])
@@ -4638,21 +4939,18 @@ def compute_top5_rajasthan_news(items: List[Dict[str, Any]]) -> Dict[str, Any]:
         p_cnt = len(plats_present)
         media_cnt = sum(1 for p in ("Paper", "Web News", "YouTube") if p in cl["platforms"])
 
-        # Pick best headline: Newspaper > Web News > YouTube > X
         rep_item = None
         for pref in ("Paper", "Web News", "YouTube", "X"):
             if pref in cl["platforms"]:
-                cand = sorted(cl["platforms"][pref], key=lambda x: x.get("ts", 0), reverse=True)[0]
-                rep_item = cand
+                rep_item = sorted(cl["platforms"][pref], key=lambda x: x.get("ts", 0), reverse=True)[0]
                 break
-        headline = (rep_item or cl["items"][0]).get("text", "")[:170]
+        headline = (rep_item or cl["items"][0]).get("text", "")[:175]
 
         pos = sum(1 for x in cl["items"] if x.get("sentiment") == "positive")
         neg = sum(1 for x in cl["items"] if x.get("sentiment") == "negative")
         neu = sum(1 for x in cl["items"] if x.get("sentiment") == "neutral")
         dom_sent = "negative" if neg > max(pos, neu) else ("positive" if pos > max(neg, neu) else "neutral")
 
-        # Evidence card: 1 best link per platform so user sees Paper + Web + YouTube + X together!
         evidence = []
         for p in plats_present:
             top_p = sorted(cl["platforms"][p], key=lambda x: (x.get("likes", 0) + x.get("retweets", 0), x.get("ts", 0)), reverse=True)[0]
@@ -4661,6 +4959,7 @@ def compute_top5_rajasthan_news(items: List[Dict[str, Any]]) -> Dict[str, Any]:
                 "author": top_p.get("author", p),
                 "text": top_p.get("text", "")[:140],
                 "url": top_p.get("url", ""),
+                "date_ist": top_p.get("date_ist", active_date),
                 "time_str": top_p.get("time_str", ""),
                 "sentiment": top_p.get("sentiment", "neutral"),
             })
@@ -4677,12 +4976,17 @@ def compute_top5_rajasthan_news(items: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         age_h = max(0.0, (now_ts - cl["latest_ts"]) / 3600.0)
         recency_bonus = max(0.0, 24.0 - age_h)
-        score = (p_cnt * 120.0) + (media_cnt * 45.0) + (len(cl["outlets"]) * 10.0) + min(len(cl["items"]), 25) * 2.0 + recency_bonus
+        score = (p_cnt * 130.0) + (media_cnt * 45.0) + (len(cl["outlets"]) * 12.0) + min(len(cl["items"]), 25) * 2.0 + recency_bonus
 
-        tier = "ALL 4 PLATFORMS 🔥" if p_cnt == 4 else (f"{p_cnt}/4 VERIFIED" if p_cnt == 3 else "2/4 CROSS-MEDIA")
+        tier = (
+            "ALL 4 PLATFORMS 🔥" if p_cnt == 4 else
+            ("3/4 VERIFIED ✓" if p_cnt == 3 else
+             ("2/4 CROSS-MEDIA" if p_cnt == 2 else "MULTI-OUTLET MEDIA"))
+        )
         return {
             "score": round(score, 1),
             "tier": tier,
+            "verified_date": active_date,
             "platform_count": p_cnt,
             "media_count": media_cnt,
             "platforms": plats_present,
@@ -4701,18 +5005,22 @@ def compute_top5_rajasthan_news(items: List[Dict[str, Any]]) -> Dict[str, Any]:
         }
 
     built = [_build_story(c) for c in clusters]
-    # Primary strict qualification: talked about on 3 or 4 platforms (Paper / Web / YouTube / X)
+    # Tier 1: Covered across 3 or 4 platforms (Paper / Web News / YouTube / X)
     tier_high = sorted([s for s in built if s["platform_count"] >= 3], key=lambda x: x["score"], reverse=True)
-    # Secondary cross-platform (only if fewer than 5 stories currently hit 3+ platforms; NEVER single-platform!)
+    # Tier 2: Covered across 2 platforms including at least 1 mainstream media (Paper/Web/YT)
     tier_med = sorted([s for s in built if s["platform_count"] == 2 and s["media_count"] >= 1 and s["total_mentions"] >= 2], key=lambda x: x["score"], reverse=True)
+    # Tier 3: Multiple distinct news/media outlets on same date (never single-tweet X noise!)
+    tier_media = sorted([s for s in built if s["platform_count"] == 1 and s["media_count"] >= 1 and s["outlet_count"] >= 2], key=lambda x: x["score"], reverse=True)
 
-    chosen = (tier_high + tier_med)[:5]
+    chosen = (tier_high + tier_med + tier_media)[:10]
     for i, st in enumerate(chosen, start=1):
         st["rank"] = i
 
     return {
         "updated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M:%S %p IST"),
-        "scanned_items": len(rj_items),
+        "active_date": active_date,
+        "is_archive": is_archive,
+        "scanned_items": len(verified_rj),
         "strict_multi_count": len(tier_high),
         "stories": chosen,
     }
@@ -4734,23 +5042,30 @@ async def api_top_news(
         await ensure_day_loaded(active_date)
         b = _day_bucket(active_date)
         pool = list(b["tweets"].values()) + list(b["media"].values()) + [m for m in MANUAL_STORE.values() if m.get("date_ist") == active_date]
+        # If Upstash expired for this archive date, pull full date items from Google Sheet!
+        if GSHEET_WEBHOOK_URL and len(pool) < 20:
+            gs_rows = await gsheet_query_cached(date=active_date, limit=400)
+            seen_p = {x["id"] for x in pool}
+            for it in gs_rows:
+                if it["id"] not in seen_p:
+                    seen_p.add(it["id"])
+                    pool.append(it)
     else:
         if force:
-            n_hi, papers, yt = await asyncio.gather(
+            n_hi, n_en, papers, yt = await asyncio.gather(
                 get_news(DEFAULT_KEYWORDS, "hi", None, True),
+                get_news(DEFAULT_KEYWORDS, "en", None, True),
                 get_papers(True), get_youtube(True),
                 return_exceptions=True,
             )
-            fresh = [it for res in (n_hi, papers, yt) if isinstance(res, list) for it in res]
+            fresh = [it for res in (n_hi, n_en, papers, yt) if isinstance(res, list) for it in res]
             if fresh:
                 ingest_items(fresh)
         now_ts = time.time()
         pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24)
 
-    res = compute_top5_rajasthan_news(pool)
-    res["active_date"] = active_date
+    res = compute_top10_rajasthan_news(pool, active_date=active_date, is_archive=is_archive)
     return res
-
 
 
 # ============================================================================
