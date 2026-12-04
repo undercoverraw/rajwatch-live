@@ -853,6 +853,9 @@ SERPER_KEY_TURN: int = 0
 cookie_turn = 0
 
 # Auth & Silent Telemetry Stores
+AUTH_SETTINGS: Dict[str, Any] = {
+    "otp_login_enabled": os.getenv("OTP_LOGIN_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on"),
+}
 USERS_DB: Dict[str, Dict[str, Any]] = {}        # email/id -> profile + counters
 DYNAMIC_ADMINS_DB: Dict[str, Dict[str, Any]] = {}  # email -> {email, name, added_by, added_at, pwd_salt, pwd_hash}
 DEPT_ACCOUNTS_DB: Dict[str, Dict[str, Any]] = {}  # dept_id -> {id, name, notes, pwd_hash, pwd_salt, max_users, disabled, created_at, created_by, source}
@@ -1105,7 +1108,7 @@ def _check_pwd_rate_limit(ip: str, ident: str):
     LOGIN_FAIL_LOG[key] = recent
     if len(recent) >= 8:
         wait_m = max(1, int((600 - (now - recent[0])) / 60) + 1)
-        raise HTTPException(429, f"Bahut zyada galat password attempts. {wait_m} minute baad dobara koshish karein.")
+        raise HTTPException(429, f"Too many failed password attempts. Please try again in {wait_m} minute(s).")
 
 
 def _record_pwd_fail(ip: str, ident: str):
@@ -1178,15 +1181,15 @@ def _send_gmail_smtp_sync(to_email: str, subject: str, text_body: str, html_body
 
 async def send_otp_email(to_email: str, otp: str, display_name: str = "") -> str:
     subject = f"{otp} — CIU Watch Login Verification Code"
-    greeting = f"Namaste {display_name}," if display_name else "Namaste,"
-    text_body = f"{greeting}\n\nAapka CIU Watch login OTP hai: {otp}\n\nYeh code 5 minute tak valid hai. Kripya isse kisi ke saath share na karein."
+    greeting = f"Hello {display_name}," if display_name else "Hello,"
+    text_body = f"{greeting}\n\nYour CIU Watch login verification code is: {otp}\n\nThis code is valid for 5 minutes. Please do not share it with anyone."
     html_body = f"""
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:auto;background:#0b1222;color:#e2e8f0;padding:24px;border-radius:14px;border:1px solid #1e293b;">
       <h2 style="margin:0 0 8px;color:#38bdf8;letter-spacing:1px;">CIU WATCH</h2>
       <p style="font-size:14px;margin:0 0 16px;color:#cbd5e1;">{html.escape(greeting)}</p>
-      <p style="font-size:13px;color:#94a3b8;margin:0 0 12px;">Dashboard login ke liye aapka 6-digit verification code:</p>
+      <p style="font-size:13px;color:#94a3b8;margin:0 0 12px;">Your 6-digit verification code to sign in to the dashboard:</p>
       <div style="font-size:32px;font-weight:800;letter-spacing:8px;text-align:center;background:#020617;color:#34d399;padding:14px;border-radius:10px;border:1px solid #334155;">{otp}</div>
-      <p style="font-size:12px;color:#64748b;margin:16px 0 0;">Yeh code 5 minute mein expire ho jayega. Agar aapne login request nahi ki hai, toh is email ko ignore karein.</p>
+      <p style="font-size:12px;color:#64748b;margin:16px 0 0;">This code will expire in 5 minutes. If you did not request this sign-in, please ignore this email.</p>
     </div>
     """
 
@@ -1229,8 +1232,8 @@ async def send_otp_email(to_email: str, otp: str, display_name: str = "") -> str
             log.warning("Gmail SMTP error: %s", e)
 
     if not BREVO_API_KEY and not (SMTP_EMAIL and SMTP_APP_PASSWORD):
-        raise HTTPException(503, "Email OTP setup pending hai — Render Environment mein BREVO_API_KEY + OTP_FROM_EMAIL (ya SMTP_EMAIL + SMTP_APP_PASSWORD) add karein.")
-    raise HTTPException(502, f"OTP email bhejne mein dikkat aayi: {(last_err or 'unknown')[:120]}")
+        raise HTTPException(503, "Email OTP delivery is not configured. Please add BREVO_API_KEY and OTP_FROM_EMAIL (or SMTP credentials) in Render Environment settings.")
+    raise HTTPException(502, f"Unable to send verification email: {(last_err or 'unknown error')[:120]}")
 
 
 def record_user_event(email_addr: str, action: str, detail: str = "", ip: str = "", device: str = "", meta: Optional[Dict[str, Any]] = None):
@@ -1614,6 +1617,8 @@ async def load_state():
             USERS_DB.update(a.get("users") or {})
             DEPT_ACCOUNTS_DB.update(a.get("dept_accounts") or {})
             DYNAMIC_ADMINS_DB.update(a.get("dynamic_admins") or {})
+            if isinstance(a.get("auth_settings"), dict) and "otp_login_enabled" in a["auth_settings"]:
+                AUTH_SETTINGS["otp_login_enabled"] = bool(a["auth_settings"]["otp_login_enabled"])
             now = time.time()
             for tok, s in (a.get("sessions") or {}).items():
                 if isinstance(s, dict) and s.get("expires_at", 0) > now:
@@ -1776,6 +1781,7 @@ async def save_state(force: bool = False, include_heavy: bool = False):
             auth_raw = _json_dumps({
                 "users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB,
                 "dynamic_admins": DYNAMIC_ADMINS_DB, "sessions": live_sessions,
+                "auth_settings": AUTH_SETTINGS,
             })
             _queue_set(AUTH_KEY, _kv_pack(auth_raw), 2592000)
 
@@ -1953,7 +1959,7 @@ class RateLimitMiddleware:
         arr = [t for t in self.hits.get(bucket, []) if now - t < win]
         if len(arr) >= limit:
             retry_s = max(1, int(win - (now - arr[0])))
-            body = _json_dumps_bytes({"detail": f"Bahut zyada requests — {retry_s} second baad dobara koshish karein."})
+            body = _json_dumps_bytes({"detail": f"Too many requests. Please retry after {retry_s} second(s)."})
             await send({
                 "type": "http.response.start",
                 "status": 429,
@@ -2050,7 +2056,7 @@ async def require_admin(user: Dict[str, Any] = Depends(require_user)) -> Dict[st
 
 async def require_super_admin(user: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
     if not user.get("is_super_admin"):
-        raise HTTPException(status_code=403, detail="Yeh action sirf Main Super Admin (janmejay@alphanc.in) kar sakta hai.")
+        raise HTTPException(status_code=403, detail="This action is restricted to the Primary Super Admin.")
     return user
 
 
@@ -2135,7 +2141,7 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
     pwd = (req.password or "").strip()
     cid = re.sub(r"[^a-zA-Z0-9_-]+", "", (req.client_id or "").strip())[:64]
     if not ident or not pwd:
-        raise HTTPException(400, "Login ID aur Password dono daalein.")
+        raise HTTPException(400, "Please enter both Login ID and Password.")
     ip = client_ip(request)
     dev = parse_device(request.headers.get("user-agent", ""))
     _check_pwd_rate_limit(ip, ident)
@@ -2147,10 +2153,10 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
         ok_personal = has_personal_pwd and _verify_pwd(pwd, dyn["pwd_salt"], dyn["pwd_hash"])
         ok_global = bool(ADMIN_PASSWORD) and secrets.compare_digest(pwd, ADMIN_PASSWORD)
         if not has_personal_pwd and not ADMIN_PASSWORD:
-            raise HTTPException(503, "Admin direct login ke liye Render Environment mein ADMIN_PASSWORD add karein (tab tak Email OTP tab use karein).")
+            raise HTTPException(503, "Admin password login is not configured. Please set ADMIN_PASSWORD in Render Environment settings.")
         if not (ok_personal or ok_global):
             _record_pwd_fail(ip, ident)
-            raise HTTPException(401, "Galat Admin Password.")
+            raise HTTPException(401, "Invalid administrator password.")
         _clear_pwd_fail(ip, ident)
         u_prev = USERS_DB.get(ident) or {}
         is_sup = is_super_admin_email(ident)
@@ -2166,10 +2172,10 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
     dept = DEPT_ACCOUNTS_DB.get(ident)
     if dept:
         if dept.get("disabled"):
-            raise HTTPException(403, "Yeh Department ID administrator ne disable kar diya hai.")
+            raise HTTPException(403, "This Department account has been disabled by the administrator.")
         if not _verify_pwd(pwd, dept.get("pwd_salt", ""), dept.get("pwd_hash", "")):
             _record_pwd_fail(ip, ident)
-            raise HTTPException(401, "Galat Department ID ya Password.")
+            raise HTTPException(401, "Invalid Login ID or Password.")
         _clear_pwd_fail(ip, ident)
 
         # Enforce per-Department concurrent user/device limit!
@@ -2188,7 +2194,7 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
             record_user_event(ident, "LIMIT_BLOCKED", f"Blocked login ({len(active_for_dept)}/{max_u} devices active) from {dev} ({ip})", ip=ip, device=dev)
             raise HTTPException(
                 403,
-                f"Login limit poori ho chuki hai! Is Department ID par maximum {max_u} log ek saath login kar sakte hain ({len(active_for_dept)}/{max_u} active). Kisi ek device se Logout karein ya Admin se limit badhwayein.",
+                f"Concurrent device limit reached ({len(active_for_dept)}/{max_u} active sessions). Please sign out from another device or contact your administrator to increase the limit.",
             )
 
         return _issue_session(
@@ -2197,40 +2203,42 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
         )
 
     _record_pwd_fail(ip, ident)
-    raise HTTPException(401, "Galat Login ID ya Password. Individual team members Email OTP tab use karein.")
+    raise HTTPException(401, "Invalid Login ID or Password. Please verify your credentials and try again.")
 
 
 @app.post("/api/auth/request-otp")
 async def auth_request_otp(req: RequestOtpReq, request: Request):
+    if not AUTH_SETTINGS.get("otp_login_enabled", False):
+        raise HTTPException(403, "Email OTP login is currently disabled by the administrator. Please sign in using your ID and Password.")
     em = (req.email or "").strip().lower()
     if em in DEPT_ACCOUNTS_DB:
-        return {"status": "use_password", "message": "Yeh Department Shared ID hai — ID & Password tab se seedha login karein (OTP ki zaroorat nahi)."}
+        return {"status": "use_password", "message": "This is a Department account. Please sign in directly using the ID & Password tab."}
     if is_admin_email(em) and ADMIN_PASSWORD:
-        return {"status": "use_password", "message": "Admin login ke liye OTP nahi chahiye — ID & Password tab mein apna password daal kar seedha login karein."}
+        return {"status": "use_password", "message": "Administrator accounts sign in directly using the ID & Password tab."}
     if not _EMAIL_RX.match(em):
-        raise HTTPException(400, "Sahi email address daalein.")
+        raise HTTPException(400, "Please enter a valid email address.")
     if ALLOWED_DOMAINS:
         dom = em.split("@", 1)[1]
         if dom not in ALLOWED_DOMAINS and not is_admin_email(em):
-            raise HTTPException(403, "Yeh email domain allowed nahi hai.")
+            raise HTTPException(403, "This email domain is not authorized for access.")
 
     existing = USERS_DB.get(em)
     if existing and existing.get("blocked"):
-        raise HTTPException(403, "Aapka account administrator ne disable kar diya hai.")
+        raise HTTPException(403, "Your account has been disabled by the administrator.")
 
     name = clean_text(req.name)[:60]
     role = clean_text(req.role)[:50]
     if not existing and len(name) < 2:
-        return {"status": "need_name", "message": "Naye account ke liye apna poora naam daalein."}
+        return {"status": "need_name", "message": "Please enter your full name to register your account."}
 
     now = time.time()
     rec = OTP_STORE.get(em)
     if rec:
         if now - rec.get("last_sent", 0) < 30:
             wait = int(30 - (now - rec["last_sent"]))
-            raise HTTPException(429, f"Naya OTP bhejne ke liye {wait} second rukein.")
+            raise HTTPException(429, f"Please wait {wait} second(s) before requesting a new OTP.")
         if now - rec.get("hour_start", 0) < 3600 and rec.get("hour_count", 0) >= 8:
-            raise HTTPException(429, "Is ghante bahut zyada OTP bheje ja chuke hain. Thodi der baad try karein.")
+            raise HTTPException(429, "Hourly OTP limit reached. Please try again later.")
 
     otp = f"{secrets.randbelow(900000) + 100000}"
     salt = secrets.token_hex(8)
@@ -2248,30 +2256,32 @@ async def auth_request_otp(req: RequestOtpReq, request: Request):
         "status": "sent",
         "existing_user": bool(existing),
         "provider": provider,
-        "message": f"6-digit OTP {em} par bhej diya gaya hai (Inbox / Spam dono check karein).",
+        "message": f"A 6-digit verification code has been sent to {em}. Please check your Inbox or Spam folder.",
     }
 
 
 @app.post("/api/auth/verify-otp")
 async def auth_verify_otp(req: VerifyOtpReq, request: Request):
+    if not AUTH_SETTINGS.get("otp_login_enabled", False):
+        raise HTTPException(403, "Email OTP login is currently disabled by the administrator. Please sign in using your ID and Password.")
     em = (req.email or "").strip().lower()
     otp = re.sub(r"\D+", "", req.otp or "")
     if not _EMAIL_RX.match(em) or len(otp) != 6:
-        raise HTTPException(400, "Sahi 6-digit OTP daalein.")
+        raise HTTPException(400, "Please enter a valid 6-digit verification code.")
 
     rec = OTP_STORE.get(em)
     now = time.time()
     if not rec or now > rec.get("expires", 0):
         OTP_STORE.pop(em, None)
-        raise HTTPException(400, "OTP expire ho gaya hai. Naya OTP mangwayein.")
+        raise HTTPException(400, "The verification code has expired. Please request a new OTP.")
     if rec.get("attempts", 0) >= 5:
         OTP_STORE.pop(em, None)
-        raise HTTPException(429, "Bahut zyada galat attempts. Naya OTP mangwayein.")
+        raise HTTPException(429, "Too many incorrect attempts. Please request a new OTP.")
 
     if not secrets.compare_digest(_otp_hash(otp, rec["salt"]), rec["hash"]):
         rec["attempts"] = int(rec.get("attempts", 0)) + 1
         left = max(0, 5 - rec["attempts"])
-        raise HTTPException(400, f"Galat OTP ({left} attempts baaki hain).")
+        raise HTTPException(400, f"Invalid OTP ({left} attempt(s) remaining).")
 
     OTP_STORE.pop(em, None)
     ip = client_ip(request)
@@ -2279,7 +2289,7 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
     is_new = em not in USERS_DB
     u = USERS_DB.get(em)
     if u and u.get("blocked"):
-        raise HTTPException(403, "Aapka account disable hai.")
+        raise HTTPException(403, "Your account is currently disabled.")
 
     final_name = clean_text(req.name)[:60] or rec.get("name") or (u.get("name") if u else em.split("@")[0])
     final_role = clean_text(req.role)[:50] or rec.get("role") or (u.get("role") if u else "")
@@ -2528,6 +2538,7 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
         "departments": _list_dept_accounts(target_date),
         "admins": _list_admins(),
         "admin_password_ready": bool(ADMIN_PASSWORD),
+        "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
     }
 
 
@@ -2556,13 +2567,13 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
     act = (req.action or "").strip().lower()
     u = USERS_DB.get(em)
     if not u:
-        raise HTTPException(404, "User nahi mila.")
+        raise HTTPException(404, "User not found.")
     if is_super_admin_email(em):
-        raise HTTPException(403, "Main Super Admin account par yeh action allowed nahi hai.")
+        raise HTTPException(403, "This action cannot be performed on the Primary Super Admin account.")
     if is_admin_email(em) and not admin.get("is_super_admin"):
-        raise HTTPException(403, "Doosre Admin account par action sirf Main Super Admin kar sakta hai.")
+        raise HTTPException(403, "Only the Primary Super Admin can manage other administrator accounts.")
     if is_admin_email(em) and act == "block":
-        raise HTTPException(400, "Admin account ko block karne se pehle uska admin access hatayein.")
+        raise HTTPException(400, "Please revoke admin privileges before blocking this account.")
     if act == "block":
         u["blocked"] = True
         if em in DEPT_ACCOUNTS_DB:
@@ -2624,6 +2635,7 @@ async def admin_list_admins(admin: Dict[str, Any] = Depends(require_admin)):
     return {
         "is_super_admin": bool(admin.get("is_super_admin")),
         "admin_password_ready": bool(ADMIN_PASSWORD),
+        "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
         "admins": _list_admins(),
     }
 
@@ -2632,13 +2644,13 @@ async def admin_list_admins(admin: Dict[str, Any] = Depends(require_admin)):
 async def admin_add_coadmin(req: AddCoAdminReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
     em = (req.email or "").strip().lower()
     if not _EMAIL_RX.match(em):
-        raise HTTPException(400, "Sahi email address daalein.")
+        raise HTTPException(400, "Please enter a valid email address.")
     if is_super_admin_email(em):
-        raise HTTPException(400, "Yeh pehle se Main Super Admin hai.")
+        raise HTTPException(400, "This email is already the Primary Super Admin.")
     name = clean_text(req.name)[:60] or (USERS_DB.get(em) or {}).get("name") or em.split("@")[0].replace(".", " ").title()
     pwd = (req.password or "").strip()
     if pwd and len(pwd) < 6:
-        raise HTTPException(400, "Agar alag password set kar rahe hain toh kam se kam 6 characters ka daalein.")
+        raise HTTPException(400, "Custom password must be at least 6 characters long.")
     rec = DYNAMIC_ADMINS_DB.get(em) or {"email": em, "added_at": time.time(), "added_by": super_admin["email"]}
     rec["name"] = name
     rec["added_by"] = super_admin["email"]
@@ -2660,9 +2672,9 @@ async def admin_add_coadmin(req: AddCoAdminReq, super_admin: Dict[str, Any] = De
 async def admin_remove_coadmin(req: RemoveCoAdminReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
     em = (req.email or "").strip().lower()
     if is_super_admin_email(em):
-        raise HTTPException(400, "Main Super Admin ko remove nahi kiya ja sakta.")
+        raise HTTPException(400, "The Primary Super Admin cannot be removed.")
     if em in ENV_ADMIN_EMAILS and em not in DYNAMIC_ADMINS_DB:
-        raise HTTPException(400, "Yeh email Render Environment (ADMIN_EMAILS) mein likha hai — wahan se hatayein.")
+        raise HTTPException(400, "This email is configured via Render Environment (ADMIN_EMAILS) and must be removed there.")
     DYNAMIC_ADMINS_DB.pop(em, None)
     if em in USERS_DB and not is_admin_email(em):
         USERS_DB[em]["role"] = "Team Member"
@@ -2670,6 +2682,24 @@ async def admin_remove_coadmin(req: RemoveCoAdminReq, super_admin: Dict[str, Any
     mark_auth_dirty()
     schedule_save()
     return {"ok": True, "admins": _list_admins()}
+
+
+class AuthSettingsReq(BaseModel):
+    otp_login_enabled: bool
+
+
+@app.post("/api/admin/auth-settings")
+async def admin_update_auth_settings(req: AuthSettingsReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    AUTH_SETTINGS["otp_login_enabled"] = bool(req.otp_login_enabled)
+    state_lbl = "ENABLED" if AUTH_SETTINGS["otp_login_enabled"] else "DISABLED"
+    record_user_event(
+        super_admin["email"], "AUTH_SETTING",
+        f"Email OTP Login {state_lbl}",
+        ip=super_admin["ip"], device=super_admin["device"],
+    )
+    mark_auth_dirty(urgent=True)
+    schedule_save(1.0)
+    return {"ok": True, "otp_login_enabled": AUTH_SETTINGS["otp_login_enabled"]}
 
 
 def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
@@ -2732,6 +2762,7 @@ async def admin_list_departments(admin: Dict[str, Any] = Depends(require_admin))
     return {
         "admin_password_ready": bool(ADMIN_PASSWORD),
         "is_super_admin": bool(admin.get("is_super_admin")),
+        "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
         "departments": _list_dept_accounts(),
         "admins": _list_admins(),
     }
@@ -2745,15 +2776,15 @@ async def admin_create_department(req: CreateDeptReq, admin: Dict[str, Any] = De
     notes = clean_text(req.notes)[:80]
     max_u = max(0, min(50, int(req.max_users if req.max_users is not None else 3)))
     if not _DEPT_ID_RX.match(did):
-        raise HTTPException(400, "Login ID 3-58 characters ka hona chahiye (sirf a-z, 0-9, ., _, -, @ — koi space nahi).")
+        raise HTTPException(400, "Login ID must be 3-58 characters (lowercase letters, numbers, and . _ - @ only, with no spaces).")
     if is_admin_email(did):
-        raise HTTPException(400, "Admin email ko Department ID nahi banaya ja sakta.")
+        raise HTTPException(400, "An administrator email cannot be used as a Department Login ID.")
     if len(name) < 2:
-        raise HTTPException(400, "Department ka naam kam se kam 2 letters ka daalein.")
+        raise HTTPException(400, "Department name must be at least 2 characters long.")
     if len(pwd) < 6:
-        raise HTTPException(400, "Password kam se kam 6 characters ka hona chahiye.")
+        raise HTTPException(400, "Password must be at least 6 characters long.")
     if did in DEPT_ACCOUNTS_DB:
-        raise HTTPException(409, f"'{did}' pehle se bana hua hai. Password badalne ke liye Reset Pass use karein.")
+        raise HTTPException(409, f"Department ID '{did}' already exists. Use Reset Password to update credentials.")
 
     salt = secrets.token_hex(12)
     now = time.time()
@@ -2791,7 +2822,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
     act = (req.action or "").strip().lower()
     dept = DEPT_ACCOUNTS_DB.get(did)
     if not dept:
-        raise HTTPException(404, "Department ID nahi mila.")
+        raise HTTPException(404, "Department ID not found.")
 
     def _kick_all_for(target_id: str) -> int:
         toks = [k for k, v in SESSIONS_DB.items() if v.get("email") == target_id]
@@ -2802,7 +2833,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
 
     if act == "set_limit":
         if req.max_users is None:
-            raise HTTPException(400, "max_users number daalein (0 = Unlimited, ya 1-50).")
+            raise HTTPException(400, "Please provide a valid max_users value (0 for Unlimited, or 1-50).")
         new_lim = max(0, min(50, int(req.max_users)))
         dept["max_users"] = new_lim
         kicked = 0
@@ -2824,7 +2855,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
     elif act == "reset_password":
         pwd = (req.password or "").strip()
         if len(pwd) < 6:
-            raise HTTPException(400, "Naya password kam se kam 6 characters ka hona chahiye.")
+            raise HTTPException(400, "New password must be at least 6 characters long.")
         salt = secrets.token_hex(12)
         dept["pwd_salt"] = salt
         dept["pwd_hash"] = _pwd_hash(pwd, salt)
@@ -2891,7 +2922,7 @@ async def admin_x_pool_test(admin: Dict[str, Any] = Depends(require_admin)):
     global X_CF_PAUSE_UNTIL
     pool = get_cookie_pool()
     if not pool:
-        return {"ok": False, "message": "Koi X cookie configured nahi hai.", "x_pool": get_x_pool_report()}
+        return {"ok": False, "message": "No X API cookies are currently configured.", "x_pool": get_x_pool_report()}
     X_CF_PAUSE_UNTIL = 0.0
     cf_hit = False
     for idx, item in enumerate(pool):
@@ -2913,7 +2944,7 @@ async def admin_x_pool_test(admin: Dict[str, Any] = Depends(require_admin)):
                 cf_hit = True
                 break  # Stop immediately so remaining cookies stay healthy!
     msg = (
-        "Cloudflare challenge detect hua — baaki cookies safe rakhne ke liye test yahin rok diya (75s mein auto-retry hoga)."
+        "Cloudflare challenge detected — stopped testing to protect remaining cookies (auto-retry in 75s)."
         if cf_hit else ""
     )
     return {"ok": not cf_hit, "message": msg, "x_pool": get_x_pool_report()}
@@ -3312,7 +3343,7 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
     now = time.time()
     if X_CF_PAUSE_UNTIL > now:
         rem = int(X_CF_PAUSE_UNTIL - now)
-        raise RuntimeError(f"Cloudflare temporary pause ({rem}s mein auto-retry)")
+        raise RuntimeError(f"Cloudflare temporary pause (auto-retry in {rem}s)")
 
     n, last_err = len(pool), None
     max_tries = min(n, 3)  # Never burn all 20 cookies in a single failing request
@@ -3360,8 +3391,8 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
             log.warning("X account #%d (%s) %s: %s", item["slot"], item["env"], kind, str(e)[:120])
             if kind == "cloudflare":
                 # Stop immediately! Trying other cookies on same IP within 1s triggers Cloudflare on all of them
-                raise RuntimeError("Cloudflare temporary challenge (75s mein auto-retry)")
-    raise last_err or RuntimeError("Sab X accounts cooldown me hain")
+                raise RuntimeError("Cloudflare temporary challenge (auto-retry in 75s)")
+    raise last_err or RuntimeError("All X API accounts are currently on cooldown")
 
 
 async def x_search(kw: List[str], date_window: Optional[Tuple[str, str]], count: int,
@@ -3425,7 +3456,7 @@ def _needs_today_backfill() -> bool:
 
 async def get_x_live(kw: List[str], force: bool):
     if not get_cookie_pool():
-        return [], "no_cookies", "Render Environment mein X_AUTH_TOKEN aur X_CT0 add karein"
+        return [], "no_cookies", "Please configure X_AUTH_TOKEN and X_CT0 in Render Environment settings."
     key = "x:" + "|".join(sorted(k.lower() for k in kw[:8]))
 
     async def factory():
@@ -3439,7 +3470,7 @@ async def get_x_live(kw: List[str], force: bool):
             return {"status": "live", "error": ""}
         except Exception as e:
             health_fail("X", e)
-            return {"status": "warning", "error": f"X temporary error (purane tweets safe hain): {str(e)[:120]}"}
+            return {"status": "warning", "error": f"Temporary X API error (cached posts preserved): {str(e)[:120]}"}
 
     res = await swr(key, 120, factory, force=force, min_gap=15)
     return stored_tweets_for(kw, time.time(), include_leaders=True), res["status"], res["error"]
@@ -3466,7 +3497,7 @@ async def get_x_leaders_live(force: bool = False):
 
 async def get_x_archive(kw: List[str], force: bool, date_window: Tuple[str, str]):
     if not get_cookie_pool():
-        return [], "no_cookies", "Render Environment mein X_AUTH_TOKEN aur X_CT0 add karein"
+        return [], "no_cookies", "Please configure X_AUTH_TOKEN and X_CT0 in Render Environment settings."
     key = f"xa:{'|'.join(sorted(k.lower() for k in kw[:8]))}:{date_window[0]}"
 
     async def factory():
@@ -3660,13 +3691,13 @@ def _find_item(item_id: str) -> Optional[Dict[str, Any]]:
 async def submit_feedback(req: FeedbackReq, user: Dict[str, Any] = Depends(require_user)):
     target = req.target_sentiment.strip().lower()
     if target not in ("positive", "negative", "neutral"):
-        raise HTTPException(400, "target_sentiment positive/negative/neutral hona chahiye")
+        raise HTTPException(400, "target_sentiment must be positive, negative, or neutral.")
     item = _find_item(req.item_id)
     text = clean_text(item["text"] if item else req.text)
     author = item.get("author", "") if item else req.author
     handle = item.get("handle", "") if item else req.handle
     if not text:
-        raise HTTPException(404, "Post nahi mila")
+        raise HTTPException(404, "Post not found.")
 
     base = analyze_sentiment_base(text, author=author, handle=handle)
     base_label, base_conf = base["label"], base["confidence"]
@@ -3676,9 +3707,9 @@ async def submit_feedback(req: FeedbackReq, user: Dict[str, Any] = Depends(requi
 
     if suspicious and not req.confirm_override:
         warn_msg = (
-            "AI Guardrail Warning: Yeh post Congress/Opposition ka self-praise lag raha hai — tracker ke hisaab se yeh NEUTRAL hona chahiye, Positive nahi. Phir bhi Positive mark karna hai?"
+            "AI Guardrail Warning: This post appears to be opposition self-promotion and is classified as NEUTRAL under tracker policy. Are you sure you want to override it to POSITIVE?"
             if opp_self_conflict else
-            f"AI Guardrail Warning: Is post mein strong {base_label.upper()} signals hain ({', '.join(base['reasons'][:2]) or 'clear polarity'}, {base_conf}% confidence). Agar galti se click hua ho to Cancel karein; pakka {target.upper()} hai to Confirm karein."
+            f"AI Guardrail Warning: Strong {base_label.upper()} indicators detected ({', '.join(base['reasons'][:2]) or 'clear polarity'}, {base_conf}% confidence). Click Cancel if this was accidental, or Confirm to override to {target.upper()}."
         )
         return {"status": "warning", "requires_confirm": True, "base_label": base_label, "base_confidence": base_conf, "message": warn_msg}
 
@@ -3727,9 +3758,9 @@ async def submit_feedback(req: FeedbackReq, user: Dict[str, Any] = Depends(requi
         "status": "overridden_quarantined" if suspicious else "learned",
         "flagged": suspicious, "learned_tokens": learned_tokens[:5],
         "message": (
-            f"Post {target.upper()} mein shift ho gaya (AI conflict tha isliye global model ko safe/quarantine rakha gaya)."
+            f"Post updated to {target.upper()} (quarantined from global learning due to AI guardrail conflict)."
             if suspicious else
-            f"AI ne seekh liya! Post {target.upper()} mein shift ho gaya aur agle scans mein aise posts automatically {target.upper()} honge."
+            f"Feedback saved! Post moved to {target.upper()} and the AI model has been updated for future scans."
         ),
     }
 
@@ -3782,16 +3813,16 @@ class ManualPost(BaseModel):
 async def add_manual(p: ManualPost, user: Dict[str, Any] = Depends(require_user)):
     plat = p.platform.upper().strip()
     if plat not in ("FACEBOOK", "INSTAGRAM", "OTHER"):
-        raise HTTPException(400, "platform FACEBOOK/INSTAGRAM/OTHER hona chahiye")
+        raise HTTPException(400, "Platform must be FACEBOOK, INSTAGRAM, or OTHER.")
     text, author = clean_text(p.text)[:1000], clean_text(p.author)[:80]
     if not text or not author:
-        raise HTTPException(400, "author aur text zaroori hain")
+        raise HTTPException(400, "Author and post text are required.")
     ts = time.time()
     if p.posted_at.strip():
         try:
             ts = datetime.strptime(p.posted_at.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=IST).timestamp()
         except ValueError:
-            raise HTTPException(400, "posted_at format: YYYY-MM-DD HH:MM")
+            raise HTTPException(400, "Invalid posted_at format. Expected YYYY-MM-DD HH:MM.")
     item = build_item(id_=f"man_{hid(author, text, str(int(ts)))}", source=plat if plat != "OTHER" else "NEWS",
                       author=author, text=text, url=p.url, ts=min(ts, time.time()), likes=max(0, p.likes), retweets=max(0, p.shares))
     item["manual"] = True
@@ -3835,7 +3866,14 @@ async def health():
 
 @app.get("/api/ping")
 async def ping():
-    return {"auth_required": True, "auth_mode": "hybrid_password_otp", "admin_password_ready": bool(ADMIN_PASSWORD), "otp_ready": bool((BREVO_API_KEY and OTP_FROM_EMAIL) or (SMTP_EMAIL and SMTP_APP_PASSWORD))}
+    otp_on = bool(AUTH_SETTINGS.get("otp_login_enabled", False))
+    return {
+        "auth_required": True,
+        "auth_mode": "hybrid_password_otp" if otp_on else "password_only",
+        "otp_login_enabled": otp_on,
+        "admin_password_ready": bool(ADMIN_PASSWORD),
+        "otp_ready": bool((BREVO_API_KEY and OTP_FROM_EMAIL) or (SMTP_EMAIL and SMTP_APP_PASSWORD)),
+    }
 
 
 @app.get("/api/pulse")
@@ -3903,7 +3941,7 @@ async def get_x_filter_live(filter_kw: List[str], force: bool):
     if not filter_kw:
         return [], "live", ""
     if not get_cookie_pool():
-        return [], "no_cookies", "Render Environment mein X_AUTH_TOKEN aur X_CT0 add karein"
+        return [], "no_cookies", "Please configure X_AUTH_TOKEN and X_CT0 in Render Environment settings."
     key = "xf:" + "|".join(sorted(k.lower() for k in filter_kw[:6]))
 
     async def factory():
@@ -3914,7 +3952,7 @@ async def get_x_filter_live(filter_kw: List[str], force: bool):
             return {"status": "live", "error": ""}
         except Exception as e:
             health_fail("X Filter Live", e)
-            return {"status": "warning", "error": f"X temporary error (purane tweets safe hain): {str(e)[:120]}"}
+            return {"status": "warning", "error": f"Temporary X API error (cached posts preserved): {str(e)[:120]}"}
 
     res = await swr(key, 35, factory, force=force, min_gap=8)
     return stored_tweets_for(filter_kw, time.time(), include_leaders=False), res["status"], res["error"]
@@ -4741,7 +4779,7 @@ async def fetch_watchlist_handles(handles: List[str], force: bool = False) -> Tu
     if not clean_h:
         return [], "idle", ""
     if not get_cookie_pool():
-        return _cached_tweets_for_handles(clean_h), "no_cookies", "Render Environment mein X cookies add karein."
+        return _cached_tweets_for_handles(clean_h), "no_cookies", "Please configure X API cookies in Render Environment settings."
 
     key = "wl:" + "|".join(sorted(clean_h))
 
@@ -4809,14 +4847,14 @@ async def api_watchlist(
 async def api_watchlist_add(req: WatchlistAddReq, user: Dict[str, Any] = Depends(require_user)):
     h = normalize_x_handle(req.handle)
     if len(h) < 2:
-        raise HTTPException(400, "Sahi Twitter handle daalein (jaise @BhajanlalBjp ya RajCMO).")
+        raise HTTPException(400, "Please enter a valid X (Twitter) handle (e.g. @BhajanlalBjp or RajCMO).")
     u = USERS_DB.get(user["email"])
     if not u:
         raise HTTPException(401, "user_not_found")
     wl: List[str] = list(u.get("watchlist") or [])
     if h.lower() not in [x.lower() for x in wl]:
         if len(wl) >= 15:
-            raise HTTPException(400, "Ek user maximum 15 handles watch kar sakta hai.")
+            raise HTTPException(400, "You can monitor a maximum of 15 handles per account.")
         wl.insert(0, h)
         u["watchlist"] = wl
         mark_auth_dirty()
@@ -5054,7 +5092,7 @@ async def admin_sheet_status(admin: Dict[str, Any] = Depends(require_admin)):
 @app.post("/api/admin/sheet-archive/sync")
 async def admin_sheet_sync_now(admin: Dict[str, Any] = Depends(require_admin)):
     if not GSHEET_WEBHOOK_URL:
-        raise HTTPException(400, "Render Environment mein GSHEET_WEBHOOK_URL add nahi kiya gaya hai.")
+        raise HTTPException(400, "GSHEET_WEBHOOK_URL is not configured in Render Environment settings.")
     # Queue ALL unsynced Tweets + Web News + Newspapers + YouTube + FB/IG across all days!
     for b in DAY_STORES.values():
         for sub in ("tweets", "media"):
@@ -6209,7 +6247,7 @@ async def fb_clip_post(req: FbClipReq, user: Dict[str, Any] = Depends(require_cl
     author = f"{author_raw} · [{grp}]" if (grp and grp.lower() not in author_raw.lower()) else author_raw
     url = safe_url(req.url)
     if len(text) < 4 and not url:
-        raise HTTPException(400, "Post ka text ya link nahi mila.")
+        raise HTTPException(400, "Post text or link is required.")
     if not text:
         text = f"Shared {plat.title()} post from {author}"
 
@@ -6233,7 +6271,7 @@ async def fb_clip_post(req: FbClipReq, user: Dict[str, Any] = Depends(require_cl
     return {
         "ok": True, "id": item["id"], "sentiment": item["sentiment"],
         "risk": item["risk"], "district": item["district"], "department": item["department"],
-        "message": f"CIU Watch mein save ho gaya ({item['sentiment'].upper()})!",
+        "message": f"Saved to CIU Watch ({item['sentiment'].upper()})!",
     }
 
 
@@ -6436,7 +6474,7 @@ async def api_fb_keyword_search(
 ):
     query_clean = clean_text(q)[:80]
     if len(query_clean) < 2:
-        raise HTTPException(400, "Kam se kam 2 letters ka keyword daalein.")
+        raise HTTPException(400, "Please enter a keyword of at least 2 characters.")
     sc = (scope or "all").strip().lower()
     if sc not in ("all", "posts", "groups", "reels"):
         sc = "all"
@@ -6516,7 +6554,7 @@ async def api_fb_keyword_search(
     fb_direct_url = f"https://www.facebook.com/search/posts/?q={urllib.parse.quote(query_clean + (' Rajasthan' if rajasthan_only else ''))}&filters={recent_filter_b64}"
     setup_hint = ""
     if not serper_on and not sc_on:
-        setup_hint = "Live public Facebook keyword search ke liye Render Environment mein SERPER_API_KEY (serper.dev — 2,500 free searches, no card) add karein."
+        setup_hint = "To enable live public Facebook keyword search, configure SERPER_API_KEY in Render Environment settings."
 
     return {
         "ok": True,
