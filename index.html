@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="hi">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -74,8 +74,8 @@
         <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-bold">SECURE</span>
       </div>
 
-      <!-- Segmented Auth Mode Switcher -->
-      <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950/90 border border-slate-800 text-xs">
+      <!-- Segmented Auth Mode Switcher (Shown only when Super Admin enables Email OTP Login) -->
+      <div id="loginModeTabs" class="hidden grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950/90 border border-slate-800 text-xs">
         <button id="loginTabPwd" type="button" onclick="setLoginMode('password')" class="py-2 px-2.5 rounded-lg bg-sky-600 text-white font-bold shadow transition">🔑 ID &amp; Password</button>
         <button id="loginTabOtp" type="button" onclick="setLoginMode('otp')" class="py-2 px-2.5 rounded-lg text-slate-400 hover:text-white font-semibold transition">✉️ Team Email OTP</button>
       </div>
@@ -84,7 +84,7 @@
       <div id="pwdLoginPane" class="space-y-3">
         <div>
           <label class="block text-[11px] text-slate-300 font-semibold mb-1">Login ID / Email</label>
-          <input id="pwdLoginId" type="text" autocomplete="username" class="field" placeholder="Admin email ya Department ID" />
+          <input id="pwdLoginId" type="text" autocomplete="username" class="field" placeholder="Enter your Login ID or Email" />
         </div>
         <div>
           <label class="block text-[11px] text-slate-300 font-semibold mb-1">Password</label>
@@ -97,7 +97,7 @@
         <p id="pwdInfo" class="text-xs text-sky-300 hidden"></p>
         <button id="pwdLoginBtn" onclick="loginWithPassword()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg transition">Sign In to Dashboard →</button>
         <div class="text-[11px] text-slate-500 text-center leading-relaxed pt-0.5">
-          Direct login for <span class="text-slate-300 font-semibold">Authorized Admins</span> &amp; <span class="text-slate-300 font-semibold">Department Desks</span> (No OTP required).
+          Sign in with your authorized <span class="text-slate-300 font-semibold">Login ID</span> and <span class="text-slate-300 font-semibold">Password</span>.
         </div>
       </div>
 
@@ -111,11 +111,11 @@
           </div>
           <div id="newAccountFields" class="space-y-2">
             <div>
-              <label class="block text-[11px] text-slate-300 font-semibold mb-1">Full Name <span id="nameHint" class="text-slate-500 font-normal">(नए अकाउंट के लिए ज़रूरी)</span></label>
-              <input id="loginName" type="text" autocomplete="name" class="field" placeholder="अपना पूरा नाम लिखें" maxlength="60" />
+              <label class="block text-[11px] text-slate-300 font-semibold mb-1">Full Name <span id="nameHint" class="text-slate-500 font-normal">(Required for new accounts)</span></label>
+              <input id="loginName" type="text" autocomplete="name" class="field" placeholder="Enter your full name" maxlength="60" />
             </div>
             <div>
-              <label class="block text-[11px] text-slate-300 font-semibold mb-1">Team / Designation <span class="text-slate-500 font-normal">(वैकल्पिक)</span></label>
+              <label class="block text-[11px] text-slate-300 font-semibold mb-1">Team / Designation <span class="text-slate-500 font-normal">(Optional)</span></label>
               <input id="loginRole" type="text" class="field" placeholder="e.g. Research, Social Desk, Jaipur" maxlength="50" />
             </div>
           </div>
@@ -127,8 +127,8 @@
         <!-- STEP 2: Verify 6-Digit OTP -->
         <div id="otpStep2" class="hidden space-y-3">
           <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-xs text-slate-300">
-            OTP भेजा गया है: <b id="otpSentEmail" class="text-sky-300"></b>
-            <div class="text-[11px] text-slate-500 mt-0.5">Inbox या Spam folder चेक करें (5 मिनट तक valid)।</div>
+            Verification code sent to: <b id="otpSentEmail" class="text-sky-300"></b>
+            <div class="text-[11px] text-slate-500 mt-0.5">Please check your Inbox or Spam folder (valid for 5 minutes).</div>
           </div>
           <div>
             <label class="block text-[11px] text-slate-300 font-semibold mb-1">6-Digit OTP Code</label>
@@ -164,9 +164,9 @@
       <div class="flex flex-wrap items-center gap-1.5 text-xs">
         <!-- Quick Hide/Unhide Controls -->
         <div class="flex items-center gap-1 bg-slate-900/90 border border-slate-700/80 rounded-lg p-0.5">
-          <button id="toggleFiltersBtn" onclick="toggleSection('filtersBar')" title="Filters Bar छुपाएँ/दिखाएँ" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-500/20 text-amber-300 hover:bg-amber-500/30">Filters: ON</button>
-          <button id="toggleTabsBtn" onclick="toggleSection('tabsBar')" title="Navigation Tabs छुपाएँ/दिखाएँ" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-sky-500/20 text-sky-300 hover:bg-sky-500/30">Tabs: ON</button>
-          <button id="toggleGraphPaneBtn" onclick="toggleSection('graphPane')" title="Right Graph Panel छुपाएँ/दिखाएँ" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30">Graphs: ON</button>
+          <button id="toggleFiltersBtn" onclick="toggleSection('filtersBar')" title="Show or hide Filters bar" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-500/20 text-amber-300 hover:bg-amber-500/30">Filters: ON</button>
+          <button id="toggleTabsBtn" onclick="toggleSection('tabsBar')" title="Show or hide Navigation tabs" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-sky-500/20 text-sky-300 hover:bg-sky-500/30">Tabs: ON</button>
+          <button id="toggleGraphPaneBtn" onclick="toggleSection('graphPane')" title="Show or hide Analytics panel" class="px-2 py-1 rounded-md text-[11px] font-semibold bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30">Graphs: ON</button>
         </div>
 
         <div class="flex items-center gap-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1">
@@ -228,12 +228,12 @@
       <!-- LEFT FEED PANE -->
       <section id="feedPane" class="lg:col-span-8 pane-scroll thin-scroll space-y-3 pr-0.5">
         <div id="archiveBanner" class="hidden px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
-          <span>📅 <b id="archiveDateText">Back-Date Mode</b> — इस दिन के tweets और news दिख रहे हैं (auto-refresh बंद है)।</span>
+          <span>📅 <b id="archiveDateText">Archive Mode</b> — Displaying saved posts and news for the selected date (auto-refresh paused).</span>
           <button onclick="resetToLive()" class="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold">Return to Live Feed ↗</button>
         </div>
 
         <div id="pausedBanner" class="hidden px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
-          <span id="pausedBannerText">⏸ स्क्रीन Paused है (बाक़ी users का लाइव चल रहा है)। Resume दबाते ही पीछे छूटे updates आ जाएँगे।</span>
+          <span id="pausedBannerText">⏸ Live feed is paused on your screen (background collection continues). Click Resume to load missed updates.</span>
           <button onclick="resumeNow()" class="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold">▶ Resume &amp; Load Missed</button>
         </div>
 
@@ -271,10 +271,10 @@
             </div>
             <div class="flex items-center gap-1.5 w-full sm:w-auto">
               <div class="relative flex-1 sm:w-60">
-                <input id="instantSearch" oninput="onSearchInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();liveSearchNow();}" type="text" placeholder="Search live (Enter दबाएँ)..." class="bg-slate-950/90 border border-sky-500/50 rounded-lg pl-2.5 pr-7 py-1.5 text-xs text-white w-full focus:outline-none focus:border-sky-400" />
-                <button id="clearSearchBtn" onclick="clearAllFilters()" title="Filter हटाएँ" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-amber-300 text-xs font-bold">✕</button>
+                <input id="instantSearch" oninput="onSearchInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();liveSearchNow();}" type="text" placeholder="Search live (press Enter)..." class="bg-slate-950/90 border border-sky-500/50 rounded-lg pl-2.5 pr-7 py-1.5 text-xs text-white w-full focus:outline-none focus:border-sky-400" />
+                <button id="clearSearchBtn" onclick="clearAllFilters()" title="Clear filter" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-amber-300 text-xs font-bold">✕</button>
               </div>
-              <button onclick="liveSearchNow()" title="इस शब्द के लाइव tweets तुरंत लाएँ" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold whitespace-nowrap">Live ↗</button>
+              <button onclick="liveSearchNow()" title="Fetch live posts for this query" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold whitespace-nowrap">Live ↗</button>
               <span id="postCount" class="text-xs text-slate-400 whitespace-nowrap font-semibold">Blank</span>
             </div>
           </div>
@@ -290,10 +290,10 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 id="searchHandlesTitle" class="text-xs font-bold text-sky-300 uppercase tracking-wide">Matching Handles Breakdown</h3>
-              <p class="text-[10px] text-slate-400">किसी handle पर click करें ताकि सिर्फ़ उसी के matching posts दिखें</p>
+              <p class="text-[10px] text-slate-400">Click any handle or source to filter matching posts</p>
             </div>
             <div class="flex items-center gap-1.5">
-              <button onclick="plotSearchInCustomGraph()" class="px-2.5 py-1 rounded-lg bg-sky-600/25 border border-sky-400/50 text-sky-200 font-semibold text-[11px]">📈 Graph बनाएं</button>
+              <button onclick="plotSearchInCustomGraph()" class="px-2.5 py-1 rounded-lg bg-sky-600/25 border border-sky-400/50 text-sky-200 font-semibold text-[11px]">📈 Plot Graph</button>
               <button onclick="exportFilteredCSV()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 font-semibold text-[11px]">Export Excel</button>
               <button onclick="toggleWidget('searchHandlesList')" class="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[10px] font-bold" id="wBtn_searchHandlesList">Hide</button>
             </div>
@@ -307,7 +307,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 id="leaderChartTitle" class="text-sm font-extrabold text-white">👑 Rajasthan Prominent Leaders &amp; CMO — Twitter (X) Sentiment</h2>
-                <p id="leaderChartSub" class="text-[11px] text-slate-400">नीचे किसी भी नेता पर क्लिक करके उसका hourly Twitter graph देखें</p>
+                <p id="leaderChartSub" class="text-[11px] text-slate-400">Click any leader below to view their hourly X (Twitter) sentiment trend</p>
               </div>
               <div class="flex items-center gap-1.5 text-xs">
                 <button id="leaderBackCompareBtn" onclick="selectLeaderChart(null)" class="hidden px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-600 text-slate-200 font-semibold">← All Leaders</button>
@@ -326,10 +326,10 @@
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-slate-400">Sort by:</span>
               <select id="hSort" onchange="renderHandles()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white focus:outline-none">
-                <option value="total">सबसे ज़्यादा tweets</option>
-                <option value="negative">सबसे ज़्यादा Negative</option>
-                <option value="positive">सबसे ज़्यादा Positive</option>
-                <option value="engagement">सबसे ज़्यादा Likes+RT</option>
+                <option value="total">Most Tweets</option>
+                <option value="negative">Most Negative</option>
+                <option value="positive">Most Positive</option>
+                <option value="engagement">Highest Engagement</option>
               </select>
               <button onclick="exportHandlesCSV()" class="px-2.5 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 font-semibold">Export Excel</button>
             </div>
@@ -341,7 +341,7 @@
                   <th class="py-2.5 px-3">Handle</th><th class="py-2.5 px-2 text-center">Tweets</th>
                   <th class="py-2.5 px-2 text-center text-emerald-400">Pos</th><th class="py-2.5 px-2 text-center text-red-400">Neg</th>
                   <th class="py-2.5 px-2 text-center">Neu</th><th class="py-2.5 px-3 w-28">Ratio</th>
-                  <th class="py-2.5 px-3">विषय / ज़िला</th><th class="py-2.5 px-3">Hashtags</th>
+                  <th class="py-2.5 px-3">Topics / Districts</th><th class="py-2.5 px-3">Hashtags</th>
                   <th class="py-2.5 px-2 text-center">❤ / 🔁</th><th class="py-2.5 px-3 text-right">Action</th>
                 </tr>
               </thead>
@@ -391,7 +391,7 @@
                 <span>📰 Top 10 Rajasthan News — Date-Verified &amp; Cross-Platform</span>
                 <span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 border border-rose-400/40 font-bold">PAPER · WEB · YT · X</span>
               </h2>
-              <p class="text-[11px] text-slate-400"><span id="topNewsMeta">Scanning current-date Rajasthan coverage...</span> · डबल-वेरिफ़ाइड करंट डेट के टॉप 10 मुद्दे (पुरानी तारीख के लिए ऊपर Date चुनें)</p>
+              <p class="text-[11px] text-slate-400"><span id="topNewsMeta">Scanning current-date Rajasthan coverage...</span> · Date-verified top 10 cross-platform stories (use the Date picker above for past dates)</p>
             </div>
             <button onclick="loadTopNews(true)" class="px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/50 text-rose-200 text-xs font-bold">↻ Refresh Top 10</button>
           </div>
@@ -404,7 +404,7 @@
               <h2 class="text-sm font-extrabold text-white flex items-center gap-2">
                 <span>🔥 Live Trending — Rajasthan vs India</span>
               </h2>
-              <p class="text-[11px] text-slate-400"><span id="trendUpdated">Loading live trends...</span> · किसी भी trend पर क्लिक करके तुरंत Feed Filter या Graph देखें</p>
+              <p class="text-[11px] text-slate-400"><span id="trendUpdated">Loading live trends...</span> · Click any trend to filter the live feed or plot its hourly sentiment graph</p>
             </div>
             <button onclick="loadTrending(true)" class="px-3 py-1.5 rounded-lg bg-orange-500/25 hover:bg-orange-500/35 border border-orange-400/50 text-orange-200 text-xs font-bold">↻ Refresh Trends</button>
           </div>
@@ -414,7 +414,7 @@
               <div class="flex items-center justify-between border-b border-slate-800 pb-2">
                 <div>
                   <h3 class="text-xs font-extrabold text-orange-300 uppercase tracking-wider">🟠 Rajasthan Specific Trending</h3>
-                  <p class="text-[10px] text-slate-400">Jaipur X Local Trends + India X में राजस्थान + Live RJ Hashtags &amp; Local News</p>
+                  <p class="text-[10px] text-slate-400">Jaipur X Local Trends + Rajasthan Topics in India X + Live RJ Hashtags &amp; Local News</p>
                 </div>
                 <span id="rjTrendCount" class="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-200 text-[10px] font-bold">0</span>
               </div>
@@ -426,7 +426,7 @@
               <div class="flex items-center justify-between border-b border-slate-800 pb-2">
                 <div>
                   <h3 class="text-xs font-extrabold text-sky-300 uppercase tracking-wider">🇮🇳 India Twitter (X) Trending</h3>
-                  <p class="text-[10px] text-slate-400">सीधे Twitter (X) API से देश भर के लाइव ट्रेंडिंग टॉपिक्स <span id="trendSrcBadge" class="hidden ml-1 px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[9px] font-bold"></span></p>
+                  <p class="text-[10px] text-slate-400">Live nationwide trending topics directly from X (Twitter) <span id="trendSrcBadge" class="hidden ml-1 px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[9px] font-bold"></span></p>
                 </div>
                 <span id="inTrendCount" class="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 text-[10px] font-bold">0</span>
               </div>
@@ -444,7 +444,7 @@
                   <span>🎯 Handle Watch — Realtime Specific Person Alerts</span>
                   <span class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 font-bold">PRIVATE WATCHLIST</span>
                 </h2>
-                <p class="text-[11px] text-slate-400">जिन Twitter handles को यहाँ जोड़ेंगे, उनका नया tweet आते ही तुरंत 🔔 Alert Sound + Popup बजेगा (किसी एक handle पर क्लिक करके सिर्फ़ उसी के tweets देखें)</p>
+                <p class="text-[11px] text-slate-400">Receive instant sound and desktop alerts whenever a monitored X handle posts a new update. Click any handle chip to view only its posts.</p>
               </div>
               <div class="flex items-center gap-1.5 text-xs">
                 <button id="watchAlertBtn" onclick="toggleWatchAlert()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 border border-emerald-500/45 text-emerald-200 font-bold">🔔 Alert: ON</button>
@@ -453,7 +453,7 @@
             </div>
 
             <form onsubmit="addWatchHandle(event)" class="flex flex-wrap items-center gap-2">
-              <input id="watchInput" type="text" placeholder="@handle या x.com/handle लिखें (e.g. @BhajanlalBjp, @ashokgehlot51)..." class="bg-slate-950 border border-cyan-500/50 rounded-lg px-3 py-1.5 text-xs text-white flex-1 min-w-[220px] focus:outline-none focus:border-cyan-400" />
+              <input id="watchInput" type="text" placeholder="Enter @handle or x.com/handle (e.g. @BhajanlalBjp, @ashokgehlot51)..." class="bg-slate-950 border border-cyan-500/50 rounded-lg px-3 py-1.5 text-xs text-white flex-1 min-w-[220px] focus:outline-none focus:border-cyan-400" />
               <button id="watchAddBtn" type="submit" class="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-cyan-600 to-sky-600 hover:from-cyan-500 hover:to-sky-500 text-white text-xs font-bold">+ Watch Handle</button>
             </form>
 
@@ -462,7 +462,7 @@
               <div id="watchChips" class="flex flex-wrap gap-1.5"></div>
             </div>
             <div id="watchMetaBar" class="text-[11px] text-slate-400 flex items-center justify-between gap-2">
-              <span id="watchStatusText">कोई handle नहीं जुड़ा है। ऊपर @handle जोड़कर शुरू करें।</span>
+              <span id="watchStatusText">No handles added yet. Add an @handle above to begin monitoring.</span>
               <span id="watchPollInfo" class="text-[10px] text-cyan-400 font-semibold">Auto-check: 25s</span>
             </div>
           </div>
@@ -474,7 +474,7 @@
           <!-- Row 1: Dedicated Facebook Live Keyword Search -->
           <form onsubmit="runFbKeywordSearch(event)" class="flex flex-wrap items-center gap-1.5">
             <span class="text-[10px] font-extrabold text-sky-300 uppercase tracking-wider">🔎 FB Keyword:</span>
-            <input id="fbSearchInput" type="text" maxlength="80" placeholder="Facebook par live search (e.g. RPSC, Bhajanlal, Jaipur)..." class="bg-slate-950 border border-fuchsia-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white flex-1 min-w-[200px] focus:outline-none focus:border-sky-400" />
+            <input id="fbSearchInput" type="text" maxlength="80" placeholder="Search Facebook posts by keyword (e.g. RPSC, Bhajanlal, Jaipur)..." class="bg-slate-950 border border-fuchsia-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white flex-1 min-w-[200px] focus:outline-none focus:border-sky-400" />
             <select id="fbSearchScope" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-sky-200 font-semibold focus:outline-none">
               <option value="all">All Facebook</option>
               <option value="posts">Posts &amp; Pages</option>
@@ -492,7 +492,7 @@
               <span>RJ Only</span>
             </label>
             <button id="fbSearchBtn" type="submit" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-fuchsia-600 to-sky-600 hover:from-fuchsia-500 hover:to-sky-500 text-white font-bold whitespace-nowrap shadow">🔎 Search FB</button>
-            <a id="fbDirectOpenBtn" href="https://www.facebook.com/search/posts/?q=Rajasthan" target="_blank" rel="noopener noreferrer" onclick="updateFbDirectLink()" title="Direct Facebook par kholein (Chrome Extension se private posts clip karne ke liye)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 font-bold whitespace-nowrap">FB ↗</a>
+            <a id="fbDirectOpenBtn" href="https://www.facebook.com/search/posts/?q=Rajasthan" target="_blank" rel="noopener noreferrer" onclick="updateFbDirectLink()" title="Open recent posts directly on Facebook (use Chrome Extension to clip private group posts)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 font-bold whitespace-nowrap">FB ↗</a>
           </form>
 
           <!-- Active FB Keyword Search Status Strip -->
@@ -588,7 +588,7 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <h2 class="text-xs font-extrabold text-orange-300 uppercase tracking-wide">🔥 Internet Leader Buzz (All Sources)</h2>
-              <p class="text-[10px] text-slate-400">Filter के बावजूद किन नेताओं की सबसे ज़्यादा चर्चा चल रही है</p>
+              <p class="text-[10px] text-slate-400">Most discussed leaders across X and News regardless of active filters</p>
             </div>
             <div class="flex items-center gap-1 shrink-0">
               <button onclick="setSource('LEADERS')" class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 text-[10px] font-bold">Full →</button>
@@ -652,7 +652,7 @@
             <span>👥 Team Activity &amp; Usage Intelligence</span>
             <span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-200">ADMIN ONLY</span>
           </h3>
-          <p class="text-[11px] text-slate-400">हर टीम मेंबर का लाइव स्टेटस, एक्टिव टाइम, सर्च, खोले गए लिंक और AI टैगिंग रिपोर्ट (यूज़र्स को अदृश्य)</p>
+          <p class="text-[11px] text-slate-400">Live team presence, active time, searches, opened links, and AI feedback logs (visible to administrators only)</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-xs">
           <input id="adminDate" type="date" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white" />
@@ -700,6 +700,7 @@
             <option value="TRENDING">Trending</option>
             <option value="FB_CLIP">FB / IG 1-Click Clips</option>
             <option value="FB_SEARCH">FB Keyword Searches</option>
+            <option value="AUTH_SETTING">Auth Settings</option>
           </select>
         </div>
       </div>
@@ -769,7 +770,7 @@
 
           <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 text-xs">
             <div class="text-[11px] text-slate-300">
-              <span id="xpBgInfo">Background auto-scan: 60s</span> · <span class="text-slate-400">Env format: <code class="text-sky-300">X_AUTH_TOKEN</code> / <code class="text-sky-300">X_CT0</code> ... <code class="text-sky-300">_2</code> से <code class="text-sky-300">_30</code> या <code class="text-amber-300">X_COOKIES_LIST</code></span>
+              <span id="xpBgInfo">Background auto-scan: 60s</span> · <span class="text-slate-400">Env format: <code class="text-sky-300">X_AUTH_TOKEN</code> / <code class="text-sky-300">X_CT0</code> (<code class="text-sky-300">_2</code> to <code class="text-sky-300">_30</code>) or <code class="text-amber-300">X_COOKIES_LIST</code></span>
             </div>
             <div class="flex items-center gap-1.5">
               <button id="xpTestBtn" onclick="testAdminXPool()" class="px-2.5 py-1 rounded-lg bg-sky-600/25 hover:bg-sky-600/40 border border-sky-400/50 text-sky-200 font-bold">🧪 Test All Cookies</button>
@@ -844,7 +845,7 @@
               </select>
               <button onclick="searchAdminSheet()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Search Sheet</button>
             </div>
-            <div id="gsSearchCount" class="text-[11px] text-slate-400">Upstash से डेटा हटने के बाद भी पुराने ट्वीट्स यहाँ और मुख्य सर्च में मिल जाएँगे।</div>
+            <div id="gsSearchCount" class="text-[11px] text-slate-400">Historical posts archived in Google Sheets remain searchable here even after short-term cache retention expires.</div>
             <div class="overflow-x-auto max-h-72 overflow-y-auto thin-scroll border border-slate-800/80 rounded-lg">
               <table class="w-full text-left text-xs border-collapse">
                 <thead>
@@ -864,12 +865,24 @@
 
         <!-- View 5: Shared Department Accounts + Super Admin Co-Admin Manager -->
         <div id="admDeptPane" class="hidden space-y-3">
-          <!-- SUPER ADMIN ONLY: CO-ADMIN ACCESS MANAGER -->
-          <div id="superAdminPanelBox" class="hidden bg-rose-950/20 border border-rose-500/45 rounded-xl p-3.5 space-y-2.5">
+          <!-- SUPER ADMIN ONLY: LOGIN ACCESS CONTROL & CO-ADMIN MANAGER -->
+          <div id="superAdminPanelBox" class="hidden bg-rose-950/20 border border-rose-500/45 rounded-xl p-3.5 space-y-3">
+            <!-- Super Admin OTP Login Toggle -->
+            <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-950/85 border border-rose-500/35">
+              <div>
+                <div class="text-xs font-extrabold text-amber-300 flex items-center gap-2">
+                  <span>🔐 Login Page Access Control — Email OTP Tab</span>
+                  <span id="otpToggleStatusPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-slate-800 border-slate-700 text-slate-300">OFF (ID &amp; Password Only)</span>
+                </div>
+                <p class="text-[11px] text-slate-400 mt-0.5">When OFF, visitors only see the ID &amp; Password login screen and Email OTP sign-in is blocked across the server.</p>
+              </div>
+              <button id="otpToggleBtn" type="button" onclick="toggleOtpLoginSetting()" class="px-3 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/50 text-emerald-200 text-xs font-bold whitespace-nowrap transition">Enable Email OTP</button>
+            </div>
+
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h4 class="text-xs font-extrabold text-rose-300 uppercase tracking-wide">👑 Super Admin — Manage Co-Admins (Bina Render Edit Kiye)</h4>
-                <p class="text-[11px] text-slate-400">आप Main Super Admin (<b>janmejay@alphanc.in</b>) हैं। यहाँ से किसी को भी तुरंत Admin Access दें या हटाएँ (Co-Admins आपको या दूसरे Admins को नहीं छेड़ सकते)</p>
+                <h4 class="text-xs font-extrabold text-rose-300 uppercase tracking-wide">👑 Super Admin — Manage Co-Admins</h4>
+                <p class="text-[11px] text-slate-400">Signed in as Primary Super Admin (<b>janmejay@alphanc.in</b>). Grant or revoke Co-Admin privileges instantly without modifying Render settings.</p>
               </div>
               <span id="admPwdStatusPill" class="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-slate-900 border-slate-700 text-slate-300">Admin Direct Login: Checking...</span>
             </div>
@@ -897,7 +910,7 @@
           <div class="bg-slate-950/85 border border-cyan-500/35 rounded-xl p-3.5 space-y-2.5">
             <div>
               <h4 class="text-xs font-extrabold text-cyan-300 uppercase tracking-wide">🏢 Create Shared Department ID &amp; User Limit</h4>
-              <p class="text-[11px] text-slate-400">दूसरे विभाग (Police Desk, DIPR, CMO Media) के लिए 1 साझा ID &amp; Password बनाएँ और <b>Max Users Limit</b> सेट करें (जैसे 3 या 4 लोग — लिमिट पूरी होने पर अगला डिवाइस लॉगिन नहीं कर पाएगा)</p>
+              <p class="text-[11px] text-slate-400">Create shared credentials for partner desks (e.g. Police Desk, DIPR, CMO Media) and enforce a <b>Max Users Limit</b> to cap concurrent active devices.</p>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-5 gap-2">
@@ -933,7 +946,7 @@
           <!-- Instant Copyable Handover Credentials Banner -->
           <div id="deptCredBox" class="hidden p-3.5 rounded-xl bg-emerald-950/45 border border-emerald-500/50 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="text-xs font-extrabold text-emerald-300">✅ Department Credentials Ready — Copy karke share karein (yeh password dobara plain text mein nahi dikhega)</div>
+              <div class="text-xs font-extrabold text-emerald-300">✅ Department Credentials Ready — Copy and share securely (this password will not be displayed again)</div>
               <div class="flex items-center gap-1.5">
                 <button onclick="copyDeptHandover()" class="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold">📋 Copy Handover Message</button>
                 <button onclick="$('deptCredBox').classList.add('hidden')" class="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold">✕</button>
@@ -974,7 +987,7 @@
       <p id="conflictMsg" class="text-xs text-slate-200 leading-relaxed"></p>
       <div id="conflictSnippet" class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-400"></div>
       <div class="flex justify-end gap-2 pt-1">
-        <button onclick="closeModal('conflictModal')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200">Cancel (ग़लती से क्लिक हुआ)</button>
+        <button onclick="closeModal('conflictModal')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200">Cancel</button>
         <button onclick="confirmConflictFeedback()" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950">Confirm Override</button>
       </div>
     </div>
@@ -986,7 +999,7 @@
       <div class="flex items-center justify-between">
         <div>
           <h3 class="text-base font-bold text-violet-300">🧠 CIU Watch — AI Self-Learning Memory</h3>
-          <p id="brainSub" class="text-[11px] text-slate-400">यूज़र्स के सुझाव से सीखे गए patterns (कोई ग़लत हो तो ✕ दबाकर हटाएँ)</p>
+          <p id="brainSub" class="text-[11px] text-slate-400">Patterns learned from team sentiment feedback (click ✕ to remove any token)</p>
         </div>
         <button onclick="closeModal('brainModal')" class="text-slate-400 hover:text-white text-sm font-bold">✕ Close</button>
       </div>
@@ -1022,23 +1035,23 @@
       <div class="p-3 rounded-xl bg-slate-950/90 border border-cyan-500/40 space-y-2">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs font-extrabold text-cyan-300">🧩 1-Click Chrome Extension (Private Groups &amp; FB/IG)</span>
-          <button onclick="rotateClipToken()" title="पुरानी key बदलें" class="text-[10px] text-amber-300 hover:underline font-semibold">↻ Reset Key</button>
+          <button onclick="rotateClipToken()" title="Rotate extension key" class="text-[10px] text-amber-300 hover:underline font-semibold">↻ Reset Key</button>
         </div>
-        <p class="text-[11px] text-slate-400">Extension में नीचे दिया गया <b>Server URL</b> और अपनी निजी <b>Extension Key</b> पेस्ट करें — फिर Facebook के किसी भी Private Group या Post पर 1 क्लिक में सीधे यहाँ भेजें।</p>
+        <p class="text-[11px] text-slate-400">Paste the <b>Server URL</b> and your personal <b>Extension Key</b> into the Chrome Extension to clip posts from private Facebook groups or pages in one click.</p>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
           <button onclick="copyServerUrl()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-bold text-left truncate">📋 Copy URL: <span id="clipSrvUrl"></span></button>
           <button onclick="copyClipToken()" class="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/50 text-cyan-200 font-bold">🔑 Copy My Extension Key</button>
         </div>
       </div>
 
-      <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wide pt-1">या मैन्युअल पोस्ट जोड़ें:</div>
+      <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wide pt-1">Or add a post manually:</div>
       <select id="mPlatform" class="field"><option value="FACEBOOK">Facebook</option><option value="INSTAGRAM">Instagram</option><option value="OTHER">Other</option></select>
-      <input id="mAuthor" class="field" placeholder="किसने लिखा (पेज/अकाउंट का नाम)" maxlength="80" />
-      <textarea id="mText" rows="4" class="field" placeholder="पोस्ट का text" maxlength="1000"></textarea>
-      <input id="mUrl" class="field" placeholder="पोस्ट का लिंक (https://...)" />
+      <input id="mAuthor" class="field" placeholder="Author / Page name" maxlength="80" />
+      <textarea id="mText" rows="4" class="field" placeholder="Post text content" maxlength="1000"></textarea>
+      <input id="mUrl" class="field" placeholder="Post URL (https://...)" />
       <div class="grid grid-cols-2 gap-2">
         <input id="mWhen" type="datetime-local" class="field" />
-        <input id="mLikes" type="number" min="0" class="field" placeholder="Likes (वैकल्पिक)" />
+        <input id="mLikes" type="number" min="0" class="field" placeholder="Likes (Optional)" />
       </div>
       <p id="mErr" class="text-xs text-red-400 hidden"></p>
       <div class="flex justify-end"><button onclick="submitManual()" class="px-4 py-2 rounded-lg text-xs font-bold bg-fuchsia-500 hover:bg-fuchsia-400 text-slate-950">Save</button></div>
@@ -1291,7 +1304,7 @@
       if (r.status === 401 || detail === "account_blocked") {
         localStorage.removeItem("ciuwatch_token");
         currentUser = null;
-        showLogin(detail === "account_blocked" ? "आपका अकाउंट एडमिन द्वारा बंद कर दिया गया है।" : "");
+        showLogin(detail === "account_blocked" ? "Your account has been disabled by the administrator." : "");
         throw new Error("401");
       }
       throw new Error(detail || "Forbidden");
@@ -1304,9 +1317,65 @@
     return r.json();
   }
   let loginMode = "password";
+  let otpLoginEnabled = false;
   let lastDeptHandover = "";
+  function applyLoginModeVisibility() {
+    const tabs = $("loginModeTabs");
+    if (tabs) tabs.classList.toggle("hidden", !otpLoginEnabled);
+    if (!otpLoginEnabled) {
+      $("otpLoginPane").classList.add("hidden");
+      $("pwdLoginPane").classList.remove("hidden");
+      loginMode = "password";
+    }
+    renderOtpToggleUI();
+  }
+  async function syncLoginOptions() {
+    try {
+      const r = await fetch("/api/ping");
+      if (r.ok) {
+        const j = await r.json();
+        otpLoginEnabled = Boolean(j.otp_login_enabled);
+      }
+    } catch (e) {}
+    applyLoginModeVisibility();
+  }
+  function renderOtpToggleUI() {
+    const pill = $("otpToggleStatusPill"), btn = $("otpToggleBtn");
+    if (!pill || !btn) return;
+    if (otpLoginEnabled) {
+      pill.textContent = "ON (Visible on Login Page)";
+      pill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/20 border-emerald-500/45 text-emerald-300";
+      btn.textContent = "Disable Email OTP";
+      btn.className = "px-3 py-1.5 rounded-lg bg-red-600/25 hover:bg-red-600/40 border border-red-500/50 text-red-200 text-xs font-bold whitespace-nowrap transition";
+    } else {
+      pill.textContent = "OFF (ID & Password Only)";
+      pill.className = "px-2 py-0.5 rounded-full text-[10px] font-bold border bg-slate-800 border-slate-700 text-slate-300";
+      btn.textContent = "Enable Email OTP";
+      btn.className = "px-3 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/50 text-emerald-200 text-xs font-bold whitespace-nowrap transition";
+    }
+  }
+  async function toggleOtpLoginSetting() {
+    if (!currentUser || !currentUser.is_super_admin) return;
+    const btn = $("otpToggleBtn");
+    const nextVal = !otpLoginEnabled;
+    if (btn) { btn.disabled = true; btn.textContent = "Saving..."; }
+    try {
+      const r = await api("/api/admin/auth-settings", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ otp_login_enabled: nextVal })
+      });
+      otpLoginEnabled = Boolean(r.otp_login_enabled);
+      applyLoginModeVisibility();
+      showToast(otpLoginEnabled ? "Email OTP login is now ENABLED on the login page." : "Email OTP login is now DISABLED (ID & Password only).", otpLoginEnabled ? "emerald" : "sky");
+    } catch (e) {
+      showToast("Failed to update setting: " + e.message, "amber");
+    } finally {
+      if (btn) btn.disabled = false;
+      renderOtpToggleUI();
+    }
+  }
   function setLoginMode(mode) {
-    loginMode = mode === "otp" ? "otp" : "password";
+    loginMode = (mode === "otp" && otpLoginEnabled) ? "otp" : "password";
     const isPwd = loginMode === "password";
     $("pwdLoginPane").classList.toggle("hidden", !isPwd);
     $("otpLoginPane").classList.toggle("hidden", isPwd);
@@ -1335,7 +1404,7 @@
     errEl.classList.add("hidden");
     $("pwdInfo").classList.add("hidden");
     if (!identifier || !password) {
-      errEl.textContent = "Login ID aur Password dono daalein.";
+      errEl.textContent = "Please enter both Login ID and Password.";
       errEl.classList.remove("hidden");
       return;
     }
@@ -1353,16 +1422,16 @@
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
-        errEl.textContent = data.detail || "Galat Login ID ya Password.";
+        errEl.textContent = data.detail || "Invalid Login ID or Password.";
         errEl.classList.remove("hidden");
         return;
       }
       $("pwdLoginPass").value = "";
       localStorage.setItem("ciuwatch_token", data.token);
       onAuthSuccess(data.user, data.online_count != null ? data.online_count : 1, data.x_pool || null);
-      showToast("स्वागत है, " + (data.user.name || data.user.email) + "!", "emerald");
+      showToast("Welcome, " + (data.user.name || data.user.email) + "!", "emerald");
     } catch (e) {
-      errEl.textContent = "सर्वर से संपर्क नहीं हो पाया।";
+      errEl.textContent = "Unable to connect to the server. Please try again.";
       errEl.classList.remove("hidden");
     } finally {
       btn.disabled = false; btn.textContent = "Sign In to Dashboard →";
@@ -1378,6 +1447,8 @@
     $("xErrorBox").classList.add("hidden");
     $("connBox").classList.add("hidden");
     $("sourceHealthCard").classList.add("hidden");
+    applyLoginModeVisibility();
+    syncLoginOptions();
     setLoginMode("password");
     if (errMsg) { $("pwdErr").textContent = errMsg; $("pwdErr").classList.remove("hidden"); }
   }
@@ -1390,7 +1461,7 @@
     const email = $("loginEmail").value.trim(), name = $("loginName").value.trim(), role = $("loginRole").value.trim();
     const errEl = isResend ? $("otpErr") : $("loginErr");
     errEl.classList.add("hidden"); $("loginInfo").classList.add("hidden");
-    if (!email || !email.includes("@")) { errEl.textContent = "कृपया सही Email Address डालें।"; errEl.classList.remove("hidden"); return; }
+    if (!email || !email.includes("@")) { errEl.textContent = "Please enter a valid email address."; errEl.classList.remove("hidden"); return; }
     const btn = isResend ? $("resendOtpBtn") : $("sendOtpBtn");
     const oldTxt = btn.textContent; btn.disabled = true; btn.textContent = "Sending OTP...";
     try {
@@ -1399,20 +1470,20 @@
         body: JSON.stringify({ email, name, role })
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) { errEl.textContent = data.detail || "OTP नहीं भेजा जा सका।"; errEl.classList.remove("hidden"); return; }
+      if (!r.ok) { errEl.textContent = data.detail || "Unable to send verification code."; errEl.classList.remove("hidden"); return; }
       if (data.status === "use_password") {
         setLoginMode("password");
         $("pwdLoginId").value = email;
-        $("pwdInfo").textContent = data.message || "ID & Password tab se direct login karein (No OTP).";
+        $("pwdInfo").textContent = data.message || "Please sign in directly using the ID & Password tab.";
         $("pwdInfo").classList.remove("hidden");
         setTimeout(() => $("pwdLoginPass").focus(), 50);
         return;
       }
       if (data.status === "need_name") {
-        $("nameHint").textContent = "(कृपया अपना पूरा नाम लिखें)";
+        $("nameHint").textContent = "(Please enter your full name)";
         $("nameHint").className = "text-amber-400 font-bold";
         $("loginName").focus();
-        errEl.textContent = data.message || "नए अकाउंट के लिए अपना पूरा नाम डालें।";
+        errEl.textContent = data.message || "Please enter your full name to create your account.";
         errEl.classList.remove("hidden");
         return;
       }
@@ -1421,16 +1492,16 @@
       $("otpStep2").classList.remove("hidden");
       $("loginOtp").value = "";
       $("loginOtp").focus();
-      showToast(data.message || "OTP आपके email पर भेज दिया गया है!", "emerald");
+      showToast(data.message || "Verification code sent to your email!", "emerald");
     } catch (e) {
-      errEl.textContent = "सर्वर से संपर्क नहीं हो पाया।"; errEl.classList.remove("hidden");
+      errEl.textContent = "Unable to connect to the server. Please try again."; errEl.classList.remove("hidden");
     } finally { btn.disabled = false; btn.textContent = oldTxt; }
   }
   async function verifyOtp() {
     const email = $("loginEmail").value.trim(), otp = $("loginOtp").value.trim();
     const name = $("loginName").value.trim(), role = $("loginRole").value.trim();
     const errEl = $("otpErr"); errEl.classList.add("hidden");
-    if (otp.replace(/\D+/g, "").length !== 6) { errEl.textContent = "6 अंकों का OTP डालें।"; errEl.classList.remove("hidden"); return; }
+    if (otp.replace(/\D+/g, "").length !== 6) { errEl.textContent = "Please enter the 6-digit verification code."; errEl.classList.remove("hidden"); return; }
     const btn = $("verifyOtpBtn"); btn.disabled = true; btn.textContent = "Verifying...";
     try {
       const r = await fetch("/api/auth/verify-otp", {
@@ -1438,12 +1509,12 @@
         body: JSON.stringify({ email, otp, name, role })
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) { errEl.textContent = data.detail || "गलत OTP।"; errEl.classList.remove("hidden"); return; }
+      if (!r.ok) { errEl.textContent = data.detail || "Invalid verification code."; errEl.classList.remove("hidden"); return; }
       localStorage.setItem("ciuwatch_token", data.token);
       onAuthSuccess(data.user, 1);
-      showToast("स्वागत है, " + (data.user.name || data.user.email) + "!", "emerald");
+      showToast("Welcome, " + (data.user.name || data.user.email) + "!", "emerald");
     } catch (e) {
-      errEl.textContent = "Verify नहीं हो पाया, फिर से कोशिश करें।"; errEl.classList.remove("hidden");
+      errEl.textContent = "Verification failed. Please try again."; errEl.classList.remove("hidden");
     } finally { btn.disabled = false; btn.textContent = "Verify & Enter Dashboard"; }
   }
   function resetDashboardForUser() {
@@ -1555,13 +1626,13 @@ Portal: ${window.location.origin}
 Login ID: ${loginId}
 Password: ${pwd}${limLine}
 
-Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
+Note: Sign in directly using your Login ID and Password.`;
     $("deptCredPreview").textContent = lastDeptHandover;
     $("deptCredBox").classList.remove("hidden");
   }
   function copyDeptHandover() {
     if (!lastDeptHandover) return;
-    if (navigator.clipboard) navigator.clipboard.writeText(lastDeptHandover).then(() => showToast("Login credentials copy ho gaye — ab WhatsApp/Email par share karein!", "emerald"));
+    if (navigator.clipboard) navigator.clipboard.writeText(lastDeptHandover).then(() => showToast("Department credentials copied to clipboard!", "emerald"));
   }
   function renderCoAdmins(adminsList) {
     const box = $("superAdminPanelBox"), listEl = $("coAdminsList");
@@ -1587,30 +1658,31 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     const email = $("coAdmEmailIn").value.trim().toLowerCase();
     const name = $("coAdmNameIn").value.trim();
     const password = $("coAdmPassIn").value.trim();
-    if (!email || !email.includes("@")) return showToast("Sahi email address daalein.", "amber");
+    if (!email || !email.includes("@")) return showToast("Please enter a valid email address.", "amber");
     const btn = $("addCoAdmBtn"); btn.disabled = true; btn.textContent = "Granting...";
     try {
       const r = await api("/api/admin/admins", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, name, password })
       });
+      if (typeof r.otp_login_enabled === "boolean") { otpLoginEnabled = r.otp_login_enabled; applyLoginModeVisibility(); }
       renderCoAdmins(r.admins || []);
       $("coAdmEmailIn").value = ""; $("coAdmNameIn").value = ""; $("coAdmPassIn").value = "";
-      showToast(`${email} ko Co-Admin access mil gaya!`, "emerald");
+      showToast(`Co-Admin access granted to ${email}.`, "emerald");
       loadAdminReport();
     } catch (e) { showToast("Add Co-Admin fail: " + e.message, "amber"); }
     finally { btn.disabled = false; btn.textContent = "+ Grant Co-Admin"; }
   }
   async function removeCoAdmin(email) {
     if (!currentUser || !currentUser.is_super_admin) return;
-    if (!confirm(`${email} se Co-Admin access hatana hai?`)) return;
+    if (!confirm(`Revoke Co-Admin access for ${email}?`)) return;
     try {
       const r = await api("/api/admin/admins/remove", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email })
       });
       renderCoAdmins(r.admins || []);
-      showToast(`${email} se Co-Admin access hata diya gaya.`, "sky");
+      showToast(`Co-Admin access revoked for ${email}.`, "sky");
       loadAdminReport();
     } catch (e) { showToast("Remove fail: " + e.message, "amber"); }
   }
@@ -1624,7 +1696,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
           p.textContent = "✓ Admin Direct Password Active";
           p.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-emerald-500/20 border-emerald-500/40 text-emerald-300";
         } else {
-          p.textContent = "⚠ Render mein ADMIN_PASSWORD add karein";
+          p.textContent = "⚠ Set ADMIN_PASSWORD in Render Environment";
           p.className = "px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 border-amber-500/40 text-amber-200";
         }
       }
@@ -1662,7 +1734,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
           <button data-act="deptdelete" data-val="${esc(d.id)}" title="Delete ID" class="px-1.5 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300 text-[10px] font-bold">🗑</button>
         </td>
       </tr>`;
-    }).join("") || '<tr><td colspan="7" class="py-8 text-center text-slate-500">अभी कोई Department Shared ID नहीं बनी है। ऊपर से पहला Department ID बनाएँ।</td></tr>';
+    }).join("") || '<tr><td colspan="7" class="py-8 text-center text-slate-500">No Department accounts created yet. Use the form above to create your first Department ID.</td></tr>';
   }
   async function loadAdminDepts() {
     if (!currentUser || !currentUser.is_admin) return;
@@ -1677,7 +1749,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     const name = $("deptNameIn").value.trim(), login_id = $("deptIdIn").value.trim().toLowerCase();
     const password = $("deptPassIn").value.trim(), notes = $("deptNotesIn").value.trim();
     const max_users = Math.max(0, Math.min(50, parseInt($("deptLimitIn").value || "3", 10) || 0));
-    if (!name || !login_id || !password) return showToast("Department Name, Login ID aur Password teeno zaroori hain.", "amber");
+    if (!name || !login_id || !password) return showToast("Department Name, Login ID, and Password are all required.", "amber");
     const btn = $("createDeptBtn"); btn.disabled = true; btn.textContent = "Saving...";
     try {
       const r = await api("/api/admin/departments", {
@@ -1687,7 +1759,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       renderAdminDepts(r.departments || []);
       showDeptHandover(name, login_id, password, max_users);
       $("deptNameIn").value = ""; $("deptIdIn").value = ""; $("deptPassIn").value = ""; $("deptNotesIn").value = ""; $("deptLimitIn").value = "3";
-      showToast(`Department ID '${login_id}' ban gaya (Max ${max_users || "∞"} users)!`, "emerald");
+      showToast(`Department ID '${login_id}' created (Max ${max_users || "Unlimited"} active devices).`, "emerald");
     } catch (e) { showToast("Create fail: " + e.message, "amber"); }
     finally { btn.disabled = false; btn.textContent = "+ Create"; }
   }
@@ -1724,7 +1796,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     $("gsPending").textContent = gs.pending_count || 0;
     $("gsMetaInfo").textContent = gs.configured
       ? `Last synced: ${gs.last_sync_ist || "-"} · Session synced: +${gs.synced_session || 0} tweets · 5 tabs: All Archive / Positive / Negative / Neutral / News & YouTube`
-      : "Render Environment में GSHEET_WEBHOOK_URL जोड़ते ही सभी ट्वीट्स ऑटोमैटिक Google Sheet में सेव होने लगेंगे।";
+      : "Configure GSHEET_WEBHOOK_URL in Render Environment settings to enable automatic Google Sheets archiving.";
     const errEl = $("gsErrMsg");
     if (gs.last_err) { errEl.textContent = "⚠ " + gs.last_err; errEl.classList.remove("hidden"); }
     else errEl.classList.add("hidden");
@@ -1748,19 +1820,19 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     try {
       const r = await api("/api/admin/sheet-archive/sync", { method: "POST" });
       if (r.gsheet) renderAdminSheetStatus(r.gsheet);
-      showToast(r.ok ? `Google Sheet sync हो गई! Total: ${r.gsheet.sheet_total} tweets` : ("Sync error: " + (r.gsheet && r.gsheet.last_err || "check URL")), r.ok ? "emerald" : "amber");
+      showToast(r.ok ? `Google Sheet synced successfully! Total archived: ${r.gsheet.sheet_total}` : ("Sync error: " + (r.gsheet && r.gsheet.last_err || "check webhook URL")), r.ok ? "emerald" : "amber");
     } catch (e) { showToast("Sync fail: " + e.message, "amber"); }
     finally { btn.disabled = false; btn.textContent = old; }
   }
   async function searchAdminSheet() {
     if (!currentUser || !currentUser.is_admin) return;
     const q = $("gsSearchQ").value.trim(), dt = $("gsSearchDate").value || "", sent = $("gsSearchSent").value || "", src = $("gsSearchSrc").value || "";
-    $("gsSearchCount").textContent = "Google Sheet Archive (Tweets + News + YouTube) में खोज रहे हैं...";
+    $("gsSearchCount").textContent = "Searching Google Sheet Archive (X, News, Papers, YouTube)...";
     try {
       const r = await api(`/api/admin/sheet-archive/search?q=${encodeURIComponent(q)}&date=${encodeURIComponent(dt)}&sentiment=${encodeURIComponent(sent)}&source=${encodeURIComponent(src)}`);
-      if (!r.configured) { $("gsSearchCount").textContent = "पहले Render Environment में GSHEET_WEBHOOK_URL सेट करें।"; return; }
+      if (!r.configured) { $("gsSearchCount").textContent = "Please configure GSHEET_WEBHOOK_URL in Render Environment settings first."; return; }
       const list = r.items || [];
-      $("gsSearchCount").textContent = `Google Sheet Archive से ${list.length} रिकॉर्ड मिले (Tweets + News + YouTube)।`;
+      $("gsSearchCount").textContent = `Found ${list.length} archived record(s) in Google Sheet.`;
       $("gsSearchBody").innerHTML = list.map(it => {
         const sc = it.sentiment === "negative" ? "bg-red-600 text-white" : (it.sentiment === "positive" ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-200");
         const sb = SOURCE_BADGES[it.source] || SOURCE_BADGES.NEWS;
@@ -1771,13 +1843,13 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
           <td class="py-2 px-2.5 text-[11px] text-slate-200 break-words max-w-md">${esc(it.text)}</td>
           <td class="py-2 px-2 text-right whitespace-nowrap">${it.url ? `<a href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-bold">Open ↗</a>` : "—"}</td>
         </tr>`;
-      }).join("") || '<tr><td colspan="5" class="py-6 text-center text-slate-500">कोई रिकॉर्ड नहीं मिला।</td></tr>';
+      }).join("") || '<tr><td colspan="5" class="py-6 text-center text-slate-500">No matching records found.</td></tr>';
     } catch (e) { $("gsSearchCount").textContent = "Search error: " + e.message; }
   }
   async function downloadSheetArchiveXlsx(onlySelectedDate = false) {
     if (!currentUser || !currentUser.is_admin) return;
     const dt = onlySelectedDate ? ($("adminDate").value || $("gsSearchDate").value || "") : "";
-    showToast("4-Sheet Excel (.xlsx: All / Pos / Neg / Neu) तैयार हो रही है...", "sky");
+    showToast("Preparing multi-sheet Excel archive (.xlsx)...", "sky");
     try {
       const r = await fetch(`/api/admin/sheet-archive/export.xlsx?date=${encodeURIComponent(dt)}`, { headers: authHeaders() });
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -1786,7 +1858,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       a.href = URL.createObjectURL(blob);
       a.download = `CIU_Watch_Tweets_Archive_${dt || "ALL"}.xlsx`;
       a.click();
-      showToast("Google Sheet Archive (.xlsx) डाउनलोड हो गई!", "emerald");
+      showToast("Archive Excel (.xlsx) downloaded successfully!", "emerald");
     } catch (e) { showToast("Download fail: " + e.message, "amber"); }
   }
   function fmtSec(s) {
@@ -1832,7 +1904,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
         <td class="py-2 px-3 text-[10px] text-slate-300 whitespace-nowrap">${esc(c.last_used_str)}</td>
         <td class="py-2 px-3 text-[10px] text-slate-400 break-words max-w-xs">${esc(c.last_err || c.cooldown_reason || "—")}</td>
       </tr>`;
-    }).join("") || '<tr><td colspan="8" class="py-8 text-center text-slate-500">Render Environment में कोई X cookie नहीं मिली। X_AUTH_TOKEN / X_CT0 से लेकर _20 तक add करें।</td></tr>';
+    }).join("") || '<tr><td colspan="8" class="py-8 text-center text-slate-500">No X API cookies configured in Render Environment. Add X_AUTH_TOKEN / X_CT0 (up to _30) or X_COOKIES_LIST.</td></tr>';
   }
   let _xpAutoRefreshSent = false;
   function updateAdminHeaderXBadge(elapsed = 0) {
@@ -1909,7 +1981,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     try {
       const r = await api("/api/admin/x-pool/reset", { method: "POST" });
       if (r.x_pool) renderAdminXPool(r.x_pool);
-      showToast("सभी Twitter cookies के cooldowns reset हो गए!", "emerald");
+      showToast("All X API cookie cooldowns have been reset.", "emerald");
     } catch (e) { showToast("Reset fail: " + e.message, "amber"); }
   }
   async function testAdminXPool() {
@@ -1919,7 +1991,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     try {
       const r = await api("/api/admin/x-pool/test", { method: "POST" });
       if (r.x_pool) renderAdminXPool(r.x_pool);
-      showToast(r.message || `Test पूरा: ${r.x_pool.working}/${r.x_pool.total} cookies काम कर रही हैं।`, (!r.ok || r.x_pool.dead > 0) ? "amber" : "emerald");
+      showToast(r.message || `Cookie test complete: ${r.x_pool.working}/${r.x_pool.total} active.`, (!r.ok || r.x_pool.dead > 0) ? "amber" : "emerald");
     } catch (e) { showToast("Test fail: " + e.message, "amber"); }
     finally { btn.disabled = false; btn.textContent = old; }
   }
@@ -1941,6 +2013,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       if (d.x_pool) renderAdminXPool(d.x_pool);
       if (d.gsheet) renderAdminSheetStatus(d.gsheet);
       if (Array.isArray(d.departments)) renderAdminDepts(d.departments, d.admin_password_ready != null ? Boolean(d.admin_password_ready) : null);
+      if (typeof d.otp_login_enabled === "boolean") { otpLoginEnabled = d.otp_login_enabled; applyLoginModeVisibility(); }
       if (Array.isArray(d.admins)) renderCoAdmins(d.admins);
 
       // Populate user dropdown preserving selection
@@ -1981,10 +2054,10 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
             ${blockBtn}
           </td>
         </tr>`;
-      }).join("") || '<tr><td colspan="10" class="py-8 text-center text-slate-500">अभी कोई यूज़र रजिस्टर्ड नहीं है।</td></tr>';
+      }).join("") || '<tr><td colspan="10" class="py-8 text-center text-slate-500">No registered users yet.</td></tr>';
 
-      $("admTopSearches").innerHTML = (d.top_searches || []).map(s => `<span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200">${esc(s.term)} <b>×${s.count}</b></span>`).join("") || '<span class="text-slate-500">इस तारीख पर कोई सर्च नहीं</span>';
-      $("admTopLinks").innerHTML = (d.top_links || []).map(l => `<div class="flex items-center justify-between gap-2 text-slate-300"><span class="truncate">${esc(l.item)}</span><b class="text-sky-400 shrink-0">×${l.count}</b></div>`).join("") || '<span class="text-slate-500">इस तारीख पर कोई लिंक नहीं खोला गया</span>';
+      $("admTopSearches").innerHTML = (d.top_searches || []).map(s => `<span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200">${esc(s.term)} <b>×${s.count}</b></span>`).join("") || '<span class="text-slate-500">No searches recorded on this date</span>';
+      $("admTopLinks").innerHTML = (d.top_links || []).map(l => `<div class="flex items-center justify-between gap-2 text-slate-300"><span class="truncate">${esc(l.item)}</span><b class="text-sky-400 shrink-0">×${l.count}</b></div>`).join("") || '<span class="text-slate-500">No links opened on this date</span>';
 
       const actCls = a => a === "AI_FEEDBACK" ? "bg-violet-500/25 text-violet-200" : (a === "LINK_OPEN" ? "bg-sky-500/25 text-sky-200" : (a === "EXPORT" || a === "BRIEF_COPY" ? "bg-emerald-500/25 text-emerald-200" : (a === "LOGIN" || a === "SIGNUP" ? "bg-amber-500/25 text-amber-200" : "bg-slate-800 text-slate-300")));
       $("admLogsBody").innerHTML = (d.logs || []).map(ev => `<tr class="hover:bg-slate-900/60 align-top">
@@ -1993,11 +2066,11 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
         <td class="py-2 px-2 whitespace-nowrap"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${actCls(ev.action)}">${esc(ev.action)}</span>${ev.flagged ? ' <span class="text-amber-400 font-bold text-[10px]">⚠</span>' : ""}</td>
         <td class="py-2 px-3 text-slate-200 break-words max-w-md">${esc(ev.detail)}</td>
         <td class="py-2 px-3 text-[10px] text-slate-400 whitespace-nowrap">${esc(ev.device)}<br>${esc(ev.ip)}</td>
-      </tr>`).join("") || '<tr><td colspan="5" class="py-8 text-center text-slate-500">इस फ़िल्टर/तारीख पर कोई गतिविधि नहीं मिली।</td></tr>';
+      </tr>`).join("") || '<tr><td colspan="5" class="py-8 text-center text-slate-500">No activity found for the selected filter/date.</td></tr>';
     } catch (e) { showToast("Admin report load error: " + e.message, "amber"); }
   }
   async function adminUserAct(email, action) {
-    if (action === "block" && !confirm(`${email} को ब्लॉक करना है? वह तुरंत लॉगआउट हो जाएगा।`)) return;
+    if (action === "block" && !confirm(`Block ${email}? They will be signed out immediately.`)) return;
     try {
       await api("/api/admin/user-action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, action }) });
       showToast(`Action '${action}' applied on ${email}`, "emerald");
@@ -2015,7 +2088,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       a.href = URL.createObjectURL(blob);
       a.download = `CIU_Watch_Team_Report_${dt || "today"}.xlsx`;
       a.click();
-      showToast("Multi-Sheet Excel (.xlsx) डाउनलोड हो गई!", "emerald");
+      showToast("Team Report Excel (.xlsx) downloaded!", "emerald");
     } catch (e) { showToast("Excel download fail: " + e.message, "amber"); }
   }
 
@@ -2055,8 +2128,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     if (soundOn) playBeep(false);
   }
   function enableNotifications() {
-    if (!("Notification" in window)) return alert("यह browser notifications support नहीं करता।");
-    Notification.requestPermission().then(p => { if (p === "granted") { $("notifBtn").textContent = "🔔 ON"; new Notification("CIU Watch Ready", { body: "नया update आते ही popup मिलेगा!" }); } });
+    if (!("Notification" in window)) return alert("Desktop notifications are not supported by this browser.");
+    Notification.requestPermission().then(p => { if (p === "granted") { $("notifBtn").textContent = "🔔 ON"; new Notification("CIU Watch Ready", { body: "You will receive instant alerts for new updates." }); } });
   }
 
   // ---------- pause / resume / interval / date ----------
@@ -2069,8 +2142,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       btn.className = "px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold animate-pulse";
       banner.classList.remove("hidden");
       $("pausedBannerText").textContent = totalMissed > 0
-        ? `⏸ स्क्रीन Paused है (बाक़ी users का लाइव चल रहा है)। पीछे ${missedX} नए tweets और ${missedMedia} news जमा हो चुके हैं — Resume दबाते ही सब आ जाएगा।`
-        : "⏸ स्क्रीन Paused है (बाक़ी users का लाइव चल रहा है)। Server background में डेटा इकट्ठा कर रहा है — Resume दबाते ही छूटे updates आ जाएँगे।";
+        ? `⏸ Live feed is paused. ${missedX} new X post(s) and ${missedMedia} news update(s) are queued — click Resume to load them.`
+        : "⏸ Live feed is paused on your screen. Background collection continues — click Resume to load missed updates.";
     } else {
       btn.textContent = "⏸ Pause";
       btn.className = "px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold";
@@ -2136,7 +2209,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
   }
   function toggleAllKeywordsFilter() {
     if (!keywords.length) {
-      showToast("पहले ऊपर दाईं तरफ़ + Add से अपना फ़िल्टर जोड़ें।", "sky");
+      showToast("Add a keyword filter using the + Add box above first.", "sky");
       $("kwInput").focus();
       return;
     }
@@ -2146,7 +2219,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       queueEvent("FILTER", "All Filters (" + keywords.join(", ") + ")");
       if (!["SEARCH", "ALL", "X", "NEWS", "NEWSPAPER", "YOUTUBE", "HINDI", "ENGLISH"].includes(currentSource)) setSource("SEARCH");
       renderKeywords(); feedSig = ""; renderRadars(); renderFeed();
-      showToast("सभी फ़िल्टर के लाइव updates आ रहे हैं...", "sky");
+      showToast("Fetching live updates for all saved filters...", "sky");
       fetchFeed(true, true, keywords);
       return;
     }
@@ -2168,7 +2241,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       queueEvent("FILTER", "Added live filter: " + activeKeywordFilter);
       if (!["SEARCH", "ALL", "X", "NEWS", "NEWSPAPER", "YOUTUBE", "HINDI", "ENGLISH"].includes(currentSource)) setSource("SEARCH");
       renderKeywords(); feedSig = ""; renderRadars(); renderFeed();
-      showToast(`🔴 "${activeKeywordFilter}" के लाइव tweets व news लाए जा रहे हैं...`, "sky");
+      showToast(`Fetching live updates for "${activeKeywordFilter}"...`, "sky");
       fetchFeed(true, true, [activeKeywordFilter]);
     }
     inp.value = "";
@@ -2183,7 +2256,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     }
     queueEvent("SEARCH", "Live: " + q);
     if (!["SEARCH", "ALL", "X", "NEWS", "NEWSPAPER", "YOUTUBE", "HINDI", "ENGLISH"].includes(currentSource)) setSource("SEARCH");
-    showToast(`🔴 "${q}" के लाइव tweets व news लाए जा रहे हैं...`, "sky");
+    showToast(`Fetching live updates for "${q}"...`, "sky");
     fetchFeed(true, true, [q]);
   }
   function onSearchInput() {
@@ -2237,7 +2310,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     if (e) e.preventDefault();
     if (!currentUser) return;
     const q = $("fbSearchInput").value.trim();
-    if (q.length < 2) return showToast("Kam se kam 2 letters ka Facebook keyword daalein.", "amber");
+    if (q.length < 2) return showToast("Please enter at least 2 characters to search Facebook.", "amber");
     const scope = $("fbSearchScope").value || "all";
     const win = $("fbSearchWindow").value || "7d";
     const rj = $("fbSearchRjOnly").checked;
@@ -2254,12 +2327,12 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       const bar = $("fbSearchStatusBar"), txt = $("fbSearchStatusText");
       const engStr = (data.engines_used && data.engines_used.length) ? (" · Engine: " + data.engines_used.join(" + ")) : "";
       const hintStr = data.setup_hint ? (" · ⚠ " + data.setup_hint) : "";
-      const dropStr = data.filtered_old > 0 ? ` (${data.filtered_old} purane/bina-date hata diye)` : "";
-      txt.textContent = `FB Keyword "${data.query}" (${scope.toUpperCase()} · ${win}): ${data.count} verified posts${dropStr}${engStr}${hintStr}`;
+      const dropStr = data.filtered_old > 0 ? ` (${data.filtered_old} outdated/undated filtered out)` : "";
+      txt.textContent = `FB Search "${data.query}" (${scope.toUpperCase()} · ${win}): ${data.count} verified post(s)${dropStr}${engStr}${hintStr}`;
       bar.classList.remove("hidden");
       feedSig = "";
       renderFeed();
-      showToast(`Facebook par "${q}" ke ${data.count} posts mile!`, data.count > 0 ? "emerald" : "sky");
+      showToast(`Found ${data.count} verified Facebook post(s) for "${q}".`, data.count > 0 ? "emerald" : "sky");
     } catch (err) {
       showToast("FB Search error: " + err.message, "amber");
     } finally {
@@ -2338,14 +2411,14 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       const d = await api("/api/learning");
       const tuned = d.last_self_tune ? (" · Last auto-tune: " + timeAgo(d.last_self_tune)) : " · Auto-tuning active";
       const daysInfo = (d.saved_days && d.saved_days.length) ? (" · Saved days: " + d.saved_days.join(", ")) : "";
-      $("brainSub").textContent = `सीखे हुए patterns: ${d.total_learned_tokens} · Overrides: ${d.total_overrides}${tuned}${daysInfo}`;
+      $("brainSub").textContent = `Learned patterns: ${d.total_learned_tokens} · Overrides: ${d.total_overrides}${tuned}${daysInfo}`;
       $("brainTokensBox").innerHTML = (d.top_tokens || []).map(t => {
         const cls = t.negative > t.positive ? "bg-red-950/70 border-red-500/40 text-red-200" : t.positive > t.negative ? "bg-emerald-950/70 border-emerald-500/40 text-emerald-200" : "bg-slate-800 border-slate-600 text-slate-200";
         return `<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] ${cls}">
           <b>${esc(t.token)}</b> <span class="text-[10px] opacity-80">+${t.positive}/-${t.negative}/○${t.neutral}</span>
           <button data-act="deltoken" data-val="${esc(t.token)}" class="ml-0.5 text-slate-400 hover:text-white font-bold">✕</button>
         </span>`;
-      }).join("") || '<span class="text-xs text-slate-500">अभी तक कोई custom pattern नहीं सीखा है। किसी भी पोस्ट पर +Pos / -Neg / ○Neu दबाकर AI को सिखाएँ।</span>';
+      }).join("") || '<span class="text-xs text-slate-500">No custom patterns learned yet. Use +Pos / -Neg / ○Neu on any post card to train the AI classifier.</span>';
 
       $("brainLogBox").innerHTML = (d.recent_feedback || []).map(f => {
         const badge = f.flagged ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold text-[10px]">⚠ Guardrail Quarantined</span>' : '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">Learned</span>';
@@ -2353,8 +2426,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
         return `<div class="p-2 rounded-lg bg-slate-950 border border-slate-800 flex items-start justify-between gap-2">
           <div><span class="text-slate-400">${esc(f.from)} →</span> <b class="text-sky-300">${esc(f.to)}</b> ${badge}${byTag}<div class="text-slate-300 mt-0.5">${esc(f.snippet)}</div></div>
         </div>`;
-      }).join("") || '<span class="text-xs text-slate-500">कोई हालिया suggestion नहीं।</span>';
-    } catch (e) { $("brainTokensBox").innerHTML = '<span class="text-xs text-red-400">Load नहीं हुआ</span>'; }
+      }).join("") || '<span class="text-xs text-slate-500">No recent feedback logged.</span>';
+    } catch (e) { $("brainTokensBox").innerHTML = '<span class="text-xs text-red-400">Failed to load data</span>'; }
   }
 
   // ---------- custom filter graph ----------
@@ -2409,7 +2482,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
         if (activeKeywordFilter) {
           queueEvent("FILTER", "Keyword: " + activeKeywordFilter);
           if (!["SEARCH", "ALL", "X", "NEWS", "NEWSPAPER", "YOUTUBE", "HINDI", "ENGLISH"].includes(currentSource)) setSource("SEARCH");
-          showToast(`🔴 "${activeKeywordFilter}" के लाइव tweets लाए जा रहे हैं...`, "sky");
+          showToast(`Fetching live updates for "${activeKeywordFilter}"...`, "sky");
           fetchFeed(true, true, [activeKeywordFilter]);
         }
         break;
@@ -2430,7 +2503,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       case "leaderquick": queueEvent("LEADER_VIEW", "Quick: " + v); leaderChartFocusId = v; setSource("LEADERS"); break;
       case "reclass": sendFeedback(el.dataset.id, v, false); break;
       case "deltoken": api("/api/learning/" + encodeURIComponent(v), { method: "DELETE" }).then(() => { openBrainModal(); fetchFeed(false); }); break;
-      case "delmanual": if (confirm("यह पोस्ट हटानी है?")) api("/api/manual/" + encodeURIComponent(v), { method: "DELETE" }).then(() => fetchFeed(true)); break;
+      case "delmanual": if (confirm("Delete this post?")) api("/api/manual/" + encodeURIComponent(v), { method: "DELETE" }).then(() => fetchFeed(true)); break;
       case "playtv": playTv(+v); break;
       case "admtimeline": $("admUserSelect").value = v; setAdminTab("logs"); loadAdminReport(); break;
       case "admblock": adminUserAct(v, "block"); break;
@@ -2438,11 +2511,11 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       case "admkick": adminUserAct(v, "force_logout"); break;
       case "deptlimit": {
         const curL = el.dataset.cur || "3";
-        const val = prompt(`'${v}' par maximum kitne log ek saath login kar sakte hain?\n(Number daalein jaise 3 ya 4; 0 = Unlimited)`, curL);
+        const val = prompt(`Set maximum concurrent active devices for '${v}':\n(Enter 1-50, or 0 for Unlimited)`, curL);
         if (val !== null) {
           const n = parseInt(val.trim(), 10);
           if (!isNaN(n) && n >= 0 && n <= 50) updateDeptAccount(v, "set_limit", { max_users: n });
-          else showToast("0 se 50 ke beech sahi number daalein.", "amber");
+          else showToast("Please enter a valid number between 0 and 50.", "amber");
         }
         break;
       }
@@ -2450,11 +2523,11 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
             case "deptdisable": updateDeptAccount(v, "disable"); break;
       case "deptenable": updateDeptAccount(v, "enable"); break;
       case "deptkick": updateDeptAccount(v, "kick_all"); break;
-      case "deptdelete": if (confirm(`Department ID '${v}' ko permanently delete karna hai?`)) updateDeptAccount(v, "delete"); break;
+      case "deptdelete": if (confirm(`Permanently delete Department ID '${v}'?`)) updateDeptAccount(v, "delete"); break;
       case "deptresetpwd": {
-        const np = prompt(`'${v}' ke liye naya password daalein (min 6 chars):`);
+        const np = prompt(`Enter a new password for '${v}' (minimum 6 characters):`);
         if (np && np.trim().length >= 6) updateDeptAccount(v, "reset_password", { password: np.trim(), deptName: el.dataset.name || v });
-        else if (np !== null) showToast("Password kam se kam 6 characters ka hona chahiye.", "amber");
+        else if (np !== null) showToast("Password must be at least 6 characters long.", "amber");
         break;
       }
       case "trendsearch": {
@@ -2636,7 +2709,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       }
     } else {
       $("leaderChartTitle").textContent = "👑 Rajasthan Prominent Leaders & CMO — Internet & X Talk Volume";
-      $("leaderChartSub").textContent = "किसी भी नेता पर क्लिक करके उसका hourly Twitter sentiment graph देखें";
+      $("leaderChartSub").textContent = "Click any leader below to view their hourly X (Twitter) sentiment graph";
       const top = list.slice(0, 10);
       const sig = "BAR:" + JSON.stringify(top.map(l => [l.id, l.total_positive, l.total_negative, l.total_neutral]));
       if (sig !== lastLeaderChartSig) {
@@ -2670,7 +2743,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       const topics = (l.topics || []).map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-200 text-[10px]">${esc(t.name)} ×${t.count}</span>`).join(" ");
       const latest = l.latest_tweet
         ? `<div class="p-2 rounded-lg bg-slate-950/90 border border-slate-800 text-[11px] text-slate-300 mt-1.5"><span class="text-sky-400 font-semibold">${esc(l.latest_tweet.author)}</span>: ${esc(l.latest_tweet.text)}</div>`
-        : `<div class="text-[11px] text-slate-500 mt-1.5">अभी कोई X tweet नहीं मिला</div>`;
+        : `<div class="text-[11px] text-slate-500 mt-1.5">No recent X posts detected</div>`;
       return `<div class="glass rounded-xl p-3.5 space-y-2 transition ${isSel ? "ring-2 ring-sky-400 border-sky-400" : "hover:border-indigo-400/60"}">
         <div class="flex items-start justify-between gap-2">
           <div>
@@ -2695,7 +2768,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
         ${latest}
         <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px]">
           <button data-act="leaderchart" data-val="${esc(l.id)}" class="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-200 font-semibold">📈 Hourly X Graph</button>
-          <button data-act="leadertweets" data-val="${esc(l.id)}" class="px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/40 border border-sky-500/40 text-sky-300 font-semibold">Tweets देखें →</button>
+          <button data-act="leadertweets" data-val="${esc(l.id)}" class="px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/40 border border-sky-500/40 text-sky-300 font-semibold">View Tweets →</button>
         </div>
       </div>`;
     }).join("");
@@ -2708,7 +2781,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       return `<button data-act="leaderquick" data-val="${esc(l.id)}" class="px-2 py-1 rounded-md text-[10px] border border-orange-500/30 bg-slate-900/90 text-slate-100 hover:border-orange-400">
         ${esc(l.name.split(" ")[0])}: <b class="text-orange-300">${l.total_buzz || l.x_total}</b> <span class="text-emerald-400">+${l.total_positive || l.x_positive}</span>/<span class="text-red-400">-${l.total_negative || l.x_negative}</span>
       </button>`;
-    }).join("") || '<span class="text-[11px] text-slate-500">Leader buzz load ho raha hai...</span>';
+    }).join("") || '<span class="text-[11px] text-slate-500">Loading leader buzz...</span>';
 
     $("districtStrip").innerHTML = (latestPayload.districts || []).map(d => {
       const active = selectedDistrict === d.name ? "ring-2 ring-amber-400 bg-amber-500/20" : "bg-slate-800/80";
@@ -2739,9 +2812,9 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
 
     $("sourcesBox").innerHTML = (latestPayload.sources || []).map(s => {
       const dot = s.ok ? "bg-emerald-400" : "bg-red-500";
-      const age = s.last_ok_s == null ? "कभी नहीं" : (s.last_ok_s < 90 ? s.last_ok_s + "s" : Math.floor(s.last_ok_s / 60) + "m") + " पहले";
+      const age = s.last_ok_s == null ? "Never" : (s.last_ok_s < 90 ? s.last_ok_s + "s" : Math.floor(s.last_ok_s / 60) + "m") + " ago";
       return `<div class="flex items-start gap-2"><span class="mt-1 h-2 w-2 rounded-full ${dot} shrink-0"></span><div class="flex-1"><span class="text-slate-200">${esc(s.name)}</span> <span class="text-slate-500">· ${age}</span>${s.ok ? "" : `<div class="text-red-400 text-[10px]">${esc(s.error)}</div>`}</div></div>`;
-    }).join("") || '<span class="text-slate-500">अभी कोई डेटा नहीं</span>';
+    }).join("") || '<span class="text-slate-500">No data available yet</span>';
   }
 
   function pctBar(p, n, u) {
@@ -2798,12 +2871,12 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       : (b.total - a.total) || (b.negative - a.negative));
     $("handlesSummary").textContent = `${list.length} handles · ${list.reduce((s, h) => s + h.total, 0)} tweets`;
     $("postCount").textContent = list.length + " handles";
-    if (!list.length) { tbody.innerHTML = '<tr><td colspan="10" class="py-8 text-center text-slate-400">कोई handle नहीं मिला।</td></tr>'; return; }
+    if (!list.length) { tbody.innerHTML = '<tr><td colspan="10" class="py-8 text-center text-slate-400">No matching handles found.</td></tr>'; return; }
     tbody.innerHTML = list.map(h => {
       const topics = (h.topics || []).map(t => `<span class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-200 border border-sky-500/30">${esc(t.name)} ×${t.count}</span>`).join(" ");
       const dists = (h.districts || []).map(t => `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30">${esc(t.name)} ×${t.count}</span>`).join(" ");
       const tags = (h.hashtags || []).map(t => `<span class="text-fuchsia-300">${esc(t.name)} <span class="text-slate-500">×${t.count}</span></span>`).join("<br>") || '<span class="text-slate-600">—</span>';
-      const worst = h.worst ? `<a data-open-meta="${esc('[X] ' + h.handle + ' | ' + h.worst.url)}" href="${esc(safeUrl(h.worst.url))}" target="_blank" rel="noopener noreferrer" title="${esc(h.worst.text)}" class="block text-[10px] text-red-300 hover:underline mt-1">सबसे तीखा tweet ↗</a>` : "";
+      const worst = h.worst ? `<a data-open-meta="${esc('[X] ' + h.handle + ' | ' + h.worst.url)}" href="${esc(safeUrl(h.worst.url))}" target="_blank" rel="noopener noreferrer" title="${esc(h.worst.text)}" class="block text-[10px] text-red-300 hover:underline mt-1">Top negative post ↗</a>` : "";
       return `<tr class="hover:bg-slate-800/50 transition align-top">
         <td class="py-2.5 px-3"><div class="font-semibold text-sky-300">${esc(h.handle)}</div><div class="text-[10px] text-slate-500">${esc(h.name)}</div></td>
         <td class="py-2.5 px-2 text-center font-extrabold text-white">${h.total}</td>
@@ -2833,7 +2906,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     list.sort((a, b) => sortBy === "negative" ? (b.negative - a.negative) || (b.total - a.total)
       : sortBy === "positive" ? (b.positive - a.positive) || (b.total - a.total) : (b.total - a.total) || (b.negative - a.negative));
     $("postCount").textContent = list.length + " accounts";
-    if (!list.length) { tbody.innerHTML = '<tr><td colspan="8" class="py-8 text-center text-slate-400">कोई account नहीं मिला।</td></tr>'; return; }
+    if (!list.length) { tbody.innerHTML = '<tr><td colspan="8" class="py-8 text-center text-slate-400">No matching accounts found.</td></tr>'; return; }
     tbody.innerHTML = list.map(a => {
       const b = SOURCE_BADGES[a.source] || SOURCE_BADGES.NEWS;
       return `<tr class="hover:bg-slate-800/50 transition">
@@ -2892,14 +2965,14 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
   async function loadTopNews(force = false) {
     if (!currentUser) return;
     if (!topNewsData || force) {
-      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Newspaper, Web News, YouTube और X को क्रॉस-चेक करके करंट डेट की टॉप 10 राजस्थान ख़बरें निकाली जा रही हैं...</div>';
+      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Cross-verifying Newspapers, Web News, YouTube, and X for today's Top 10 Rajasthan stories...</div>';
     }
     try {
       const dateParam = selectedDate ? `&date=${encodeURIComponent(selectedDate)}` : "";
       topNewsData = await api(`/api/top-news?force=${force}${dateParam}`);
       renderTopNews();
     } catch (e) {
-      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">टॉप 5 खबरें लोड हो रही हैं — कृपया Refresh दबाएँ।</div>';
+      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Unable to load Top 10 stories right now — please click Refresh Top 10.</div>';
     }
   }
   function renderTopNews() {
@@ -2908,7 +2981,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     $("topNewsMeta").textContent = `Updated: ${topNewsData.updated_at || ""} · Scanned ${topNewsData.scanned_items || 0} Rajasthan items`;
     if (currentSource === "TOP_NEWS") $("postCount").textContent = `Top ${stories.length} stories`;
     if (!stories.length) {
-      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-10 text-center text-xs text-slate-400">अभी ऐसी कोई ख़बर नहीं मिली जो एक साथ Paper, Web News, YouTube और X पर चल रही हो। थोड़ी देर बाद Refresh दबाएँ।</div>';
+      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-10 text-center text-xs text-slate-400">No cross-platform verified stories found yet for this date. Please click Refresh Top 10 shortly.</div>';
       return;
     }
     const ALL4 = ["Paper", "Web News", "YouTube", "X"];
@@ -2983,7 +3056,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     } catch (e) {
       $("rjTrendsList").innerHTML = currentUser && currentUser.is_admin
         ? `<div class="text-xs text-red-400 py-4">Admin Alert — Trends load error: ${esc(e.message)}</div>`
-        : '<div class="text-xs text-slate-400 py-4 text-center">ट्रेंड्स अपडेट हो रहे हैं, कृपया कुछ सेकंड बाद Refresh दबाएँ।</div>';
+        : '<div class="text-xs text-slate-400 py-4 text-center">Trends are updating — please click Refresh Trends in a few seconds.</div>';
     }
   }
   function renderTrendRow(item, isRjCol) {
@@ -3028,8 +3101,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     $("rjTrendCount").textContent = rj.length + " trends";
     $("inTrendCount").textContent = ind.length + " trends";
     $("postCount").textContent = `${rj.length} RJ · ${ind.length} IN`;
-    $("rjTrendsList").innerHTML = rj.map(t => renderTrendRow(t, true)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">राजस्थान के लोकल ट्रेंड्स लोड हो रहे हैं — थोड़ी देर में Refresh दबाएँ।</div>';
-    $("inTrendsList").innerHTML = ind.map(t => renderTrendRow(t, false)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">Twitter (X) India trends अभी लोड हो रहे हैं — Refresh दबाएँ।</div>';
+    $("rjTrendsList").innerHTML = rj.map(t => renderTrendRow(t, true)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">Loading Rajasthan local trends — click Refresh Trends shortly.</div>';
+    $("inTrendsList").innerHTML = ind.map(t => renderTrendRow(t, false)).join("") || '<div class="text-xs text-slate-500 py-6 text-center">Loading India X (Twitter) trends — click Refresh Trends shortly.</div>';
   }
 
   // ---------- DEDICATED HANDLE WATCHLIST (PRIVATE REALTIME MONITOR) ----------
@@ -3061,7 +3134,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     const box = $("watchChips");
     if (!box) return;
     if (!watchHandles.length) {
-      box.innerHTML = '<span class="text-[11px] text-slate-500">कोई handle नहीं</span>';
+      box.innerHTML = '<span class="text-[11px] text-slate-500">No handles added</span>';
       return;
     }
     const allCls = !watchSelected ? "bg-cyan-500 text-slate-950 border-cyan-300 font-extrabold" : "bg-slate-800 text-cyan-200 border-slate-700 hover:border-cyan-400";
@@ -3069,7 +3142,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     html += watchHandles.map(h => {
       const hl = h.toLowerCase(), active = watchSelected === hl, cnt = counts[hl] || 0;
       const cls = active ? "bg-amber-500 text-slate-950 border-amber-300 font-extrabold shadow" : "bg-slate-900 text-slate-200 border-slate-700 hover:border-cyan-400";
-      return `<span data-act="watchsel" data-val="${esc(hl)}" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs cursor-pointer border transition ${cls}">@${esc(h)} <span class="opacity-75 text-[10px]">(${cnt})</span><button data-act="watchdel" data-val="${esc(hl)}" title="हटाएँ" class="ml-0.5 text-[10px] opacity-70 hover:opacity-100 font-bold">✕</button></span>`;
+      return `<span data-act="watchsel" data-val="${esc(hl)}" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs cursor-pointer border transition ${cls}">@${esc(h)} <span class="opacity-75 text-[10px]">(${cnt})</span><button data-act="watchdel" data-val="${esc(hl)}" title="Remove" class="ml-0.5 text-[10px] opacity-70 hover:opacity-100 font-bold">✕</button></span>`;
     }).join("");
     box.innerHTML = html;
   }
@@ -3086,7 +3159,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       inp.value = "";
       watchHandles = res.handles || [];
       watchSelected = (res.handle || "").toLowerCase();
-      showToast(`@${res.handle} जुड़ गया! (${res.fetched || 0} tweets मिले)`, "emerald");
+      showToast(`Added @${res.handle} to watchlist (${res.fetched || 0} post(s) loaded).`, "emerald");
       await loadWatchlist(false, false);
     } catch (err) { showToast("Add fail: " + err.message, "amber"); }
     finally { btn.disabled = false; btn.textContent = "+ Watch Handle"; }
@@ -3096,7 +3169,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       const res = await api("/api/watchlist/" + encodeURIComponent(h), { method: "DELETE" });
       watchHandles = res.handles || [];
       if (watchSelected === h.toLowerCase()) watchSelected = "";
-      showToast(`@${h} हटा दिया गया।`, "sky");
+      showToast(`Removed @${h} from watchlist.`, "sky");
       await loadWatchlist(false, false);
     } catch (err) { showToast("Remove fail: " + err.message, "amber"); }
   }
@@ -3146,15 +3219,15 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     const showWlErr = Boolean(currentUser && currentUser.is_admin && data && data.error);
     $("watchStatusText").textContent = watchHandles.length
       ? `Showing ONLY ${label} · ${items.length} tweets · Last checked: ${(data && data.updated_at) || "just now"}${showWlErr ? " · ⚠ " + data.error : ""}`
-      : "अभी कोई handle नहीं जुड़ा है। ऊपर किसी का भी @handle जोड़ें (e.g. @BhajanlalBjp, @RajCMO)।";
+      : "No handles monitored yet. Add any @handle above (e.g. @BhajanlalBjp, @RajCMO).";
     if (currentSource === "WATCHLIST") $("postCount").textContent = items.length + " watch tweets";
 
     if (!watchHandles.length) {
-      box.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-xs">ऊपर किसी Twitter handle को जोड़ें — जैसे ही वह नया tweet करेगा, तुरंत notification और sound बजेगा।</div>';
+      box.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-xs">Add any X (Twitter) handle above to receive instant sound and desktop alerts when new posts appear.</div>';
       return;
     }
     if (!items.length) {
-      box.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-xs">इस handle के अभी कोई ताज़ा tweets नहीं मिले। Check Now दबाएँ या कुछ सेकंड प्रतीक्षा करें।</div>';
+      box.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-xs">No recent posts found for this handle yet. Click Check Now or wait for the next auto-check.</div>';
       return;
     }
     box.innerHTML = items.map(it => {
@@ -3222,8 +3295,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
           return `<div class="glass rounded-xl overflow-hidden flex flex-col">
             <div id="tvbox${i}" class="aspect-video bg-black flex items-center justify-center relative">
               ${s.thumb ? `<img src="${esc(s.thumb)}" class="absolute inset-0 w-full h-full object-cover opacity-60" alt="">` : ""}
-              ${s.embed_url ? `<button data-act="playtv" data-val="${i}" class="relative z-10 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm">▶ चलाएँ</button>`
-                            : `${open} class="relative z-10 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm">YouTube पर देखें ↗</a>`}
+              ${s.embed_url ? `<button data-act="playtv" data-val="${i}" class="relative z-10 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm">▶ Play Live</button>`
+                            : `${open} class="relative z-10 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm">Watch on YouTube ↗</a>`}
             </div>
             <div class="p-3 flex items-center justify-between gap-2">
               <span class="text-[10px] font-bold px-2 py-0.5 rounded ${s.is_live ? "bg-rose-600 text-white" : "bg-slate-700 text-slate-300"}">${s.is_live ? "● LIVE" : "Latest"}</span>
@@ -3247,9 +3320,9 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       lastFilteredItems = []; feedSig = "BLANK";
       container.innerHTML = `<div class="col-span-full rounded-2xl border border-dashed border-slate-700/80 bg-[#080f1f]/70 py-20 px-6 text-center space-y-3">
         <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs font-bold">CIU WATCH · CLEAN WORKSPACE</div>
-        <div class="text-sm font-bold text-slate-200">Main Screen तैयार है</div>
+        <div class="text-sm font-bold text-slate-200">Workspace Ready</div>
         <p class="text-xs text-slate-400 max-w-lg mx-auto leading-relaxed">
-          ऊपर <b class="text-sky-400">All Filters</b> पर क्लिक करके सभी filters एक साथ लगाएँ, किसी एक keyword पर क्लिक करें, या ऊपर <b class="text-emerald-400">Positive / Negative / Neutral</b> टैब चुनें। दाईं तरफ़ <b class="text-orange-300">Internet Leader Buzz</b> बिना filter के भी लाइव चलता रहेगा।
+          Click <b class="text-sky-400">All Filters</b> above to apply your saved keywords, select an individual keyword chip, or choose <b class="text-emerald-400">Positive / Negative / Neutral</b>. The <b class="text-orange-300">Internet Leader Buzz</b> panel on the right stays live automatically.
         </p>
         <div class="flex flex-wrap justify-center gap-2 pt-2">
           <button onclick="toggleAllKeywordsFilter()" class="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">Apply All Filters</button>
@@ -3295,7 +3368,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     if (sig === feedSig && newIdSet.size === 0) return;
     feedSig = sig;
 
-    if (!filtered.length) { container.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-sm">इस date / filter पर कोई पोस्ट नहीं मिली।</div>'; return; }
+    if (!filtered.length) { container.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-sm">No posts match the current date and filter selection.</div>'; return; }
 
     container.innerHTML = filtered.map(it => {
       const isNew = newIdSet.has(it.id);
@@ -3305,7 +3378,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       const nb = isNew ? '<span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold animate-pulse">NEW</span>' : "";
       const border = it.sentiment === "negative" ? "border-red-500/55" : it.sentiment === "positive" ? "border-emerald-500/50" : "border-slate-800";
       const eng = (it.source === "X" || it.source === "FACEBOOK" || it.source === "INSTAGRAM") ? `❤ ${it.likes} &nbsp; 🔁 ${it.retweets}` : esc(it.department);
-      const del = it.manual ? `<button data-act="delmanual" data-val="${esc(it.id)}" class="ml-2 text-slate-500 hover:text-red-400" title="हटाएँ">🗑</button>` : "";
+      const del = it.manual ? `<button data-act="delmanual" data-val="${esc(it.id)}" class="ml-2 text-slate-500 hover:text-red-400" title="Remove">🗑</button>` : "";
       const trainTag = it.user_corrected ? (it.flagged_conflict ? '<span class="text-[9px] text-amber-300 font-bold">⚠ Override</span>' : '<span class="text-[9px] text-violet-300 font-bold">🧠 Learned</span>') : "";
       const fbBadge = it.is_ad
         ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 font-extrabold">💰 AD${it.ad_spend ? " · " + esc(it.ad_spend) : ""}</span>`
@@ -3318,7 +3391,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
 
       const rBtn = (mode, label, activeCls) => {
         const isOn = it.sentiment === mode;
-        return `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" title="AI को suggest करें: ${mode}" class="px-1.5 py-0.5 rounded text-[9px] font-bold border transition ${isOn ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white"}">${label}</button>`;
+        return `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" title="Suggest sentiment to AI: ${mode}" class="px-1.5 py-0.5 rounded text-[9px] font-bold border transition ${isOn ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white"}">${label}</button>`;
       };
 
       return `<article class="glass rounded-xl p-4 border ${border} hover:border-sky-500/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
@@ -3407,27 +3480,27 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
   }
   function copyServerUrl() {
     const u = window.location.origin;
-    if (navigator.clipboard) navigator.clipboard.writeText(u).then(() => showToast("Server URL कॉपी हो गया: " + u, "emerald"));
+    if (navigator.clipboard) navigator.clipboard.writeText(u).then(() => showToast("Server URL copied: " + u, "emerald"));
   }
   function copyClipToken() {
     const tok = (currentUser && currentUser.clip_token) || localStorage.getItem("ciuwatch_token") || "";
-    if (!tok) return showToast("पहले लॉगिन करें।", "amber");
-    if (navigator.clipboard) navigator.clipboard.writeText(tok).then(() => showToast("आपकी निजी Extension Key कॉपी हो गई! Chrome Extension में पेस्ट करें।", "emerald"));
+    if (!tok) return showToast("Please sign in first.", "amber");
+    if (navigator.clipboard) navigator.clipboard.writeText(tok).then(() => showToast("Extension Key copied! Paste it into the Chrome Extension settings.", "emerald"));
   }
   async function rotateClipToken() {
-    if (!confirm("नई Extension Key बनानी है? पुरानी key बंद हो जाएगी।")) return;
+    if (!confirm("Generate a new Extension Key? Your previous key will stop working immediately.")) return;
     try {
       const r = await api("/api/user/clip-token/rotate", { method: "POST" });
       if (currentUser && r.clip_token) currentUser.clip_token = r.clip_token;
-      showToast("नई Extension Key बन गई — अब Copy बटन दबाएँ।", "emerald");
+      showToast("New Extension Key generated — click Copy to use it.", "emerald");
     } catch (e) { showToast("Reset fail: " + e.message, "amber"); }
   }
   async function submitManual() {
     const err = $("mErr"), when = $("mWhen").value ? $("mWhen").value.replace("T", " ") : "";
     const body = { platform: $("mPlatform").value, author: $("mAuthor").value.trim(), text: $("mText").value.trim(), url: $("mUrl").value.trim(), posted_at: when, likes: parseInt($("mLikes").value || "0", 10) || 0 };
-    if (!body.author || !body.text) { err.textContent = "नाम और text दोनों ज़रूरी हैं।"; err.classList.remove("hidden"); return; }
+    if (!body.author || !body.text) { err.textContent = "Author name and post text are both required."; err.classList.remove("hidden"); return; }
     try { await api("/api/manual", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); ["mAuthor", "mText", "mUrl", "mWhen", "mLikes"].forEach(i => $(i).value = ""); closeModal("manualModal"); fetchFeed(true); }
-    catch (e) { err.textContent = "Save नहीं हुआ: " + e.message; err.classList.remove("hidden"); }
+    catch (e) { err.textContent = "Failed to save post: " + e.message; err.classList.remove("hidden"); }
   }
   function openBriefModal() {
     if (!latestPayload) return;
@@ -3444,8 +3517,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     const ta = $("briefText"); ta.select();
     queueEvent("BRIEF_COPY", `WhatsApp Brief (${(latestPayload && latestPayload.active_date) || "today"})`);
     flushSync(false);
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(() => showToast("WhatsApp Brief copy हो गया!", "emerald"));
-    else { document.execCommand("copy"); showToast("WhatsApp Brief copy हो गया!", "emerald"); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(() => showToast("WhatsApp Brief copied to clipboard!", "emerald"));
+    else { document.execCommand("copy"); showToast("WhatsApp Brief copied to clipboard!", "emerald"); }
   }
   function exportCSV() {
     if (!allItems.length) return;
@@ -3487,7 +3560,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     const age = Math.floor((Date.now() - lastOkTs) / 1000);
     const stale = !selectedDate && !isPaused && scanInterval !== 0 && age > 120;
     dot.className = "h-3 w-3 rounded-full ring-4 " + (selectedDate || isPaused ? "bg-amber-400 ring-amber-400/20" : stale || failCount > 1 ? "bg-red-500 ring-red-500/20" : "bg-emerald-400 ring-emerald-400/25 animate-pulse");
-    txt.textContent = (isPaused ? "Paused (last sync: " : "आख़िरी अपडेट: ") + (age < 90 ? age + "s" : Math.floor(age / 60) + "m") + (isPaused ? " पहले)" : " पहले");
+    txt.textContent = (isPaused ? "Paused (last sync: " : "Last sync: ") + (age < 90 ? age + "s" : Math.floor(age / 60) + "m") + (isPaused ? " ago)" : " ago");
     txt.className = stale ? "text-red-400 font-semibold" : (isPaused ? "text-amber-300 font-semibold" : "");
   }
 
@@ -3519,7 +3592,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       if (e.message !== "401") {
         failCount++;
         if (currentUser && currentUser.is_admin) {
-          $("connBox").textContent = "Admin Alert — सर्वर से जवाब नहीं आ रहा (" + e.message + "). 30-50 सेकंड रुककर Scan Now दबाइए।";
+          $("connBox").textContent = "Admin Alert — Server is not responding (" + e.message + "). Please wait 30-50 seconds and click Scan Now.";
           $("connBox").classList.remove("hidden");
         }
       }
@@ -3609,6 +3682,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
   // ---------- boot & session restore ----------
   async function boot() {
     initIntervalUI(); updatePauseUI(); syncSentButtons(); renderKeywords(); applyUiPrefs(); renderFeed();
+    syncLoginOptions();
     const tok = localStorage.getItem("ciuwatch_token") || "";
     if (!tok) { showLogin(); return; }
     try {
