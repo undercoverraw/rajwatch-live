@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import email.utils
 import hashlib
 import html
@@ -13,6 +14,7 @@ import tempfile
 import time
 import urllib.parse
 import zipfile
+import zlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -125,6 +127,7 @@ SESSION_TTL_SECONDS = 7 * 86400
 STATE_DIR = Path(tempfile.gettempdir()) / "ciuwatch_store"
 BG_COLLECT_INTERVAL = max(60, int(os.getenv("BG_COLLECT_SECONDS", "180")))
 AUTOSAVE_INTERVAL = max(45, int(os.getenv("AUTOSAVE_SECONDS", "90")))
+HEAVY_FLUSH_INTERVAL = max(180, int(os.getenv("HEAVY_FLUSH_SECONDS", "600")))
 DASHBOARD_CACHE_TTL = max(5, int(os.getenv("DASHBOARD_CACHE_SECONDS", "20")))
 
 
@@ -712,17 +715,40 @@ def safe_url(u: str) -> str:
 
 def parse_timestamp(val: Any) -> Optional[float]:
     now_ts = time.time()
-    if not val:
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        fv = float(val)
+        if fv > 1e12:
+            fv = fv / 1000.0
+        if 1_200_000_000 <= fv <= now_ts + 86400:
+            return min(fv, now_ts)
         return None
     if isinstance(val, datetime):
         return min((val if val.tzinfo else val.replace(tzinfo=timezone.utc)).timestamp(), now_ts)
     s = str(val).strip()
     if not s:
         return None
-    for fmt in ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S%z", "%Y-%m-%d %H:%M:%S"):
+    if re.fullmatch(r"\d{10,13}", s):
+        fv = float(s)
+        if fv > 1e12:
+            fv = fv / 1000.0
+        if 1_200_000_000 <= fv <= now_ts + 86400:
+            return min(fv, now_ts)
+    for fmt in (
+        "%a %b %d %H:%M:%S %z %Y", "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ",
+        "%Y-%m-%d %H:%M:%S%z", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d",
+        "%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y", "%d %b, %Y", "%d %B, %Y",
+        "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y",
+    ):
         try:
             dt = datetime.strptime(s, fmt)
-            return min((dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp(), now_ts)
+            tz = dt.tzinfo or (IST if fmt in ("%Y-%m-%d", "%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y", "%d %b, %Y", "%d %B, %Y", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y") else timezone.utc)
+            if dt.tzinfo is None and tz == IST:
+                dt = dt.replace(hour=12, minute=0, second=0, tzinfo=IST)
+            elif dt.tzinfo is None:
+                dt = dt.replace(tzinfo=tz)
+            return min(dt.timestamp(), now_ts)
         except Exception:
             continue
     try:
@@ -749,6 +775,7 @@ def enrich_item(item: Dict[str, Any]) -> Dict[str, Any]:
         "language": detect_language(text), "district": detect_district(text),
         "department": detect_department(text), "hour_ist": dt_ist.hour,
         "date_ist": dt_ist.strftime("%Y-%m-%d"), "date_label": dt_ist.strftime("%d %b"),
+        "date_full": dt_ist.strftime("%d %b %Y"),
         "time_str": dt_ist.strftime("%I:%M %p"),
     })
     return item
@@ -836,6 +863,7 @@ AUDIT_LOGS: Dict[str, List[Dict[str, Any]]] = {}  # YYYY-MM-DD -> [event, ...]
 
 _dirty_meta = False
 _dirty_auth = False
+_dirty_auth_urgent = False
 _dirty_days: Set[str] = set()
 _dirty_audits: Set[str] = set()
 _dirty_sess_puts: Dict[str, Dict[str, Any]] = {}
@@ -848,6 +876,10 @@ DATA_VERSION: int = 1
 FEED_PAYLOAD_CACHE: Dict[str, Dict[str, Any]] = {}
 UPSTASH_BATCH_SAVES: int = 0
 UPSTASH_CMDS_SAVED: int = 0
+UPSTASH_BYTES_RAW: int = 0
+UPSTASH_BYTES_SENT: int = 0
+UPSTASH_LAST_HEAVY_FLUSH: float = 0.0
+_KV_LAST_HASHES: Dict[str, str] = {}
 SEM_HTTP: Optional[asyncio.Semaphore] = None
 SEM_NEWS: Optional[asyncio.Semaphore] = None
 SEM_YT: Optional[asyncio.Semaphore] = None
@@ -902,9 +934,11 @@ def mark_meta_dirty():
     _dirty_meta = True
 
 
-def mark_auth_dirty():
-    global _dirty_auth
+def mark_auth_dirty(urgent: bool = True):
+    global _dirty_auth, _dirty_auth_urgent
     _dirty_auth = True
+    if urgent:
+        _dirty_auth_urgent = True
 
 
 def mark_day_dirty(date_str: str):
@@ -1255,7 +1289,7 @@ def record_user_event(email_addr: str, action: str, detail: str = "", ip: str = 
     if len(logs) > 2500:
         del logs[:400]
 
-    mark_auth_dirty()
+    mark_auth_dirty(urgent=False)
     mark_audit_dirty(day_str)
 
 
@@ -1362,20 +1396,50 @@ def build_xlsx_bytes(sheets: List[Tuple[str, List[List[Any]]]]) -> bytes:
     return buf.getvalue()
 
 
-# ---- Upstash Pipeline Batching + Redis Session Store + Debounced Autosave ----
+# ---- Upstash Zlib Compression + Pipeline Batching + Redis Sessions + Smart 10-Min Heavy Flush ----
+_ZLIB_PREFIX = "Z1:"
+
+
+def _kv_pack(val: str) -> str:
+    """Compresses JSON >512B with zlib+base64 (4x-6x smaller Upstash bandwidth), 100% safe ASCII."""
+    global UPSTASH_BYTES_RAW, UPSTASH_BYTES_SENT
+    raw_b = val.encode("utf-8")
+    UPSTASH_BYTES_RAW += len(raw_b)
+    if len(raw_b) > 512:
+        packed = _ZLIB_PREFIX + base64.b64encode(zlib.compress(raw_b, level=6)).decode("ascii")
+        if len(packed) < len(raw_b):
+            UPSTASH_BYTES_SENT += len(packed)
+            return packed
+    UPSTASH_BYTES_SENT += len(raw_b)
+    return val
+
+
+def _kv_unpack(raw: Optional[str]) -> Optional[str]:
+    """Transparently decompresses Z1: payloads while remaining 100% compatible with legacy plain JSON."""
+    if not raw or not isinstance(raw, str):
+        return raw
+    if raw.startswith(_ZLIB_PREFIX):
+        try:
+            return zlib.decompress(base64.b64decode(raw[3:])).decode("utf-8")
+        except Exception as e:
+            log.warning("KV zlib unpack fail: %s", e)
+            return None
+    return raw
+
+
 async def _kv_get_key(key: str) -> Optional[str]:
     if UPSTASH_URL and UPSTASH_TOKEN:
         try:
             r = await _sem_post(UPSTASH_URL, kind="http", headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"}, json=["GET", key], timeout=8)
             r.raise_for_status()
-            return _json_loads(r.content).get("result")
+            return _kv_unpack(_json_loads(r.content).get("result"))
         except Exception as e:
             health_fail("Upstash DB", e)
             log.warning("Upstash GET %s fail: %s", key, e)
             return None
     try:
         p = STATE_DIR / (re.sub(r"[^a-zA-Z0-9_.-]+", "_", key) + ".json")
-        return p.read_text(encoding="utf-8") if p.exists() else None
+        return _kv_unpack(p.read_text(encoding="utf-8")) if p.exists() else None
     except Exception:
         return None
 
@@ -1584,7 +1648,7 @@ async def load_state():
         except Exception as e:
             log.warning("Audit %s load fail: %s", d, e)
 
-    legacy_raws = await asyncio.gather(*(_kv_get_key(k) for k in LEGACY_STATE_KEYS))
+    legacy_raws = (await asyncio.gather(*(_kv_get_key(k) for k in LEGACY_STATE_KEYS))) if not meta_raw else []
     migrated_any = False
     for raw in legacy_raws:
         if not raw:
@@ -1644,9 +1708,10 @@ async def ensure_audit_loaded(date_str: str):
 def _serialize_day_safe(b: Dict[str, Dict[str, Any]]) -> str:
     tweets, media, daily = dict(b["tweets"]), dict(b["media"]), dict(b["daily"])
     while True:
-        s = _json_dumps({"tweets": tweets, "media": media, "daily": daily})
-        if len(s) < 900_000 or (not tweets and not media):
-            return s
+        raw_s = _json_dumps({"tweets": tweets, "media": media, "daily": daily})
+        packed = _kv_pack(raw_s)
+        if len(packed) < 880_000 or (not tweets and not media):
+            return packed
         if len(media) > 120:
             for k in sorted(media, key=lambda x: media[x].get("ts", 0))[:80]:
                 media.pop(k, None)
@@ -1655,73 +1720,108 @@ def _serialize_day_safe(b: Dict[str, Dict[str, Any]]) -> str:
                 tweets.pop(k, None)
         else:
             break
-    return s
+    return packed
 
 
-async def save_state(force: bool = False):
-    """Batches ALL dirty Upstash writes (meta, auth, sessions, days, audits) into ONE pipeline request."""
-    global _dirty_meta, _dirty_auth
+def _hash_payload(val: str) -> str:
+    return hashlib.md5(val.encode("utf-8")).hexdigest()
+
+
+async def save_state(force: bool = False, include_heavy: bool = False):
+    """
+    Two-tier bandwidth-saving Upstash persistence:
+      - Light/Urgent keys (individual sessions, urgent auth/dept/admin changes, meta) flush immediately.
+      - Heavy blobs (day stores, audit logs, passive heartbeat telemetry) compress with zlib (4-6x smaller)
+        and flush at most once every HEAVY_FLUSH_INTERVAL (10 min) or on shutdown (force=True).
+      - Content-hash dedup skips writing any key whose value hasn't changed since last save.
+    """
+    global _dirty_meta, _dirty_auth, _dirty_auth_urgent, UPSTASH_LAST_HEAVY_FLUSH
     lock = LOCKS.setdefault("save_state_lock", asyncio.Lock())
     async with lock:
-        days_to_save = set(DAY_STORES.keys()) if force else set(_dirty_days)
-        audits_to_save = set(AUDIT_LOGS.keys()) if force else set(_dirty_audits)
+        now = time.time()
+        heavy_due = force or (include_heavy and (UPSTASH_LAST_HEAVY_FLUSH == 0.0 or (now - UPSTASH_LAST_HEAVY_FLUSH) >= HEAVY_FLUSH_INTERVAL))
+
+        days_to_save = (set(DAY_STORES.keys()) if force else set(_dirty_days)) if heavy_due else set()
+        audits_to_save = (set(AUDIT_LOGS.keys()) if force else set(_dirty_audits)) if heavy_due else set()
         sess_puts = dict(_dirty_sess_puts)
         sess_dels = set(_dirty_sess_dels)
-        save_meta, save_auth = force or _dirty_meta, force or _dirty_auth
+        save_meta = force or _dirty_meta
+        save_auth = force or _dirty_auth_urgent or (heavy_due and _dirty_auth)
+
         if not days_to_save and not audits_to_save and not sess_puts and not sess_dels and not save_meta and not save_auth:
             return
 
         commands: List[List[Any]] = []
-        now = time.time()
+        pending_hashes: Dict[str, str] = {}
+
+        def _queue_set(k: str, packed_val: str, ttl_s: int):
+            h = _hash_payload(packed_val)
+            if _KV_LAST_HASHES.get(k) == h:
+                return
+            commands.append(["SET", k, packed_val, "EX", ttl_s])
+            pending_hashes[k] = h
 
         if save_meta:
             _dirty_meta = False
-            meta_str = _json_dumps({
+            meta_raw = _json_dumps({
                 "keywords": ACTIVE_KEYWORDS, "learned": LEARNED_LEXICON,
                 "overrides": ITEM_OVERRIDES, "feedback_log": FEEDBACK_LOG[-100:], "manual": MANUAL_STORE,
             })
-            commands.append(["SET", META_KEY, meta_str, "EX", 1209600])
+            _queue_set(META_KEY, _kv_pack(meta_raw), 1209600)
 
         if save_auth:
             _dirty_auth = False
+            _dirty_auth_urgent = False
             live_sessions = {k: v for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) > now}
-            auth_str = _json_dumps({
+            auth_raw = _json_dumps({
                 "users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB,
                 "dynamic_admins": DYNAMIC_ADMINS_DB, "sessions": live_sessions,
             })
-            commands.append(["SET", AUTH_KEY, auth_str, "EX", 2592000])
+            _queue_set(AUTH_KEY, _kv_pack(auth_raw), 2592000)
 
         for tok, rec in sess_puts.items():
             _dirty_sess_puts.pop(tok, None)
             ttl_s = max(60, int(float(rec.get("expires_at", now + SESSION_TTL_SECONDS)) - now))
-            commands.append(["SET", SESS_KEY_PREFIX + tok, _json_dumps(rec), "EX", ttl_s])
+            _queue_set(SESS_KEY_PREFIX + tok, _json_dumps(rec), ttl_s)
 
         for tok in list(sess_dels):
             _dirty_sess_dels.discard(tok)
-            commands.append(["DEL", SESS_KEY_PREFIX + tok])
+            k = SESS_KEY_PREFIX + tok
+            _KV_LAST_HASHES.pop(k, None)
+            commands.append(["DEL", k])
+
+        if days_to_save or audits_to_save:
+            UPSTASH_LAST_HEAVY_FLUSH = now
 
         for d in list(days_to_save):
             _dirty_days.discard(d)
             b = DAY_STORES.get(d)
             if b:
-                commands.append(["SET", DAY_KEY_PREFIX + d, _serialize_day_safe(b), "EX", DAY_TTL_SECONDS])
+                _queue_set(DAY_KEY_PREFIX + d, _serialize_day_safe(b), DAY_TTL_SECONDS)
 
         for d in list(audits_to_save):
             _dirty_audits.discard(d)
             lst = AUDIT_LOGS.get(d)
             if lst is not None:
                 trimmed = lst[-2000:]
-                s = _json_dumps(trimmed)
-                while len(s) > 880_000 and len(trimmed) > 200:
+                packed = _kv_pack(_json_dumps(trimmed))
+                while len(packed) > 850_000 and len(trimmed) > 200:
                     trimmed = trimmed[200:]
-                    s = _json_dumps(trimmed)
-                commands.append(["SET", AUDIT_KEY_PREFIX + d, s, "EX", AUDIT_TTL_SECONDS])
+                    packed = _kv_pack(_json_dumps(trimmed))
+                _queue_set(AUDIT_KEY_PREFIX + d, packed, AUDIT_TTL_SECONDS)
 
         if commands:
             ok = await _kv_pipeline(commands)
-            if ok and UPSTASH_URL and UPSTASH_TOKEN:
-                tot = sum(len(b["tweets"]) + len(b["media"]) for b in DAY_STORES.values())
-                health_ok(f"Upstash DB (batched {UPSTASH_BATCH_SAVES})", tot)
+            if ok:
+                _KV_LAST_HASHES.update(pending_hashes)
+                if len(_KV_LAST_HASHES) > 400:
+                    for old_k in list(_KV_LAST_HASHES)[:100]:
+                        if old_k.startswith(SESS_KEY_PREFIX):
+                            _KV_LAST_HASHES.pop(old_k, None)
+                if UPSTASH_URL and UPSTASH_TOKEN:
+                    tot = sum(len(b["tweets"]) + len(b["media"]) for b in DAY_STORES.values())
+                    pct_saved = round((1.0 - (UPSTASH_BYTES_SENT / max(1, UPSTASH_BYTES_RAW))) * 100, 0) if UPSTASH_BYTES_RAW else 0
+                    health_ok(f"Upstash DB (zlib -{int(pct_saved)}% · {UPSTASH_BATCH_SAVES} batches)", tot)
 
 
 async def autosave_loop():
@@ -1732,7 +1832,7 @@ async def autosave_loop():
         try:
             if ticks % 20 == 0:
                 self_tune_lexicon()
-            await save_state()
+            await save_state(include_heavy=True)
             if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
                 await flush_gsheet_queue()
         except Exception as e:
@@ -1785,7 +1885,7 @@ async def background_collector_loop():
                         pass
 
             LAST_BG_COLLECT_TS = time.time()
-            await save_state()
+            await save_state(include_heavy=True)
         except Exception as e:
             log.warning("bg collector: %s", e)
         NEXT_BG_COLLECT_TS = time.time() + BG_COLLECT_INTERVAL
@@ -2311,7 +2411,7 @@ async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_use
         if len(by_day) > AUDIT_RETENTION_DAYS + 2:
             for old_d in sorted(by_day.keys())[:len(by_day) - (AUDIT_RETENTION_DAYS + 2)]:
                 by_day.pop(old_d, None)
-        mark_auth_dirty()
+        mark_auth_dirty(urgent=False)
 
     allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING", "TOP_NEWS", "FB_CLIP", "FB_SEARCH"}
     for ev in (req.events or [])[:25]:
@@ -3727,6 +3827,9 @@ async def health():
         "ok": True, "days": sorted(DAY_STORES.keys(), reverse=True),
         "orjson": _orjson is not None, "collector_s": BG_COLLECT_INTERVAL,
         "dash_cache_entries": len(FEED_PAYLOAD_CACHE), "upstash_batches": UPSTASH_BATCH_SAVES,
+        "upstash_zlib": True, "heavy_flush_s": HEAVY_FLUSH_INTERVAL,
+        "upstash_kb_raw": round(UPSTASH_BYTES_RAW / 1024, 1),
+        "upstash_kb_sent": round(UPSTASH_BYTES_SENT / 1024, 1),
     }
 
 
@@ -5610,17 +5713,246 @@ def get_fb_sources_status() -> Dict[str, Any]:
     }
 
 
-def _parse_relative_date(s: str) -> Optional[float]:
-    raw = (s or "").strip().lower()
+_FB_MONTH_TOKENS = {
+    "jan": 1, "january": 1, "जन": 1, "जनवरी": 1,
+    "feb": 2, "february": 2, "फर": 2, "फ़र": 2, "फरवरी": 2, "फ़रवरी": 2,
+    "mar": 3, "march": 3, "मार्च": 3,
+    "apr": 4, "april": 4, "अप्रै": 4, "अप्रैल": 4,
+    "may": 5, "मई": 5,
+    "jun": 6, "june": 6, "जून": 6,
+    "jul": 7, "july": 7, "जुल": 7, "जुलाई": 7,
+    "aug": 8, "august": 8, "अग": 8, "अगस्त": 8,
+    "sep": 9, "sept": 9, "september": 9, "सित": 9, "सितं": 9, "सितंबर": 9, "सितम्बर": 9,
+    "oct": 10, "october": 10, "अक्तू": 10, "अक्टू": 10, "अक्टूबर": 10, "अक्तूबर": 10,
+    "nov": 11, "november": 11, "नव": 11, "नवं": 11, "नवंबर": 11, "नवम्बर": 11,
+    "dec": 12, "december": 12, "दिस": 12, "दिसं": 12, "दिसंबर": 12, "दिसम्बर": 12,
+}
+_FB_MONTH_PAT = "|".join(re.escape(k) for k in sorted(_FB_MONTH_TOKENS.keys(), key=len, reverse=True))
+_FB_DMY_RX = re.compile(rf"(?<!\d)(\d{{1,2}})\s+({_FB_MONTH_PAT})[.\u0970,]*\s*,?\s*(202\d)\b", re.I)
+_FB_MDY_RX = re.compile(rf"\b({_FB_MONTH_PAT})[.\u0970]*\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(202\d)\b", re.I)
+_FB_MY_RX = re.compile(rf"(?:^|\b|[\s·\-—])({_FB_MONTH_PAT})[.\u0970]*,?\s+(202\d)\b", re.I)
+_FB_DM_NOYR_RX = re.compile(rf"(?<!\d)(\d{{1,2}})\s+({_FB_MONTH_PAT})[.\u0970]*(?:\s+at|\s*·|\s*$)", re.I)
+_FB_MD_NOYR_RX = re.compile(rf"\b({_FB_MONTH_PAT})[.\u0970]*\s+(\d{{1,2}})(?:\s+at|\s*·|\s*$)", re.I)
+_FB_REL_EN_RX = re.compile(
+    r"\b(\d+|a|an)\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|wk|wks|week|weeks|mo|mos|month|months|yr|yrs|year|years)\s+ago\b",
+    re.I,
+)
+_FB_REL_HI_RX = re.compile(
+    r"(\d+)\s*(सेकंड|सेकेंड|मिनट|घंटे|घंटा|घंटों|दिन|दिनों|सप्ताह|हफ्ते|हफ़्ते|हफ्ता|महीने|महीना|महीनों|माह|साल|वर्ष)\s*(?:पहले|पूर्व)",
+)
+
+
+def _parse_relative_date_ex(s: str) -> Tuple[Optional[float], bool]:
+    """
+    Parses English & Hindi relative/calendar dates from Serper/Google & FB snippets.
+    Returns (timestamp_seconds_or_None, is_date_only).
+    """
+    raw = clean_text(s or "")
     if not raw:
-        return None
+        return None, False
+    low = raw.lower()
     now = time.time()
-    m = re.search(r"(\d+)\s*(sec|second|min|minute|hour|hr|day|week)", raw)
+    now_ist = datetime.fromtimestamp(now, tz=IST)
+
+    # 1. Exact words: just now / today / yesterday (EN + HI)
+    if re.search(r"\b(just now|moments ago)\b|अभी", low):
+        return now - 60, False
+    if re.search(r"\byesterday\b", low) or low == "कल":
+        dt = (now_ist - timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+        return dt.timestamp(), True
+    if re.search(r"\btoday\b", low) or low == "आज":
+        return now_ist.replace(hour=max(0, now_ist.hour - 1), minute=0, second=0, microsecond=0).timestamp(), True
+
+    # 2. English relative ("3 hours ago", "4 months ago", "1 year ago", "a day ago")
+    m = _FB_REL_EN_RX.search(low)
     if m:
-        val, unit = int(m.group(1)), m.group(2)
-        mult = 1 if unit.startswith("sec") else (60 if unit.startswith("min") else (3600 if unit.startswith(("hour", "hr")) else (86400 if unit.startswith("day") else 604800)))
-        return max(0.0, now - val * mult)
-    return parse_timestamp(s)
+        val = 1 if m.group(1) in ("a", "an") else int(m.group(1))
+        u = m.group(2)
+        if u.startswith("sec"):
+            return max(0.0, now - val), False
+        if u.startswith("min"):
+            return max(0.0, now - val * 60), False
+        if u.startswith(("hr", "hour")):
+            return max(0.0, now - val * 3600), False
+        if u.startswith("day"):
+            return max(0.0, now - val * 86400), True
+        if u.startswith(("wk", "week")):
+            return max(0.0, now - val * 7 * 86400), True
+        if u.startswith("mo"):
+            return max(0.0, now - val * 30 * 86400), True
+        if u.startswith(("yr", "year")):
+            return max(0.0, now - val * 365 * 86400), True
+
+    # 3. Hindi relative ("3 घंटे पहले", "4 महीने पहले", "2 दिन पहले", "1 साल पहले")
+    mh = _FB_REL_HI_RX.search(raw)
+    if mh:
+        val = int(mh.group(1))
+        u = mh.group(2)
+        if u in ("सेकंड", "सेकेंड"):
+            return max(0.0, now - val), False
+        if u == "मिनट":
+            return max(0.0, now - val * 60), False
+        if u in ("घंटे", "घंटा", "घंटों"):
+            return max(0.0, now - val * 3600), False
+        if u in ("दिन", "दिनों"):
+            return max(0.0, now - val * 86400), True
+        if u in ("सप्ताह", "हफ्ते", "हफ़्ते", "हफ्ता"):
+            return max(0.0, now - val * 7 * 86400), True
+        if u in ("महीने", "महीना", "महीनों", "माह"):
+            return max(0.0, now - val * 30 * 86400), True
+        if u in ("साल", "वर्ष"):
+            return max(0.0, now - val * 365 * 86400), True
+
+    # 4. Full calendar dates (EN + HI): "14 Aug 2026", "14 अग॰ 2026", "Aug 14, 2026"
+    for rx, order in ((_FB_DMY_RX, "dmy"), (_FB_MDY_RX, "mdy")):
+        mc = rx.search(raw)
+        if mc:
+            try:
+                if order == "dmy":
+                    d, mo_s, y = int(mc.group(1)), mc.group(2).lower(), int(mc.group(3))
+                else:
+                    mo_s, d, y = mc.group(1).lower(), int(mc.group(2)), int(mc.group(3))
+                mo = _FB_MONTH_TOKENS.get(mo_s, 0)
+                if 1 <= mo <= 12 and 1 <= d <= 31:
+                    dt = datetime(y, mo, min(d, 28 if mo == 2 else (30 if mo in (4, 6, 9, 11) else 31)), 12, 0, tzinfo=IST)
+                    return min(dt.timestamp(), now), True
+            except Exception:
+                pass
+
+    # 5. ISO / standard formats via parse_timestamp
+    ts_std = parse_timestamp(raw)
+    if ts_std is not None:
+        is_d_only = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4}", raw))
+        return ts_std, is_d_only
+
+    # 6. Month + Year only ("Jul 2026", "अगस्त 2026")
+    mmy = _FB_MY_RX.search(raw)
+    if mmy:
+        mo = _FB_MONTH_TOKENS.get(mmy.group(1).lower(), 0)
+        y = int(mmy.group(2))
+        if 1 <= mo <= 12:
+            dt = datetime(y, mo, 15, 12, 0, tzinfo=IST)
+            return min(dt.timestamp(), now), True
+
+    # 7. Day + Month without year ("3 Dec", "Dec 3" -> current year, or prev year if future)
+    for rx, order in ((_FB_DM_NOYR_RX, "dm"), (_FB_MD_NOYR_RX, "md")):
+        mdm = rx.search(raw)
+        if mdm:
+            try:
+                if order == "dm":
+                    d, mo_s = int(mdm.group(1)), mdm.group(2).lower()
+                else:
+                    mo_s, d = mdm.group(1).lower(), int(mdm.group(2))
+                mo = _FB_MONTH_TOKENS.get(mo_s, 0)
+                if 1 <= mo <= 12 and 1 <= d <= 31:
+                    y = now_ist.year
+                    dt = datetime(y, mo, min(d, 28 if mo == 2 else (30 if mo in (4, 6, 9, 11) else 31)), 12, 0, tzinfo=IST)
+                    if dt.timestamp() > now + 86400:
+                        dt = dt.replace(year=y - 1)
+                    return min(dt.timestamp(), now), True
+            except Exception:
+                pass
+
+    return None, False
+
+
+def _parse_relative_date(s: str) -> Optional[float]:
+    ts, _ = _parse_relative_date_ex(s)
+    return ts
+
+
+def _extract_fb_row_date(row: Dict[str, Any], title: str, snippet: str, link: str) -> Tuple[Optional[float], bool]:
+    """
+    Extracts the TRUE post date from Serper row["date"], snippet prefix/text, or URL.
+    If multiple dates exist (e.g. Serper says "2 days ago" because of a comment, but snippet says "Jul 14, 2026"),
+    prefers the OLDER embedded publication date so 4-5 month old posts NEVER sneak in!
+    """
+    date_raw = str(row.get("date") or "").strip()
+    ts_field, d_only_field = _parse_relative_date_ex(date_raw)
+
+    # Check snippet leading date or explicit full date inside snippet/title (e.g., "Aug 14, 2026 · ...", "14 अगस्त 2026")
+    ts_snip, d_only_snip = _parse_relative_date_ex((snippet or "")[:140])
+    if ts_snip is None:
+        ts_snip, d_only_snip = _parse_relative_date_ex((title or "")[:120])
+
+    # Also check URL for /2025/ or /2026/07/ embedded date
+    ts_url: Optional[float] = None
+    m_u = _URL_YMD_RX.search(link or "")
+    if m_u:
+        try:
+            y, mo = int(m_u.group(1)), int(m_u.group(2))
+            d = int(m_u.group(3)) if m_u.group(3) else 15
+            if 1 <= mo <= 12 and 1 <= d <= 31:
+                ts_url = datetime(y, mo, min(d, 28), 12, 0, tzinfo=IST).timestamp()
+        except Exception:
+            pass
+
+    candidates: List[Tuple[float, bool]] = []
+    if ts_field is not None:
+        candidates.append((ts_field, d_only_field))
+    if ts_snip is not None:
+        candidates.append((ts_snip, d_only_snip))
+    if ts_url is not None:
+        candidates.append((ts_url, True))
+
+    if not candidates:
+        return None, False
+    # If an explicit older calendar date appears in snippet/URL (more than 10 days older than Google's re-crawl date), trust the older true publication date!
+    candidates.sort(key=lambda x: x[0])
+    oldest_ts, oldest_do = candidates[0]
+    if ts_field is not None and (ts_field - oldest_ts) > 10 * 86400:
+        return oldest_ts, oldest_do
+    if ts_field is not None:
+        return ts_field, d_only_field
+    return oldest_ts, oldest_do
+
+
+def _is_fb_non_post_url(link: str) -> bool:
+    """Rejects static Facebook profile/page/group homepages & tabs (they have no post date & look like old junk)."""
+    try:
+        p = urllib.parse.urlparse(link or "")
+    except Exception:
+        return True
+    path = (p.path or "").strip("/")
+    qs = (p.query or "").lower()
+    if not path:
+        return True
+    if any(k in qs for k in ("story_fbid=", "fbid=", "v=", "pfbid")):
+        return False
+    segs = [s for s in path.split("/") if s]
+    low_segs = [s.lower() for s in segs]
+    # Static tabs / directory pages (not individual posts)
+    if low_segs[-1] in ("about", "followers", "following", "friends", "photos", "videos", "reels", "events", "mentions", "reviews", "community", "members", "media", "albums", "likes"):
+        return True
+    # Bare profile/page URL like facebook.com/BhajanlalBjp/ or facebook.com/p/Some-Page-123/
+    if len(segs) == 1:
+        return True
+    if len(segs) == 2 and low_segs[0] in ("groups", "people", "pages", "p", "public", "profile.php"):
+        return True
+    return False
+
+
+def _window_max_age_seconds(window: str) -> Optional[float]:
+    w = (window or "7d").strip().lower()
+    if w == "24h":
+        return 36 * 3600.0   # 24h + 12h grace for Google date-only rounding
+    if w == "7d":
+        return 8 * 86400.0
+    if w == "30d":
+        return 32 * 86400.0
+    return None  # "any"
+
+
+def _fb_after_date_token(window: str) -> str:
+    w = (window or "7d").strip().lower()
+    now_ist = datetime.now(IST)
+    if w == "24h":
+        return f"after:{(now_ist - timedelta(days=1)).strftime('%Y-%m-%d')}"
+    if w == "7d":
+        return f"after:{(now_ist - timedelta(days=7)).strftime('%Y-%m-%d')}"
+    if w == "30d":
+        return f"after:{(now_ist - timedelta(days=30)).strftime('%Y-%m-%d')}"
+    return ""
 
 
 def _extract_fb_author(title: str, link: str) -> str:
@@ -5643,7 +5975,7 @@ def _extract_fb_author(title: str, link: str) -> str:
 
 
 async def get_fb_serper(kw: List[str], force: bool = False, ttl_override: Optional[int] = None) -> List[Dict[str, Any]]:
-    """Fetches public Rajasthan Facebook posts indexed by Google via Serper.dev free credits."""
+    """Fetches ONLY date-verified recent Rajasthan Facebook posts via Serper.dev (strictly drops old/undated pages)."""
     global SERPER_CALLS_SESSION, SERPER_KEY_TURN
     keys = get_serper_keys()
     if not keys:
@@ -5659,8 +5991,9 @@ async def get_fb_serper(kw: List[str], force: bool = False, ttl_override: Option
                 seen_t.add(vl)
                 expanded.append(_fmt_x_term(v))
     q_terms = " OR ".join(expanded[:8]) or '"Bhajanlal" OR "RajCMO" OR "Rajasthan"'
-    q = f"site:facebook.com ({q_terms}) Rajasthan"
-    cache_key = "fb_serper:" + "|".join(sorted(k.lower() for k in top_kw))
+    after_tok = _fb_after_date_token("24h")
+    q = f"site:facebook.com ({q_terms}) Rajasthan {after_tok}".strip()
+    cache_key = "fb_serper_v2:" + "|".join(sorted(k.lower() for k in top_kw))
     ttl = float(ttl_override or FB_SERPER_TTL)
 
     async def factory():
@@ -5668,6 +6001,8 @@ async def get_fb_serper(kw: List[str], force: bool = False, ttl_override: Option
         prev = (CACHE.get(cache_key) or {}).get("val", [])
         n = len(keys)
         last_err = None
+        now_ts = time.time()
+        max_age = _window_max_age_seconds("24h") or (36 * 3600.0)
         for step in range(n):
             idx = (SERPER_KEY_TURN + step) % n
             api_key = keys[idx]
@@ -5675,23 +6010,27 @@ async def get_fb_serper(kw: List[str], force: bool = False, ttl_override: Option
                 r = await _sem_post(
                     "https://google.serper.dev/search", kind="http",
                     headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-                    json={"q": q, "gl": "in", "hl": "hi", "tbs": "qdr:d", "num": 20},
+                    json={"q": q, "gl": "in", "hl": "en", "tbs": "qdr:d", "num": 20},
                     timeout=12,
                 )
                 if r.status_code in (401, 402, 403, 429):
                     last_err = f"Serper HTTP {r.status_code}: {r.text[:100]}"
                     continue
                 r.raise_for_status()
-                data = r.json()
+                data = _json_loads(r.content)
                 SERPER_CALLS_SESSION += 1
                 SERPER_KEY_TURN = (idx + 1) % n
                 items: List[Dict[str, Any]] = []
                 for row in (data.get("organic") or [])[:20]:
                     link = safe_url(row.get("link", ""))
-                    if not link or "facebook.com" not in link.lower():
+                    if not link or "facebook.com" not in link.lower() or _is_fb_non_post_url(link):
                         continue
                     title = clean_text(row.get("title", ""))
                     snippet = clean_text(row.get("snippet", ""))
+                    ts, date_only = _extract_fb_row_date(row, title, snippet, link)
+                    # Strict freshness gate: NEVER admit undated or >36h old posts into the live 24h feed!
+                    if ts is None or (now_ts - ts) > max_age:
+                        continue
                     author = _extract_fb_author(title, link)
                     body = snippet if len(snippet) >= 20 else title
                     if title and snippet and title.lower()[:25] not in snippet.lower():
@@ -5699,12 +6038,18 @@ async def get_fb_serper(kw: List[str], force: bool = False, ttl_override: Option
                         body = f"{clean_title} — {snippet}" if len(clean_title) < 90 else snippet
                     if not body or len(body) < 12:
                         continue
-                    ts = _parse_relative_date(row.get("date", ""))
                     it = build_item(
                         id_=f"fbs_{hid(link)}", source="FACEBOOK", author=author,
                         text=body[:700], url=link, ts=ts,
                     )
                     it["fb_kind"] = "serper"
+                    it["date_only"] = date_only
+                    if "/groups/" in link.lower():
+                        it["fb_sub"] = "group"
+                    elif "/reel/" in link.lower() or "/watch" in link.lower() or "/videos/" in link.lower():
+                        it["fb_sub"] = "reel"
+                    else:
+                        it["fb_sub"] = "post"
                     items.append(it)
                 health_ok(f"FB Serper ({SERPER_CALLS_SESSION} used)", len(items))
                 return items
@@ -5900,7 +6245,7 @@ async def fb_clip_post(req: FbClipReq, user: Dict[str, Any] = Depends(require_cl
 #   - Engine 2: ScrapeCreators (/v1/facebook/search/videos — 100 FREE credits, real-time FB Videos & Reels)
 #   - Fallback: Local/Upstash + Google Sheet archived FB/IG posts + Direct Facebook search URL
 # ============================================================================
-def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool = True) -> str:
+def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool = True, window: str = "7d") -> str:
     variants = expand_keyword_variants(query, include_bilingual=True, max_variants=3)
     if not variants:
         variants = [query.strip()]
@@ -5915,28 +6260,33 @@ def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool 
     else:
         site_q = "site:facebook.com"
     geo = " Rajasthan" if (rajasthan_only and "rajasthan" not in query.lower() and "राजस्थान" not in query) else ""
-    return f"{site_q} ({terms}){geo}"
+    after_tok = _fb_after_date_token(window)
+    return f"{site_q} ({terms}){geo} {after_tok}".strip()
 
 
-async def _fb_search_serper_direct(query: str, scope: str = "all", window: str = "7d", rajasthan_only: bool = True, force: bool = False) -> Tuple[List[Dict[str, Any]], str]:
+async def _fb_search_serper_direct(query: str, scope: str = "all", window: str = "7d", rajasthan_only: bool = True, force: bool = False) -> Tuple[List[Dict[str, Any]], str, int]:
+    """Returns (verified_items, err_msg, filtered_stale_count)."""
     global SERPER_CALLS_SESSION, SERPER_KEY_TURN
     keys = get_serper_keys()
     if not keys:
-        return [], "SERPER_API_KEY not set"
+        return [], "SERPER_API_KEY not set", 0
     tbs_map = {"24h": "qdr:d", "7d": "qdr:w", "30d": "qdr:m", "any": ""}
     tbs = tbs_map.get((window or "7d").lower(), "qdr:w")
-    q_str = _build_fb_serper_query(query, scope=scope, rajasthan_only=rajasthan_only)
-    cache_key = f"fb_kw_serp:{q_str.lower()}:{tbs}"
+    q_str = _build_fb_serper_query(query, scope=scope, rajasthan_only=rajasthan_only, window=window)
+    cache_key = f"fb_kw_serp_v2:{q_str.lower()}:{tbs}"
 
     async def factory():
         global SERPER_CALLS_SESSION, SERPER_KEY_TURN
         n = len(keys)
         last_err = ""
+        now_ts = time.time()
+        max_age = _window_max_age_seconds(window)
         for step in range(n):
             idx = (SERPER_KEY_TURN + step) % n
             api_key = keys[idx]
             try:
-                body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": "hi", "num": 20}
+                # Always use hl=en (with gl=in) so Google returns clean parseable dates even for Hindi FB posts!
+                body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": "en", "num": 20}
                 if tbs:
                     body["tbs"] = tbs
                 r = await _sem_post(
@@ -5953,12 +6303,24 @@ async def _fb_search_serper_direct(query: str, scope: str = "all", window: str =
                 SERPER_CALLS_SESSION += 1
                 SERPER_KEY_TURN = (idx + 1) % n
                 items: List[Dict[str, Any]] = []
+                dropped_stale = 0
                 for row in (data.get("organic") or [])[:20]:
                     link = safe_url(row.get("link", ""))
                     if not link or "facebook.com" not in link.lower():
                         continue
+                    if _is_fb_non_post_url(link):
+                        dropped_stale += 1
+                        continue
                     title = clean_text(row.get("title", ""))
                     snippet = clean_text(row.get("snippet", ""))
+                    ts, date_only = _extract_fb_row_date(row, title, snippet, link)
+
+                    # Strict date verification when a time window (24h / 7d / 30d) is selected!
+                    if max_age is not None:
+                        if ts is None or (now_ts - ts) > max_age:
+                            dropped_stale += 1
+                            continue
+
                     author = _extract_fb_author(title, link)
                     body_txt = snippet if len(snippet) >= 20 else title
                     if title and snippet and title.lower()[:25] not in snippet.lower():
@@ -5966,12 +6328,12 @@ async def _fb_search_serper_direct(query: str, scope: str = "all", window: str =
                         body_txt = f"{clean_title} — {snippet}" if len(clean_title) < 95 else snippet
                     if not body_txt or len(body_txt) < 10:
                         continue
-                    ts = _parse_relative_date(row.get("date", ""))
                     it = build_item(
                         id_=f"fbs_{hid(link)}", source="FACEBOOK", author=author,
                         text=body_txt[:750], url=link, ts=ts,
                     )
                     it["fb_kind"] = "serper"
+                    it["date_only"] = date_only
                     if "/groups/" in link.lower():
                         it["fb_sub"] = "group"
                     elif "/reel/" in link.lower() or "/watch" in link.lower() or "/videos/" in link.lower():
@@ -5980,24 +6342,24 @@ async def _fb_search_serper_direct(query: str, scope: str = "all", window: str =
                         it["fb_sub"] = "post"
                     items.append(it)
                 health_ok(f"FB Keyword Search ({SERPER_CALLS_SESSION} used)", len(items))
-                return {"items": items, "err": ""}
+                return {"items": items, "err": "", "dropped": dropped_stale}
             except Exception as e:
                 last_err = str(e)[:120]
         health_fail("FB Keyword Search", last_err or "Serper error")
-        return {"items": [], "err": last_err or "Serper request failed"}
+        return {"items": [], "err": last_err or "Serper request failed", "dropped": 0}
 
     res = await swr(cache_key, FB_SEARCH_CACHE_TTL, factory, force=force, min_gap=60)
-    return res.get("items", []), res.get("err", "")
+    return res.get("items", []), res.get("err", ""), int(res.get("dropped", 0))
 
 
-async def _fb_search_scrapecreators_videos(query: str, rajasthan_only: bool = True, force: bool = False) -> Tuple[List[Dict[str, Any]], str]:
+async def _fb_search_scrapecreators_videos(query: str, window: str = "7d", rajasthan_only: bool = True, force: bool = False) -> Tuple[List[Dict[str, Any]], str, int]:
     """Optional real-time public Facebook Videos & Reels keyword search via ScrapeCreators API (100 free credits)."""
     if not SCRAPECREATORS_API_KEY:
-        return [], ""
+        return [], "", 0
     q_text = query.strip()
     if rajasthan_only and "rajasthan" not in q_text.lower() and "राजस्थान" not in q_text:
         q_text = f"{q_text} Rajasthan"
-    cache_key = f"fb_kw_sc:{q_text.lower()}"
+    cache_key = f"fb_kw_sc_v2:{q_text.lower()}:{window}"
 
     async def factory():
         try:
@@ -6010,11 +6372,14 @@ async def _fb_search_scrapecreators_videos(query: str, rajasthan_only: bool = Tr
             if r.status_code != 200:
                 err_s = f"ScrapeCreators HTTP {r.status_code}: {r.text[:100]}"
                 health_fail("FB Reels API", err_s)
-                return {"items": [], "err": err_s}
+                return {"items": [], "err": err_s, "dropped": 0}
             data = _json_loads(r.content)
             raw_list = data if isinstance(data, list) else (data.get("videos") or data.get("data") or data.get("results") or [])
             items: List[Dict[str, Any]] = []
-            for row in raw_list[:20]:
+            dropped = 0
+            now_ts = time.time()
+            max_age = _window_max_age_seconds(window)
+            for row in raw_list[:25]:
                 if not isinstance(row, dict):
                     continue
                 link = safe_url(str(row.get("url") or row.get("permalink") or row.get("link") or ""))
@@ -6025,13 +6390,20 @@ async def _fb_search_scrapecreators_videos(query: str, rajasthan_only: bool = Tr
                     body_txt = f"{title} — {desc}"
                 if not body_txt:
                     continue
+                raw_ts = row.get("creation_time") or row.get("published_at") or row.get("publish_time") or row.get("created_time") or row.get("date") or row.get("timestamp")
+                ts = parse_timestamp(raw_ts)
+                date_only = False
+                if ts is None and raw_ts:
+                    ts, date_only = _parse_relative_date_ex(str(raw_ts))
+                if max_age is not None and (ts is None or (now_ts - ts) > max_age):
+                    dropped += 1
+                    continue
                 author_obj = row.get("author") or row.get("owner") or row.get("channel")
                 if isinstance(author_obj, dict):
                     author = clean_text(str(author_obj.get("name") or author_obj.get("username") or "Facebook Video"))
                 else:
                     author = clean_text(str(author_obj or row.get("page_name") or _extract_fb_author(title, link)))
                 vid_id = str(row.get("id") or row.get("video_id") or "")
-                ts = parse_timestamp(row.get("creation_time") or row.get("published_at") or row.get("date") or row.get("timestamp"))
                 likes = int(row.get("likes") or row.get("reactions_count") or row.get("reaction_count") or 0)
                 shares = int(row.get("shares") or row.get("shares_count") or 0)
                 it = build_item(
@@ -6041,15 +6413,16 @@ async def _fb_search_scrapecreators_videos(query: str, rajasthan_only: bool = Tr
                 )
                 it["fb_kind"] = "reels_api"
                 it["fb_sub"] = "reel"
+                it["date_only"] = date_only
                 items.append(it)
             health_ok("FB Reels API", len(items))
-            return {"items": items, "err": ""}
+            return {"items": items, "err": "", "dropped": dropped}
         except Exception as e:
             health_fail("FB Reels API", e)
-            return {"items": [], "err": str(e)[:120]}
+            return {"items": [], "err": str(e)[:120], "dropped": 0}
 
     res = await swr(cache_key, FB_SEARCH_CACHE_TTL, factory, force=force, min_gap=60)
-    return res.get("items", []), res.get("err", "")
+    return res.get("items", []), res.get("err", ""), int(res.get("dropped", 0))
 
 
 @app.get("/api/fb/search")
@@ -6077,17 +6450,19 @@ async def api_fb_keyword_search(
     if serper_on:
         tasks.append(_fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force))
     if sc_on and sc in ("all", "reels"):
-        tasks.append(_fb_search_scrapecreators_videos(query_clean, rajasthan_only=rajasthan_only, force=force))
+        tasks.append(_fb_search_scrapecreators_videos(query_clean, window=win, rajasthan_only=rajasthan_only, force=force))
 
     live_items: List[Dict[str, Any]] = []
     engines_used: List[str] = []
     errors: List[str] = []
+    filtered_old = 0
 
     if tasks:
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for idx_r, res in enumerate(results):
             if isinstance(res, tuple):
-                its, err = res
+                its, err = res[0], res[1]
+                filtered_old += int(res[2]) if len(res) > 2 else 0
                 if its:
                     live_items.extend(its)
                     engines_used.append("Serper Google FB" if (serper_on and idx_r == 0) else "ScrapeCreators FB Reels")
@@ -6095,16 +6470,29 @@ async def api_fb_keyword_search(
                     errors.append(err)
 
     if live_items:
-        ingest_items(live_items)
+        # Only ingest verified recent items (within 72h) into live day stores
+        now_ing = time.time()
+        fresh_to_ingest = [it for it in live_items if not it.get("ts_approx") and (now_ing - float(it.get("ts", 0))) <= 72 * 3600]
+        if fresh_to_ingest:
+            ingest_items(fresh_to_ingest)
 
-    # Merge matching local/cached/clipped/RSS/Ad Facebook items so results are complete!
+    # Merge matching local/cached/clipped/RSS/Ad Facebook items while strictly honoring the chosen window!
+    now_ts = time.time()
+    max_age = _window_max_age_seconds(win)
     pool: List[Dict[str, Any]] = list(live_items)
-    for it in list(MANUAL_STORE.values()) + all_recent_media(time.time(), hours_back=72):
-        if it.get("source") in ("FACEBOOK", "INSTAGRAM") and matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')}", [query_clean]):
+    for it in list(MANUAL_STORE.values()) + all_recent_media(now_ts, hours_back=72):
+        if it.get("source") not in ("FACEBOOK", "INSTAGRAM"):
+            continue
+        if max_age is not None and (it.get("ts_approx") or (now_ts - float(it.get("ts", 0))) > max_age):
+            continue
+        if matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')}", [query_clean]):
             pool.append(it)
     if GSHEET_WEBHOOK_URL and len(pool) < 10:
         gs_fb = await gsheet_query_cached(q=query_clean, source="FACEBOOK", limit=40)
-        pool.extend(gs_fb)
+        for it in gs_fb:
+            if max_age is not None and (it.get("ts_approx") or (now_ts - float(it.get("ts", 0))) > max_age):
+                continue
+            pool.append(it)
 
     seen_ids: Set[str] = set()
     seen_urls: Set[str] = set()
@@ -6122,8 +6510,10 @@ async def api_fb_keyword_search(
             seen_urls.add(u_norm)
         final_items.append(it)
 
-    record_user_event(user["email"], "FB_SEARCH", f'q="{query_clean}" scope={sc} win={win} -> {len(final_items)} hits', ip=user["ip"], device=user["device"])
-    fb_direct_url = f"https://www.facebook.com/search/posts/?q={urllib.parse.quote(query_clean + (' Rajasthan' if rajasthan_only else ''))}"
+    record_user_event(user["email"], "FB_SEARCH", f'q="{query_clean}" scope={sc} win={win} -> {len(final_items)} hits ({filtered_old} stale dropped)', ip=user["ip"], device=user["device"])
+    # Open Facebook directly on RECENT POSTS filter so manual checks also show latest posts first!
+    recent_filter_b64 = "eyJyZWNlbnRfcG9zdHM6MCI6IntcIm5hbWVcIjpcInJlY2VudF9wb3N0c1wiLFwiYXJnc1wiOlwiXCJ9In0%3D"
+    fb_direct_url = f"https://www.facebook.com/search/posts/?q={urllib.parse.quote(query_clean + (' Rajasthan' if rajasthan_only else ''))}&filters={recent_filter_b64}"
     setup_hint = ""
     if not serper_on and not sc_on:
         setup_hint = "Live public Facebook keyword search ke liye Render Environment mein SERPER_API_KEY (serper.dev — 2,500 free searches, no card) add karein."
@@ -6135,6 +6525,7 @@ async def api_fb_keyword_search(
         "window": win,
         "rajasthan_only": rajasthan_only,
         "count": len(final_items),
+        "filtered_old": filtered_old,
         "serper_configured": serper_on,
         "scrapecreators_configured": sc_on,
         "engines_used": engines_used,
