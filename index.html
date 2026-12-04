@@ -1260,9 +1260,16 @@
     return Math.floor(d / 86400) + "d ago";
   }
   function timeLabel(it) {
-    if (selectedDate) return esc(it.date_label + ", " + it.time_str);
-    if (it.ts_approx) return "समय अज्ञात";
-    return `<span data-ago="${it.ts}">${timeAgo(it.ts)}</span>`;
+    if (it.ts_approx) return '<span class="text-amber-400">⚠ Date unverified</span>';
+    const dStr = it.date_full || it.date_label || "";
+    if (it.date_only) return `📅 ${esc(dStr)}`;
+    if (selectedDate) return esc((dStr || it.date_label) + ", " + it.time_str);
+    return `<span data-ago="${it.ts}">${timeAgo(it.ts)}</span> · <span class="text-slate-300">${esc(dStr)}</span>`;
+  }
+  function footerDateStr(it) {
+    if (it.ts_approx) return "Date unverified";
+    if (it.date_only) return `📅 ${esc(it.date_full || it.date_label || "")}`;
+    return `${esc(it.date_full || it.date_label || "")}, ${esc(it.time_str || "")}`;
   }
   function matchesKeywordSelection(it) {
     if (allKeywordsActive) return keywords.length === 0 || keywords.some(k => matchesText(it, k));
@@ -2223,7 +2230,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
     const rj = $("fbSearchRjOnly") && $("fbSearchRjOnly").checked;
     const fullQ = (rj && !/rajasthan|राजस्थान/i.test(q)) ? (q + " Rajasthan") : q;
     const a = $("fbDirectOpenBtn");
-    if (a) a.href = "https://www.facebook.com/search/posts/?q=" + encodeURIComponent(fullQ);
+    const recFilter = "eyJyZWNlbnRfcG9zdHM6MCI6IntcIm5hbWVcIjpcInJlY2VudF9wb3N0c1wiLFwiYXJnc1wiOlwiXCJ9In0%3D";
+    if (a) a.href = "https://www.facebook.com/search/posts/?q=" + encodeURIComponent(fullQ) + "&filters=" + recFilter;
   }
   async function runFbKeywordSearch(e) {
     if (e) e.preventDefault();
@@ -2246,7 +2254,8 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
       const bar = $("fbSearchStatusBar"), txt = $("fbSearchStatusText");
       const engStr = (data.engines_used && data.engines_used.length) ? (" · Engine: " + data.engines_used.join(" + ")) : "";
       const hintStr = data.setup_hint ? (" · ⚠ " + data.setup_hint) : "";
-      txt.textContent = `FB Keyword "${data.query}" (${scope.toUpperCase()} · ${win}): ${data.count} posts mile${engStr}${hintStr}`;
+      const dropStr = data.filtered_old > 0 ? ` (${data.filtered_old} purane/bina-date hata diye)` : "";
+      txt.textContent = `FB Keyword "${data.query}" (${scope.toUpperCase()} · ${win}): ${data.count} verified posts${dropStr}${engStr}${hintStr}`;
       bar.classList.remove("hidden");
       feedSig = "";
       renderFeed();
@@ -3332,7 +3341,7 @@ Note: "ID & Password" tab se login karein (OTP ki zaroorat nahi hai).`;
             <span class="text-slate-500 truncate max-w-[145px]" title="${esc(it.sentiment_reason || "")}">${it.confidence || 0}% · ${esc(it.sentiment_reason || "")}</span>
           </div>
           <div class="flex items-center justify-between text-[11px] text-slate-400">
-            <span>${eng} · ${esc(it.date_label)} ${esc(it.time_str)}${del}</span>
+            <span>${eng} · ${footerDateStr(it)}${del}</span>
             ${it.url ? `<a data-open-meta="${esc(openMeta)}" href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-semibold">Open ↗</a>` : ""}
           </div>
         </div>
