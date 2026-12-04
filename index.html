@@ -2965,7 +2965,7 @@ Note: Sign in directly using your Login ID and Password.`;
   async function loadTopNews(force = false) {
     if (!currentUser) return;
     if (!topNewsData || force) {
-      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Cross-verifying Newspapers, Web News, YouTube, and X for today's Top 10 Rajasthan stories...</div>';
+      $("topNewsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Cross-verifying Newspapers, Web News, YouTube, and X for today\'s Top 10 Rajasthan stories...</div>';
     }
     try {
       const dateParam = selectedDate ? `&date=${encodeURIComponent(selectedDate)}` : "";
