@@ -1151,7 +1151,7 @@ def _sync_env_dept_accounts():
             salt = secrets.token_hex(12)
             DEPT_ACCOUNTS_DB[did] = {
                 "id": did, "name": dname, "notes": notes, "max_users": max_u,
-                "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt),
+                "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt), "plain_pwd": pwd, "plain_pwd": pwd,
                 "disabled": False, "created_at": now, "created_by": "ENV", "source": "env",
             }
 
@@ -1236,7 +1236,7 @@ async def send_otp_email(to_email: str, otp: str, display_name: str = "") -> str
     raise HTTPException(502, f"Unable to send verification email: {(last_err or 'unknown error')[:120]}")
 
 
-def record_user_event(email_addr: str, action: str, detail: str = "", ip: str = "", device: str = "", meta: Optional[Dict[str, Any]] = None):
+def record_user_event(email_addr: str, action: str, detail: str = "", ip: str = "", device: str = "", meta: Optional[Dict[str, Any]] = None, actor_name: str = ""):
     """Silently records team member actions into date-partitioned Upstash audit logs."""
     em = (email_addr or "").strip().lower()
     if not em or em not in USERS_DB:
@@ -1281,7 +1281,7 @@ def record_user_event(email_addr: str, action: str, detail: str = "", ip: str = 
         "date": day_str,
         "time_ist": dt_ist.strftime("%I:%M:%S %p"),
         "email": em,
-        "name": u.get("name", em),
+        "name": clean_text(actor_name)[:70] or u.get("name", em),
         "role": u.get("role", ""),
         "action": act_key,
         "detail": clean_text(str(detail or ""))[:260],
@@ -2039,10 +2039,14 @@ async def require_user(
     is_shared = bool(dept_rec or user.get("is_shared_dept"))
     is_super = is_super_admin_email(em)
     is_adm = is_admin_email(em)
+    op_name = clean_text(str(sess.get("operator_name") or ""))[:60]
+    disp_name = f"{op_name} ({user.get('name', em)})" if (is_shared and op_name) else (op_name or user.get("name", em))
     return {
-        "email": em, "name": user.get("name", em), "role": user.get("role", ""),
+        "email": em, "name": disp_name, "base_name": user.get("name", em),
+        "operator_name": op_name, "role": user.get("role", ""),
         "is_admin": is_adm, "is_super_admin": is_super, "is_shared_dept": is_shared,
         "account_type": "super_admin" if is_super else ("admin" if is_adm else ("department" if is_shared else "team_otp")),
+        "session_id": hid(tok),
         "token": tok, "ip": client_ip(request), "device": parse_device(request.headers.get("user-agent", "")),
     }
 
@@ -2077,12 +2081,14 @@ class VerifyOtpReq(BaseModel):
 class PasswordLoginReq(BaseModel):
     identifier: str
     password: str
+    operator_name: str = ""
     client_id: str = ""
 
 
-def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, dev: str, event_name: str, detail: str, client_id: str = "") -> Dict[str, Any]:
+def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, dev: str, event_name: str, detail: str, client_id: str = "", operator_name: str = "") -> Dict[str, Any]:
     now = time.time()
     is_shared = (account_type == "department")
+    op_clean = clean_text(operator_name)[:60]
     u = USERS_DB.get(em)
     if not u:
         USERS_DB[em] = {
@@ -2110,7 +2116,7 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
     tok = secrets.token_urlsafe(32)
     sess_rec = {
         "email": em, "created_at": now, "last_seen": now, "expires_at": now + SESSION_TTL_SECONDS,
-        "ip": ip, "device": dev, "client_id": (client_id or "")[:64],
+        "ip": ip, "device": dev, "client_id": (client_id or "")[:64], "operator_name": op_clean,
     }
     SESSIONS_DB[tok] = sess_rec
     _queue_sess_put(tok, sess_rec)
@@ -2118,17 +2124,20 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
         for old_t in sorted(SESSIONS_DB, key=lambda x: SESSIONS_DB[x].get("created_at", 0))[:250]:
             SESSIONS_DB.pop(old_t, None)
 
-    record_user_event(em, event_name, detail, ip=ip, device=dev)
+    disp_name = f"{op_clean} ({u['name']})" if (is_shared and op_clean) else (op_clean or u["name"])
+    record_user_event(em, event_name, detail, ip=ip, device=dev, actor_name=disp_name)
     mark_auth_dirty()
     schedule_save(2.0)
     return {
         "token": tok,
         "user": {
-            "email": em, "name": u["name"], "role": u.get("role", ""),
+            "email": em, "name": disp_name, "base_name": u["name"], "operator_name": op_clean,
+            "role": u.get("role", ""),
             "is_admin": is_admin_email(em),
             "is_super_admin": is_super_admin_email(em),
             "is_shared_dept": is_shared,
             "account_type": account_type,
+            "session_id": hid(tok),
             "keywords": [] if is_shared else list(u.get("keywords") or []),
             "clip_token": u.get("clip_token", ""),
         },
@@ -2183,15 +2192,26 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
         # Clean expired sessions first
         for tk in [k for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) <= now]:
             SESSIONS_DB.pop(tk, None)
-        # If same browser (matching client_id) logs in again, replace its own old session instead of double-counting
+        op_name = clean_text(req.operator_name)[:60]
+        if len(op_name) < 2:
+            raise HTTPException(400, "NEED_OPERATOR_NAME: Please enter your full name in the 'Your Name' field to sign in with a Department ID.")
+
+        # Clean expired sessions first
+        now = time.time()
+        for tk in [k for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) <= now]:
+            SESSIONS_DB.pop(tk, None)
+        # Replace old session ONLY if the exact same person on the exact same browser logs in again
         if cid:
-            for tk in [k for k, v in SESSIONS_DB.items() if v.get("email") == ident and v.get("client_id") == cid]:
+            for tk in [
+                k for k, v in SESSIONS_DB.items()
+                if v.get("email") == ident and v.get("client_id") == cid and (v.get("operator_name") or "").lower() == op_name.lower()
+            ]:
                 SESSIONS_DB.pop(tk, None)
 
         active_for_dept = [k for k, v in SESSIONS_DB.items() if v.get("email") == ident and v.get("expires_at", 0) > now]
         max_u = int(dept.get("max_users", 0) or 0)
         if max_u > 0 and len(active_for_dept) >= max_u:
-            record_user_event(ident, "LIMIT_BLOCKED", f"Blocked login ({len(active_for_dept)}/{max_u} devices active) from {dev} ({ip})", ip=ip, device=dev)
+            record_user_event(ident, "LIMIT_BLOCKED", f"Blocked login for {op_name} ({len(active_for_dept)}/{max_u} active) from {dev} ({ip})", ip=ip, device=dev, actor_name=op_name)
             raise HTTPException(
                 403,
                 f"Concurrent device limit reached ({len(active_for_dept)}/{max_u} active sessions). Please sign out from another device or contact your administrator to increase the limit.",
@@ -2199,7 +2219,8 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
 
         return _issue_session(
             ident, dept.get("name") or ident, dept.get("notes") or "Department Desk",
-            "department", ip, dev, "DEPT_LOGIN", f"Department login ({len(active_for_dept) + 1}/{max_u if max_u > 0 else '∞'} · {dev})", client_id=cid,
+            "department", ip, dev, "DEPT_LOGIN", f"{op_name} signed in ({len(active_for_dept) + 1}/{max_u if max_u > 0 else '∞'} · {dev})",
+            client_id=cid, operator_name=op_name,
         )
 
     _record_pwd_fail(ip, ident)
@@ -2351,6 +2372,8 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
             "is_super_admin": bool(user.get("is_super_admin")),
             "is_shared_dept": bool(user.get("is_shared_dept")),
             "account_type": user.get("account_type", "team_otp"),
+            "operator_name": user.get("operator_name", ""),
+            "session_id": user.get("session_id", ""),
             "keywords": [] if user.get("is_shared_dept") else list(u_rec.get("keywords") or []),
             "clip_token": u_rec.get("clip_token", ""),
         },
@@ -2366,7 +2389,7 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
 async def auth_logout(user: Dict[str, Any] = Depends(require_user)):
     SESSIONS_DB.pop(user["token"], None)
     _queue_sess_del(user["token"])
-    record_user_event(user["email"], "LOGOUT", "User logged out", ip=user["ip"], device=user["device"])
+    record_user_event(user["email"], "LOGOUT", "User logged out", ip=user["ip"], device=user["device"], actor_name=user["name"])
     schedule_save(2.0)
     return {"ok": True}
 
@@ -2427,7 +2450,7 @@ async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_use
     for ev in (req.events or [])[:25]:
         et = (ev.type or "").upper().strip()
         if et in allowed_types:
-            record_user_event(em, et, ev.detail, ip=user["ip"], device=user["device"])
+            record_user_event(em, et, ev.detail, ip=user["ip"], device=user["device"], actor_name=user["name"])
 
     out: Dict[str, Any] = {"ok": True}
     if user["is_admin"]:
@@ -2445,13 +2468,35 @@ def _fmt_ist(ts: float) -> str:
     return datetime.fromtimestamp(float(ts), tz=IST).strftime("%d %b %Y, %I:%M %p")
 
 
-def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action: str = "") -> Dict[str, Any]:
+def _build_admin_dataset(
+    target_date: str,
+    filter_email: str = "",
+    filter_action: str = "",
+    scope: str = "day",
+    q: str = "",
+    sort_dir: str = "desc",
+    limit: int = 800,
+) -> Dict[str, Any]:
     now = time.time()
-    logs_day = list(AUDIT_LOGS.get(target_date, []))
+    sc = (scope or "day").strip().lower()
+    if sc == "all":
+        logs_pool: List[Dict[str, Any]] = []
+        for d_k in sorted(AUDIT_LOGS.keys(), reverse=True):
+            logs_pool.extend(AUDIT_LOGS.get(d_k, []))
+    else:
+        logs_pool = list(AUDIT_LOGS.get(target_date, []))
+
     fe = filter_email.strip().lower()
     fa = filter_action.strip().upper()
+    fq = clean_text(q).lower()
 
     sess_by_user = _active_sessions_by_user()
+    # Active operators per dept account
+    dept_operators: Dict[str, List[str]] = {}
+    for s in SESSIONS_DB.values():
+        if s.get("expires_at", 0) > now and s.get("operator_name"):
+            dept_operators.setdefault(s.get("email", ""), []).append(s["operator_name"])
+
     users_rows = []
     online_now = active_today = blocked_cnt = 0
     for em, u in USERS_DB.items():
@@ -2476,6 +2521,7 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
             "is_shared_dept": bool(em in DEPT_ACCOUNTS_DB or u.get("is_shared_dept")),
             "account_type": "admin" if is_admin_email(em) else ("department" if (em in DEPT_ACCOUNTS_DB or u.get("is_shared_dept")) else "team_otp"),
             "active_sessions": int(sess_by_user.get(em, 0)),
+            "active_operators": sorted(set(dept_operators.get(em, []))),
             "blocked": bool(u.get("blocked") or (DEPT_ACCOUNTS_DB.get(em) or {}).get("disabled")),
             "online": is_online,
             "created_at": _fmt_ist(u.get("created_at", 0)),
@@ -2498,17 +2544,30 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
 
     users_rows.sort(key=lambda r: (r["online"], r["last_active_ts"]), reverse=True)
 
-    filtered_logs = [
-        ev for ev in logs_day
-        if (not fe or ev.get("email") == fe) and (not fa or fa == "ALL" or ev.get("action") == fa)
-    ]
-    filtered_logs.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    filtered_logs = []
+    for ev in logs_pool:
+        if fe and ev.get("email") != fe:
+            continue
+        if fa and fa != "ALL" and ev.get("action") != fa:
+            continue
+        if fq:
+            hay = f"{ev.get('name', '')} {ev.get('email', '')} {ev.get('action', '')} {ev.get('detail', '')} {ev.get('device', '')} {ev.get('ip', '')} {ev.get('date', '')}".lower()
+            if fq not in hay:
+                continue
+        filtered_logs.append(ev)
 
-    # Top searches & clicked links for target_date
+    if sort_dir == "asc":
+        filtered_logs.sort(key=lambda x: x.get("ts", 0))
+    elif sort_dir == "user":
+        filtered_logs.sort(key=lambda x: (str(x.get("name", "")).lower(), -float(x.get("ts", 0))))
+    else:
+        filtered_logs.sort(key=lambda x: x.get("ts", 0), reverse=True)
+
+    # Top searches & clicked links for logs_pool
     search_freq: Dict[str, int] = {}
     link_freq: Dict[str, int] = {}
-    for ev in logs_day:
-        if ev.get("action") in ("SEARCH", "FILTER") and ev.get("detail"):
+    for ev in logs_pool:
+        if ev.get("action") in ("SEARCH", "FILTER", "FB_SEARCH") and ev.get("detail"):
             k = ev["detail"][:80]
             search_freq[k] = search_freq.get(k, 0) + 1
         elif ev.get("action") == "LINK_OPEN" and ev.get("detail"):
@@ -2518,19 +2577,22 @@ def _build_admin_dataset(target_date: str, filter_email: str = "", filter_action
     top_searches = [{"term": k, "count": v} for k, v in sorted(search_freq.items(), key=lambda x: x[1], reverse=True)[:15]]
     top_links = [{"item": k, "count": v} for k, v in sorted(link_freq.items(), key=lambda x: x[1], reverse=True)[:15]]
 
+    safe_lim = min(max(100, int(limit or 800)), 2500)
     return {
         "date": target_date,
+        "scope": sc,
         "saved_audit_days": sorted(set(list(AUDIT_LOGS.keys()) + _recent_dates(AUDIT_RETENTION_DAYS)), reverse=True),
         "summary": {
             "total_users": len(users_rows),
             "online_now": online_now,
             "active_on_date": active_today,
-            "actions_on_date": len(logs_day),
+            "actions_on_date": len(logs_pool),
+            "filtered_logs_count": len(filtered_logs),
             "blocked_users": blocked_cnt,
-            "ai_conflicts_day": sum(1 for ev in logs_day if ev.get("flagged")),
+            "ai_conflicts_day": sum(1 for ev in logs_pool if ev.get("flagged")),
         },
         "users": users_rows,
-        "logs": filtered_logs[:400],
+        "logs": filtered_logs[:safe_lim],
         "top_searches": top_searches,
         "top_links": top_links,
         "x_pool": get_x_pool_report(),
@@ -2547,13 +2609,20 @@ async def admin_report(
     date: str = Query(default=""),
     email: str = Query(default=""),
     action: str = Query(default="ALL"),
+    scope: str = Query(default="day"),
+    q: str = Query(default=""),
+    sort_dir: str = Query(default="desc"),
+    limit: int = Query(default=800, ge=100, le=2500),
     admin: Dict[str, Any] = Depends(require_admin),
 ):
     today_str = datetime.now(IST).strftime("%Y-%m-%d")
     dw = validate_date(date, today_str)
     target_date = dw[0] if dw else today_str
-    await ensure_audit_loaded(target_date)
-    return _build_admin_dataset(target_date, filter_email=email, filter_action=action)
+    if (scope or "day").strip().lower() == "all":
+        await asyncio.gather(*(ensure_audit_loaded(d) for d in _recent_dates(AUDIT_RETENTION_DAYS)))
+    else:
+        await ensure_audit_loaded(target_date)
+    return _build_admin_dataset(target_date, filter_email=email, filter_action=action, scope=scope, q=q, sort_dir=sort_dir, limit=limit)
 
 
 class AdminUserActionReq(BaseModel):
@@ -2612,6 +2681,7 @@ def _list_admins() -> List[Dict[str, Any]]:
             "source": src,
             "removable": (not is_sup) and (em in DYNAMIC_ADMINS_DB) and (em not in ENV_ADMIN_EMAILS),
             "has_own_password": bool(dyn.get("pwd_hash")),
+            "password": dyn.get("plain_pwd", ""),
             "online": (not u.get("blocked")) and (now - float(u.get("last_active", 0)) <= 150),
             "last_active": _fmt_ist(u.get("last_active", 0)),
             "added_by": dyn.get("added_by", "SYSTEM" if is_sup else "ENV"),
@@ -2658,6 +2728,7 @@ async def admin_add_coadmin(req: AddCoAdminReq, super_admin: Dict[str, Any] = De
         salt = secrets.token_hex(12)
         rec["pwd_salt"] = salt
         rec["pwd_hash"] = _pwd_hash(pwd, salt)
+        rec["plain_pwd"] = pwd
     DYNAMIC_ADMINS_DB[em] = rec
     if em in USERS_DB:
         USERS_DB[em]["blocked"] = False
@@ -2719,6 +2790,7 @@ def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
             "id": did,
             "name": d.get("name", did),
             "notes": d.get("notes", ""),
+            "password": d.get("plain_pwd", ""),
             "max_users": max_u,
             "disabled": bool(d.get("disabled")),
             "online": is_online,
@@ -2790,7 +2862,7 @@ async def admin_create_department(req: CreateDeptReq, admin: Dict[str, Any] = De
     now = time.time()
     DEPT_ACCOUNTS_DB[did] = {
         "id": did, "name": name, "notes": notes, "max_users": max_u,
-        "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt),
+        "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt), "plain_pwd": pwd,
         "disabled": False, "created_at": now, "created_by": admin["email"], "source": "panel",
     }
     if did not in USERS_DB:
@@ -2859,6 +2931,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
         salt = secrets.token_hex(12)
         dept["pwd_salt"] = salt
         dept["pwd_hash"] = _pwd_hash(pwd, salt)
+        dept["plain_pwd"] = pwd
         dept["disabled"] = False
         if req.name.strip():
             dept["name"] = clean_text(req.name)[:60]
@@ -3743,7 +3816,7 @@ async def submit_feedback(req: FeedbackReq, user: Dict[str, Any] = Depends(requi
     record_user_event(
         user["email"], "AI_FEEDBACK",
         f"{base_label.upper()} -> {target.upper()} | {text[:110]}",
-        ip=user["ip"], device=user["device"], meta={"flagged": suspicious},
+        ip=user["ip"], device=user["device"], meta={"flagged": suspicious}, actor_name=user["name"],
     )
 
     reevaluate_all_stores()
@@ -3831,7 +3904,7 @@ async def add_manual(p: ManualPost, user: Dict[str, Any] = Depends(require_user)
         for k in sorted(MANUAL_STORE, key=lambda x: MANUAL_STORE[x]["ts"])[:50]:
             MANUAL_STORE.pop(k, None)
     ingest_items([item])
-    record_user_event(user["email"], "MANUAL_POST", f"[{plat}] {author}: {text[:100]}", ip=user["ip"], device=user["device"])
+    record_user_event(user["email"], "MANUAL_POST", f"[{plat}] {author}: {text[:100]}", ip=user["ip"], device=user["device"], actor_name=user["name"])
     mark_meta_dirty()
     schedule_save()
     return item
@@ -3841,7 +3914,7 @@ async def add_manual(p: ManualPost, user: Dict[str, Any] = Depends(require_user)
 async def delete_manual(item_id: str, user: Dict[str, Any] = Depends(require_user)):
     MANUAL_STORE.pop(item_id, None)
     _bump_data_version()
-    record_user_event(user["email"], "MANUAL_POST", f"Deleted manual post {item_id}", ip=user["ip"], device=user["device"])
+    record_user_event(user["email"], "MANUAL_POST", f"Deleted manual post {item_id}", ip=user["ip"], device=user["device"], actor_name=user["name"])
     mark_meta_dirty()
     schedule_save()
     return {"ok": True}
@@ -3920,7 +3993,7 @@ async def custom_graph(
             s = rec.get("sentiment", "neutral")
             (pos if s == "positive" else (neg if s == "negative" else neu))[h] += 1
     if q_clean or ld_f:
-        record_user_event(user["email"], "CUSTOM_GRAPH", f"q={q_clean or ld_f} ({src_f}, {target_date}) -> {matched} matches", ip=user["ip"], device=user["device"])
+        record_user_event(user["email"], "CUSTOM_GRAPH", f"q={q_clean or ld_f} ({src_f}, {target_date}) -> {matched} matches", ip=user["ip"], device=user["device"], actor_name=user["name"])
     return {
         "matched": matched,
         "totals": {"positive": sum(pos.values()), "negative": sum(neg.values()), "neutral": sum(neu.values())},
@@ -4090,7 +4163,10 @@ async def api_feed(
         x_res = (xf_res[0] + sheet_extra_x + base_x, xf_res[1], xf_res[2])
         x_ld_items = [t for t in all_recent_tweets(now_ts, hours_back=24) if t.get("leaders")]
         fresh_media = news_hi + news_en + fb_serp_lf
-        ingest_items(fresh_media)
+        # Only persist baseline-matching media globally; keep employee's custom ad-hoc search isolated to their session!
+        baseline_media = [it for it in fresh_media if matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')}", DEFAULT_KEYWORDS)]
+        if baseline_media:
+            ingest_items(baseline_media)
         media_pool = all_recent_media(now_ts, hours_back=24) + sheet_extra_media + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
     else:
         # Regular dashboard sync: baseline feed + user's own personal filters (if any) without burst!
@@ -4858,7 +4934,7 @@ async def api_watchlist_add(req: WatchlistAddReq, user: Dict[str, Any] = Depends
         wl.insert(0, h)
         u["watchlist"] = wl
         mark_auth_dirty()
-        record_user_event(user["email"], "WATCHLIST", f"Added @{h}", ip=user["ip"], device=user["device"])
+        record_user_event(user["email"], "WATCHLIST", f"Added @{h}", ip=user["ip"], device=user["device"], actor_name=user["name"])
         schedule_save()
 
     items, status, err = await fetch_watchlist_handles([h], force=True)
@@ -4874,7 +4950,7 @@ async def api_watchlist_delete(handle: str, user: Dict[str, Any] = Depends(requi
     wl = [x for x in (u.get("watchlist") or []) if x.lower() != h]
     u["watchlist"] = wl
     mark_auth_dirty()
-    record_user_event(user["email"], "WATCHLIST", f"Removed @{h}", ip=user["ip"], device=user["device"])
+    record_user_event(user["email"], "WATCHLIST", f"Removed @{h}", ip=user["ip"], device=user["device"], actor_name=user["name"])
     schedule_save()
     return {"ok": True, "handles": wl}
 
@@ -5723,6 +5799,198 @@ async def api_top_news(
 
 
 # ============================================================================
+# ALL-DAY RAJASTHAN HOT TOPICS & MOST DISCUSSED KEYWORDS ENGINE (/api/hot-topics)
+# ============================================================================
+_HOT_TOPIC_LABELS: Dict[str, str] = {
+    "T:PAPER_LEAK": "Paper Leak & Exam Integrity",
+    "T:RPSC_EXAM": "RPSC / RAS / SI Recruitment",
+    "T:REET_TEACHER": "REET & Teacher Recruitment",
+    "T:RSSB_BHARTI": "RSSB / CET / Patwari Exams",
+    "T:ERCP_WATER": "ERCP & Drinking Water Supply",
+    "T:BUDGET_FIN": "Rajasthan Budget & Welfare Schemes",
+    "T:WEATHER": "Rajasthan Weather, Cold Wave & Rain",
+    "T:ACCIDENT": "Road Accidents & Fire Incidents",
+    "T:CRIME_MURDER": "Law & Order / Major Crime",
+    "T:ACB_CORRUPTION": "ACB Traps & Anti-Corruption Action",
+    "T:PROTEST": "Public Protests, Dharna & Strikes",
+    "T:TRANSFER": "IAS / IPS / RAS Transfers",
+    "T:ASSEMBLY": "Rajasthan Vidhan Sabha Session",
+    "T:LOCAL_POLLS": "Panchayat & Municipal Polls",
+    "T:FARMER": "Farmers, Urea/DAP & MSP Mandi",
+    "T:POWER_ENERGY": "Electricity, Discom & Solar Energy",
+    "T:HEALTH": "Hospitals & Medical Services",
+    "T:METRO_ROAD": "Jaipur Metro, JDA & Highways",
+    "T:COURT": "High Court & Legal Verdicts",
+    "T:TOURISM_FEST": "Rajasthan Tourism, Temples & Fairs",
+    "T:CABINET": "CM Cabinet Decisions",
+}
+
+
+def compute_rajasthan_hot_topics(items: List[Dict[str, Any]], active_date: str = "", is_archive: bool = False) -> Dict[str, Any]:
+    """
+    Aggregates what people in Rajasthan are talking about MOST across the whole day
+    (combining X tweets, Web News, Newspapers, YouTube & Facebook/IG).
+    """
+    now_ts = time.time()
+    if not active_date:
+        active_date = datetime.now(IST).strftime("%Y-%m-%d")
+
+    rj_items = [
+        it for it in items
+        if _is_rj_news_item(it) and not it.get("ts_approx")
+        and (it.get("date_ist") == active_date or (not is_archive and (now_ts - float(it.get("ts", 0))) <= 24 * 3600))
+    ]
+
+    leader_names = {ld["id"]: ld["name"] for ld in LEADERS_CONFIG}
+    tag_rx = re.compile(r"#[\wऀ-ॿ]{2,36}")
+
+    buckets: Dict[str, Dict[str, Any]] = {}
+
+    def _add_hit(key: str, label: str, kind: str, search_q: str, it: Dict[str, Any]):
+        b = buckets.setdefault(key, {
+            "key": key, "topic": label, "kind": kind, "search_query": search_q,
+            "total_mentions": 0, "recent_3h": 0,
+            "authors": set(), "sources": set(),
+            "positive": 0, "negative": 0, "neutral": 0,
+            "engagement": 0, "latest_ts": 0.0,
+            "samples": [], "_seen_ids": set(),
+        })
+        if it["id"] in b["_seen_ids"]:
+            return
+        b["_seen_ids"].add(it["id"])
+        b["total_mentions"] += 1
+        age_s = now_ts - float(it.get("ts", 0))
+        if 0 <= age_s <= 3 * 3600:
+            b["recent_3h"] += 1
+        auth = it.get("handle") or it.get("author") or ""
+        if auth:
+            b["authors"].add(auth.lower())
+        b["sources"].add(_platform_bucket(it.get("source", "")))
+        sent = it.get("sentiment", "neutral")
+        if sent in ("positive", "negative", "neutral"):
+            b[sent] += 1
+        b["engagement"] += int(it.get("likes", 0) or 0) + int(it.get("retweets", 0) or 0)
+        b["latest_ts"] = max(b["latest_ts"], float(it.get("ts", 0)))
+        if len(b["samples"]) < 4:
+            b["samples"].append({
+                "source": it.get("source", "NEWS"),
+                "author": it.get("author", ""),
+                "text": it.get("text", "")[:150],
+                "url": it.get("url", ""),
+                "sentiment": sent,
+                "time_str": it.get("time_str", ""),
+            })
+
+    for it in sorted(rj_items, key=lambda x: (x.get("likes", 0) + x.get("retweets", 0), x.get("ts", 0)), reverse=True):
+        txt = it.get("text", "")
+        low = txt.lower()
+
+        # 1. Hashtags (#RPSC, #Jaipur, #BhajanlalSharma, etc.)
+        for tg in {t for t in tag_rx.findall(txt)}:
+            tl = tg.lower()
+            if tl in ("#rajasthan", "#राजस्थान", "#india", "#news", "#breaking"):
+                continue
+            _add_hit(f"TAG:{tl}", tg, "Hashtag", tg, it)
+
+        # 2. Canonical Rajasthan Topics / Schemes / Issues
+        for code, rx in _TOPIC_CANON_RX:
+            if rx.search(low):
+                lbl = _HOT_TOPIC_LABELS.get(code, code.replace("T:", "").title())
+                sq = lbl.split("/")[0].split("&")[0].strip()
+                _add_hit(code, lbl, "Issue / Topic", sq, it)
+
+        # 3. Prominent Leaders (excluding generic CMO)
+        for lid in (it.get("leaders") or []):
+            if lid in ("cmo",):
+                continue
+            lname = leader_names.get(lid, lid.title())
+            _add_hit(f"LDR:{lid}", lname, "Leader", lname.split()[0], it)
+
+        # 4. Active Districts (excluding Jaipur unless >=4 mentions)
+        dist = it.get("district", "Statewide")
+        if dist and dist != "Statewide":
+            _add_hit(f"DIST:{dist.lower()}", f"{dist} District", "District", dist, it)
+
+    ranked_topics: List[Dict[str, Any]] = []
+    for b in buckets.values():
+        if b["total_mentions"] < 2:
+            continue
+        uniq_v = len(b["authors"])
+        plat_cnt = len(b["sources"])
+        # Score weighs total talk volume, unique voices, cross-platform presence & 3-hour surge!
+        buzz_score = round(
+            b["total_mentions"] * 10.0
+            + uniq_v * 6.0
+            + plat_cnt * 18.0
+            + b["recent_3h"] * 8.0
+            + min(b["engagement"], 500) * 0.08,
+            1,
+        )
+        pos, neg, neu = b["positive"], b["negative"], b["neutral"]
+        dom_sent = "negative" if neg > max(pos, neu) else ("positive" if pos > max(neg, neu) else "neutral")
+        ranked_topics.append({
+            "topic": b["topic"],
+            "kind": b["kind"],
+            "search_query": b["search_query"],
+            "buzz_score": buzz_score,
+            "total_mentions": b["total_mentions"],
+            "unique_voices": uniq_v,
+            "recent_3h": b["recent_3h"],
+            "is_surging": b["recent_3h"] >= 3,
+            "platforms": sorted(b["sources"]),
+            "positive": pos,
+            "negative": neg,
+            "neutral": neu,
+            "sentiment": dom_sent,
+            "latest_time": datetime.fromtimestamp(b["latest_ts"], tz=IST).strftime("%I:%M %p") if b["latest_ts"] else "",
+            "samples": b["samples"][:3],
+        })
+
+    ranked_topics.sort(key=lambda x: (x["buzz_score"], x["total_mentions"]), reverse=True)
+    top18 = ranked_topics[:18]
+    for idx, t in enumerate(top18, start=1):
+        t["rank"] = idx
+
+    return {
+        "updated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M:%S %p IST"),
+        "active_date": active_date,
+        "is_archive": is_archive,
+        "scanned_items": len(rj_items),
+        "topics": top18,
+    }
+
+
+@app.get("/api/hot-topics")
+async def api_hot_topics(
+    date: str = Query(default=""),
+    force: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%Y-%m-%d")
+    dw = validate_date(date, today_str)
+    is_archive = dw is not None and dw[0] != today_str
+    active_date = dw[0] if is_archive else today_str
+
+    if is_archive:
+        await ensure_day_loaded(active_date)
+        b = _day_bucket(active_date)
+        pool = list(b["tweets"].values()) + list(b["media"].values()) + [m for m in MANUAL_STORE.values() if m.get("date_ist") == active_date]
+        if GSHEET_WEBHOOK_URL and len(pool) < 20:
+            gs_rows = await gsheet_query_cached(date=active_date, limit=400)
+            seen_p = {x["id"] for x in pool}
+            for it in gs_rows:
+                if it["id"] not in seen_p:
+                    seen_p.add(it["id"])
+                    pool.append(it)
+    else:
+        now_ts = time.time()
+        pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24) + [m for m in MANUAL_STORE.values() if m.get("ts", 0) >= now_ts - 86400]
+
+    return compute_rajasthan_hot_topics(pool, active_date=active_date, is_archive=is_archive)
+
+
+# ============================================================================
 # FREE ZERO-BUDGET FACEBOOK HYBRID ENGINE
 #   1) Serper.dev Google Indexing (site:facebook.com — 2,500 FREE searches, no card!)
 #   2) Meta Official Political Ad Library API (100% FREE forever!)
@@ -6265,7 +6533,7 @@ async def fb_clip_post(req: FbClipReq, user: Dict[str, Any] = Depends(require_cl
         for k in sorted(MANUAL_STORE, key=lambda x: MANUAL_STORE[x]["ts"])[:50]:
             MANUAL_STORE.pop(k, None)
     ingest_items([item])
-    record_user_event(user["email"], "FB_CLIP", f"[{plat}] {author}: {text[:110]}", ip=user["ip"], device=user["device"])
+    record_user_event(user["email"], "FB_CLIP", f"[{plat}] {author}: {text[:110]}", ip=user["ip"], device=user["device"], actor_name=user["name"])
     mark_meta_dirty()
     schedule_save()
     return {
@@ -6284,10 +6552,10 @@ async def fb_clip_post(req: FbClipReq, user: Dict[str, Any] = Depends(require_cl
 #   - Fallback: Local/Upstash + Google Sheet archived FB/IG posts + Direct Facebook search URL
 # ============================================================================
 def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool = True, window: str = "7d") -> str:
-    variants = expand_keyword_variants(query, include_bilingual=True, max_variants=3)
+    variants = expand_keyword_variants(query, include_bilingual=True, max_variants=4)
     if not variants:
         variants = [query.strip()]
-    terms = " OR ".join(_fmt_x_term(v) for v in variants[:3])
+    terms = " OR ".join(_fmt_x_term(v) for v in variants[:4])
     sc = (scope or "all").strip().lower()
     if sc == "groups":
         site_q = "site:facebook.com/groups"
@@ -6298,11 +6566,19 @@ def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool 
     else:
         site_q = "site:facebook.com"
     geo = " Rajasthan" if (rajasthan_only and "rajasthan" not in query.lower() and "राजस्थान" not in query) else ""
-    after_tok = _fb_after_date_token(window)
-    return f"{site_q} ({terms}){geo} {after_tok}".strip()
+    # Rely on Serper's native tbs (qdr:d / qdr:w / qdr:m) + our strict post-date parser;
+    # doubling after:YYYY-MM-DD inside site:facebook.com over-filters Google's index to 0-2 hits!
+    return f"{site_q} ({terms}){geo}".strip()
 
 
-async def _fb_search_serper_direct(query: str, scope: str = "all", window: str = "7d", rajasthan_only: bool = True, force: bool = False) -> Tuple[List[Dict[str, Any]], str, int]:
+async def _fb_search_serper_direct(
+    query: str,
+    scope: str = "all",
+    window: str = "7d",
+    rajasthan_only: bool = True,
+    force: bool = False,
+    page_num: int = 1,
+) -> Tuple[List[Dict[str, Any]], str, int]:
     """Returns (verified_items, err_msg, filtered_stale_count)."""
     global SERPER_CALLS_SESSION, SERPER_KEY_TURN
     keys = get_serper_keys()
@@ -6311,7 +6587,8 @@ async def _fb_search_serper_direct(query: str, scope: str = "all", window: str =
     tbs_map = {"24h": "qdr:d", "7d": "qdr:w", "30d": "qdr:m", "any": ""}
     tbs = tbs_map.get((window or "7d").lower(), "qdr:w")
     q_str = _build_fb_serper_query(query, scope=scope, rajasthan_only=rajasthan_only, window=window)
-    cache_key = f"fb_kw_serp_v2:{q_str.lower()}:{tbs}"
+    pg = max(1, min(3, int(page_num or 1)))
+    cache_key = f"fb_kw_serp_v3:{q_str.lower()}:{tbs}:p{pg}"
 
     async def factory():
         global SERPER_CALLS_SESSION, SERPER_KEY_TURN
@@ -6323,15 +6600,16 @@ async def _fb_search_serper_direct(query: str, scope: str = "all", window: str =
             idx = (SERPER_KEY_TURN + step) % n
             api_key = keys[idx]
             try:
-                # Always use hl=en (with gl=in) so Google returns clean parseable dates even for Hindi FB posts!
-                body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": "en", "num": 20}
+                body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": "en", "num": 30}
+                if pg > 1:
+                    body["page"] = pg
                 if tbs:
                     body["tbs"] = tbs
                 r = await _sem_post(
                     "https://google.serper.dev/search", kind="http",
                     headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
                     json=body,
-                    timeout=12,
+                    timeout=13,
                 )
                 if r.status_code in (401, 402, 403, 429):
                     last_err = f"Serper HTTP {r.status_code}: {r.text[:100]}"
@@ -6342,7 +6620,7 @@ async def _fb_search_serper_direct(query: str, scope: str = "all", window: str =
                 SERPER_KEY_TURN = (idx + 1) % n
                 items: List[Dict[str, Any]] = []
                 dropped_stale = 0
-                for row in (data.get("organic") or [])[:20]:
+                for row in (data.get("organic") or [])[:30]:
                     link = safe_url(row.get("link", ""))
                     if not link or "facebook.com" not in link.lower():
                         continue
@@ -6386,7 +6664,7 @@ async def _fb_search_serper_direct(query: str, scope: str = "all", window: str =
         health_fail("FB Keyword Search", last_err or "Serper error")
         return {"items": [], "err": last_err or "Serper request failed", "dropped": 0}
 
-    res = await swr(cache_key, FB_SEARCH_CACHE_TTL, factory, force=force, min_gap=60)
+    res = await swr(cache_key, FB_SEARCH_CACHE_TTL, factory, force=force, min_gap=45)
     return res.get("items", []), res.get("err", ""), int(res.get("dropped", 0))
 
 
@@ -6463,12 +6741,84 @@ async def _fb_search_scrapecreators_videos(query: str, window: str = "7d", rajas
     return res.get("items", []), res.get("err", ""), int(res.get("dropped", 0))
 
 
+@app.get("/api/fb/trending")
+async def api_fb_trending(
+    force: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """Returns trending Rajasthan Facebook posts, Meta political ads, team-clipped posts, and hot FB keywords for ALL users."""
+    serper_on = bool(get_serper_keys())
+    tasks: List[Awaitable[Any]] = [get_meta_political_ads(force=force)]
+    if serper_on:
+        tasks.append(_fb_search_serper_direct("Bhajanlal OR RajCMO OR Jaipur OR RPSC OR Congress OR BJP", scope="all", window="7d", rajasthan_only=True, force=force, page_num=1))
+
+    res_list = await asyncio.gather(*tasks, return_exceptions=True)
+    ads_items = res_list[0] if isinstance(res_list[0], list) else []
+    serp_items: List[Dict[str, Any]] = []
+    if len(res_list) > 1 and isinstance(res_list[1], tuple):
+        serp_items = res_list[1][0] or []
+
+    now_ts = time.time()
+    pool: List[Dict[str, Any]] = list(serp_items) + list(ads_items)
+    for it in list(MANUAL_STORE.values()) + all_recent_media(now_ts, hours_back=72):
+        if it.get("source") in ("FACEBOOK", "INSTAGRAM"):
+            pool.append(it)
+
+    seen_ids: Set[str] = set()
+    seen_urls: Set[str] = set()
+    final_items: List[Dict[str, Any]] = []
+    for it in sorted(pool, key=lambda x: (1 if x.get("fb_kind") == "clipped" else 0, x.get("ts", 0)), reverse=True):
+        u_norm = (it.get("url") or "").split("?")[0].lower()
+        if it["id"] in seen_ids or (u_norm and u_norm in seen_urls):
+            continue
+        seen_ids.add(it["id"])
+        if u_norm:
+            seen_urls.add(u_norm)
+        final_items.append(it)
+
+    # Extract trending FB topics/keywords from final_items so users can click any hot FB chip!
+    fb_topic_counts: Dict[str, Dict[str, Any]] = {}
+    for it in final_items:
+        low = (it.get("text") or "").lower()
+        for code, rx in _TOPIC_CANON_RX:
+            if rx.search(low):
+                lbl = _HOT_TOPIC_LABELS.get(code, code.replace("T:", "").title()).split("/")[0].split("&")[0].strip()
+                rec = fb_topic_counts.setdefault(lbl, {"keyword": lbl, "count": 0})
+                rec["count"] += 1
+        for lid in (it.get("leaders") or []):
+            if lid == "cmo":
+                continue
+            lname = next((ld["name"] for ld in LEADERS_CONFIG if ld["id"] == lid), lid.title())
+            rec = fb_topic_counts.setdefault(lname, {"keyword": lname, "count": 0})
+            rec["count"] += 1
+
+    trending_keywords = sorted(fb_topic_counts.values(), key=lambda x: x["count"], reverse=True)[:10]
+    if not trending_keywords:
+        trending_keywords = [
+            {"keyword": "Bhajanlal Sharma", "count": 0},
+            {"keyword": "RajCMO", "count": 0},
+            {"keyword": "Jaipur", "count": 0},
+            {"keyword": "RPSC", "count": 0},
+            {"keyword": "Rajasthan Govt", "count": 0},
+            {"keyword": "Congress Rajasthan", "count": 0},
+        ]
+
+    return {
+        "ok": True,
+        "updated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M:%S %p IST"),
+        "count": len(final_items),
+        "trending_keywords": trending_keywords,
+        "items": final_items[:45],
+    }
+
+
 @app.get("/api/fb/search")
 async def api_fb_keyword_search(
     q: str = Query(..., min_length=2, max_length=80),
     scope: str = Query(default="all"),
     window: str = Query(default="7d"),
     rajasthan_only: bool = Query(default=True),
+    page: int = Query(default=1, ge=1, le=3),
     force: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_user),
 ):
@@ -6481,13 +6831,14 @@ async def api_fb_keyword_search(
     win = (window or "7d").strip().lower()
     if win not in ("24h", "7d", "30d", "any"):
         win = "7d"
+    pg = max(1, min(3, int(page or 1)))
 
     serper_on = bool(get_serper_keys())
     sc_on = bool(SCRAPECREATORS_API_KEY)
     tasks: List[Awaitable[Any]] = []
     if serper_on:
-        tasks.append(_fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force))
-    if sc_on and sc in ("all", "reels"):
+        tasks.append(_fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force, page_num=pg))
+    if sc_on and sc in ("all", "reels") and pg == 1:
         tasks.append(_fb_search_scrapecreators_videos(query_clean, window=win, rajasthan_only=rajasthan_only, force=force))
 
     live_items: List[Dict[str, Any]] = []
@@ -6507,26 +6858,33 @@ async def api_fb_keyword_search(
                 if err:
                     errors.append(err)
 
+    # If page 1 returned fewer than 8 verified posts and Serper is active, auto-pull page 2 so user gets rich results immediately!
+    if serper_on and pg == 1 and len(live_items) < 8:
+        its2, err2, drop2 = await _fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force, page_num=2)
+        filtered_old += drop2
+        if its2:
+            live_items.extend(its2)
+
     if live_items:
-        # Only ingest verified recent items (within 72h) into live day stores
         now_ing = time.time()
         fresh_to_ingest = [it for it in live_items if not it.get("ts_approx") and (now_ing - float(it.get("ts", 0))) <= 72 * 3600]
         if fresh_to_ingest:
             ingest_items(fresh_to_ingest)
 
-    # Merge matching local/cached/clipped/RSS/Ad Facebook items while strictly honoring the chosen window!
+    # Merge matching local/cached/clipped/RSS/Ad Facebook items across all stored days while honoring the chosen window
     now_ts = time.time()
     max_age = _window_max_age_seconds(win)
     pool: List[Dict[str, Any]] = list(live_items)
-    for it in list(MANUAL_STORE.values()) + all_recent_media(now_ts, hours_back=72):
+    stored_media = [m for b in DAY_STORES.values() for m in b["media"].values()]
+    for it in list(MANUAL_STORE.values()) + stored_media:
         if it.get("source") not in ("FACEBOOK", "INSTAGRAM"):
             continue
         if max_age is not None and (it.get("ts_approx") or (now_ts - float(it.get("ts", 0))) > max_age):
             continue
         if matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')}", [query_clean]):
             pool.append(it)
-    if GSHEET_WEBHOOK_URL and len(pool) < 10:
-        gs_fb = await gsheet_query_cached(q=query_clean, source="FACEBOOK", limit=40)
+    if GSHEET_WEBHOOK_URL and len(pool) < 12:
+        gs_fb = await gsheet_query_cached(q=query_clean, source="FACEBOOK", limit=50)
         for it in gs_fb:
             if max_age is not None and (it.get("ts_approx") or (now_ts - float(it.get("ts", 0))) > max_age):
                 continue
@@ -6548,8 +6906,11 @@ async def api_fb_keyword_search(
             seen_urls.add(u_norm)
         final_items.append(it)
 
-    record_user_event(user["email"], "FB_SEARCH", f'q="{query_clean}" scope={sc} win={win} -> {len(final_items)} hits ({filtered_old} stale dropped)', ip=user["ip"], device=user["device"])
-    # Open Facebook directly on RECENT POSTS filter so manual checks also show latest posts first!
+    record_user_event(
+        user["email"], "FB_SEARCH",
+        f'q="{query_clean}" scope={sc} win={win} -> {len(final_items)} hits ({filtered_old} stale dropped)',
+        ip=user["ip"], device=user["device"], actor_name=user["name"],
+    )
     recent_filter_b64 = "eyJyZWNlbnRfcG9zdHM6MCI6IntcIm5hbWVcIjpcInJlY2VudF9wb3N0c1wiLFwiYXJnc1wiOlwiXCJ9In0%3D"
     fb_direct_url = f"https://www.facebook.com/search/posts/?q={urllib.parse.quote(query_clean + (' Rajasthan' if rajasthan_only else ''))}&filters={recent_filter_b64}"
     setup_hint = ""
@@ -6561,6 +6922,8 @@ async def api_fb_keyword_search(
         "query": query_clean,
         "scope": sc,
         "window": win,
+        "page": pg,
+        "has_more": serper_on and pg < 3 and len(live_items) >= 6,
         "rajasthan_only": rajasthan_only,
         "count": len(final_items),
         "filtered_old": filtered_old,
@@ -6570,5 +6933,5 @@ async def api_fb_keyword_search(
         "fb_direct_url": fb_direct_url,
         "setup_hint": setup_hint if user.get("is_admin") else "",
         "errors": errors if user.get("is_admin") else [],
-        "items": final_items[:60],
+        "items": final_items[:80],
     }
