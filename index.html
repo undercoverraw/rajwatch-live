@@ -93,6 +93,10 @@
             <button id="pwdEyeBtn" type="button" onclick="togglePwdVisibility()" title="Show/Hide Password" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-sky-300 text-xs font-bold">👁</button>
           </div>
         </div>
+        <div id="pwdOpNameWrap">
+          <label class="block text-[11px] text-slate-300 font-semibold mb-1">Your Name <span id="pwdOpNameHint" class="text-cyan-400 font-normal">(Required for Department ID · Optional for Admin)</span></label>
+          <input id="pwdOperatorName" type="text" maxlength="60" autocomplete="name" class="field" placeholder="Enter your full name for an isolated workspace" />
+        </div>
         <p id="pwdErr" class="text-xs text-red-400 hidden"></p>
         <p id="pwdInfo" class="text-xs text-sky-300 hidden"></p>
         <button id="pwdLoginBtn" onclick="loginWithPassword()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 text-white font-bold text-sm shadow-lg transition">Sign In to Dashboard →</button>
@@ -247,6 +251,7 @@
             <button data-src="ALL" data-off="bg-emerald-950/70 border border-emerald-600/40 text-emerald-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-emerald-950/70 border border-emerald-600/40 text-emerald-200">All Live</button>
             <button data-src="LEADERS" data-off="bg-indigo-500/20 border border-indigo-400/50 text-indigo-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-indigo-500/20 border border-indigo-400/50 text-indigo-200">👑 CMO &amp; Leaders X</button>
             <button data-src="TOP_NEWS" data-off="bg-rose-500/20 border border-rose-400/50 text-rose-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-rose-500/20 border border-rose-400/50 text-rose-200">📰 Top 10 Rajasthan</button>
+            <button data-src="HOT_TOPICS" data-off="bg-amber-500/20 border border-amber-400/50 text-amber-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-amber-500/20 border border-amber-400/50 text-amber-200">🔥 Hot Topics (RJ)</button>
             <button data-src="TRENDING" data-off="bg-orange-500/20 border border-orange-400/50 text-orange-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-orange-500/20 border border-orange-400/50 text-orange-200">🔥 Trending (RJ / IN)</button>
             <button data-src="WATCHLIST" data-off="bg-cyan-500/20 border border-cyan-400/50 text-cyan-200" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-cyan-500/20 border border-cyan-400/50 text-cyan-200">🎯 Handle Watch<span id="watchNewBadge" class="hidden ml-1 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-extrabold animate-pulse"></span></button>
             <button data-src="X" data-off="bg-slate-800 text-slate-300" class="src-btn px-2.5 py-1.5 rounded-lg font-semibold bg-slate-800 text-slate-300">X (Twitter)</button>
@@ -398,6 +403,22 @@
           <div id="topNewsList" class="space-y-3"></div>
         </div>
 
+        <!-- ALL-DAY RAJASTHAN HOT TOPICS & MOST DISCUSSED KEYWORDS VIEW -->
+        <div id="hotTopicsView" class="hidden space-y-3">
+          <div class="glass-accent rounded-xl p-3.5 border-amber-500/45 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-extrabold text-white flex items-center gap-2">
+                <span>🔥 Hot Topics — Most Discussed Issues in Rajasthan Today</span>
+                <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/45 font-bold">ALL-DAY BUZZ RADAR</span>
+              </h2>
+              <p class="text-[11px] text-slate-400"><span id="hotTopicsMeta">Analyzing full-day discussion volume across X, News, Papers, YouTube &amp; FB...</span></p>
+            </div>
+            <button onclick="loadHotTopics(true)" class="px-3 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-xs font-bold">↻ Refresh Hot Topics</button>
+          </div>
+          <div id="hotTopicsCloud" class="glass rounded-xl p-3 flex flex-wrap gap-1.5"></div>
+          <div id="hotTopicsList" class="space-y-3"></div>
+        </div>
+
                 <div id="trendingView" class="hidden space-y-3">
           <div class="glass-accent rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -495,10 +516,19 @@
             <a id="fbDirectOpenBtn" href="https://www.facebook.com/search/posts/?q=Rajasthan" target="_blank" rel="noopener noreferrer" onclick="updateFbDirectLink()" title="Open recent posts directly on Facebook (use Chrome Extension to clip private group posts)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 font-bold whitespace-nowrap">FB ↗</a>
           </form>
 
+          <!-- Trending on Facebook (Rajasthan) Strip — Visible to All Users -->
+          <div id="fbTrendingBar" class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-fuchsia-950/35 border border-fuchsia-500/35 text-[11px]">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-extrabold text-fuchsia-300 uppercase tracking-wider text-[10px]">🔥 Trending on FB (RJ):</span>
+              <div id="fbTrendingChips" class="flex flex-wrap gap-1"></div>
+            </div>
+            <button type="button" onclick="loadFbTrending(true)" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold text-[10px] shrink-0">↻ Refresh FB</button>
+          </div>
+
           <!-- Active FB Keyword Search Status Strip -->
           <div id="fbSearchStatusBar" class="hidden flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-sky-950/55 border border-sky-500/40 text-[11px] text-sky-200">
             <span id="fbSearchStatusText"></span>
-            <button type="button" onclick="clearFbKeywordSearch()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold">✕ Back to All FB/IG</button>
+            <button type="button" onclick="clearFbKeywordSearch()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold">← Back to FB Trending</button>
           </div>
 
           <!-- Row 2: Sub-Filters & 1-Click Extension -->
@@ -682,6 +712,11 @@
           <button id="admTabDept" onclick="setAdminTab('dept')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-300 font-semibold">5. 🏢 Dept Access (<span id="admDeptPill">0</span>)</button>
         </div>
         <div id="admLogFilters" class="hidden flex flex-wrap items-center gap-1.5">
+          <select id="admLogScope" onchange="loadAdminReport()" class="bg-slate-900 border border-amber-500/45 rounded-lg px-2 py-1 text-xs text-amber-200 font-semibold">
+            <option value="day">Selected Date Only</option>
+            <option value="all">All Saved Days (7d)</option>
+          </select>
+          <input id="admLogSearch" type="text" oninput="filterAdminLogsInstant()" onkeydown="if(event.key==='Enter') loadAdminReport()" placeholder="Search name, keyword, IP..." class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white w-44 focus:outline-none focus:border-sky-400" />
           <select id="admUserSelect" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"><option value="">All Users</option></select>
           <select id="admActionSelect" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-sky-300">
             <option value="ALL">All Actions</option>
@@ -701,6 +736,11 @@
             <option value="FB_CLIP">FB / IG 1-Click Clips</option>
             <option value="FB_SEARCH">FB Keyword Searches</option>
             <option value="AUTH_SETTING">Auth Settings</option>
+          </select>
+          <select id="admLogSort" onchange="loadAdminReport()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-emerald-300">
+            <option value="desc">Newest First</option>
+            <option value="asc">Oldest First</option>
+            <option value="user">Sort by User</option>
           </select>
         </div>
       </div>
@@ -741,12 +781,16 @@
             </div>
           </div>
 
+          <div class="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
+            <span id="admLogsCountInfo">Showing 0 events</span>
+            <button id="admLogsLoadMoreBtn" type="button" onclick="loadMoreAdminLogs()" class="hidden px-2.5 py-1 rounded-lg bg-sky-600/25 border border-sky-500/40 text-sky-200 font-bold text-[10px]">Load More Logs ↓</button>
+          </div>
           <div class="overflow-x-auto bg-slate-950/70 rounded-xl border border-slate-800">
             <table class="w-full text-left text-xs border-collapse">
               <thead>
                 <tr class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
-                  <th class="py-2 px-3">Time (IST)</th>
-                  <th class="py-2 px-3">User</th>
+                  <th class="py-2 px-3">Date &amp; Time (IST)</th>
+                  <th class="py-2 px-3">User / Desk</th>
                   <th class="py-2 px-2">Action</th>
                   <th class="py-2 px-3">Details</th>
                   <th class="py-2 px-3">Device / IP</th>
@@ -961,6 +1005,7 @@
               <thead>
                 <tr class="bg-slate-900 text-slate-400 uppercase text-[10px] border-b border-slate-800">
                   <th class="py-2.5 px-3">Department &amp; Login ID</th>
+                  <th class="py-2.5 px-3">Assigned Password</th>
                   <th class="py-2.5 px-2 text-center">Status</th>
                   <th class="py-2.5 px-2 text-center">Live / Limit</th>
                   <th class="py-2.5 px-2 text-center">Logins</th>
@@ -1062,11 +1107,18 @@
   const $ = id => document.getElementById(id);
   let keywords = [];
   function userKwStorageKey() {
-    return currentUser && currentUser.email ? ("ciuwatch_kw_" + currentUser.email.toLowerCase()) : "";
+    if (!currentUser || !currentUser.email) return "";
+    if (currentUser.is_shared_dept) {
+      return "ciuwatch_kw_sess_" + (currentUser.session_id || "fresh");
+    }
+    return "ciuwatch_kw_" + currentUser.email.toLowerCase();
   }
   function saveUserKeywords() {
     const k = userKwStorageKey();
-    if (k) localStorage.setItem(k, JSON.stringify(keywords));
+    if (k) {
+      if (currentUser && currentUser.is_shared_dept) sessionStorage.setItem(k, JSON.stringify(keywords));
+      else localStorage.setItem(k, JSON.stringify(keywords));
+    }
     if (currentUser && !currentUser.is_shared_dept) {
       api("/api/user/keywords", {
         method: "POST",
@@ -1083,7 +1135,8 @@
 
   let uiHidden = JSON.parse(localStorage.getItem("ciuwatch_ui_hidden") || "{}") || {};
   let currentUser = null, isBooted = false, adminTab = "users", adminReportData = null, xPoolData = null, xPoolFetchedAt = 0;
-  let trendingData = null, topNewsData = null, gsheetData = null, watchHandles = [], watchSelected = "", watchItems = [], watchSeenIds = new Set(), watchInitDone = false;
+  let trendingData = null, topNewsData = null, hotTopicsData = null, fbTrendingData = null, gsheetData = null, watchHandles = [], watchSelected = "", watchItems = [], watchSeenIds = new Set(), watchInitDone = false;
+  let admLogsLimit = 800, admLastLogsList = [], deptPwdShown = {}, coAdmPwdShown = {};
   let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
   let currentSource = "SEARCH", socialSubFilter = "ALL", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
@@ -1400,6 +1453,7 @@
   async function loginWithPassword() {
     const identifier = $("pwdLoginId").value.trim();
     const password = $("pwdLoginPass").value.trim();
+    const operator_name = ($("pwdOperatorName") && $("pwdOperatorName").value.trim()) || "";
     const errEl = $("pwdErr");
     errEl.classList.add("hidden");
     $("pwdInfo").classList.add("hidden");
@@ -1418,14 +1472,25 @@
       }
       const r = await fetch("/api/auth/login-password", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identifier, password, client_id: clientId })
+        body: JSON.stringify({ identifier, password, operator_name, client_id: clientId })
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
-        errEl.textContent = data.detail || "Invalid Login ID or Password.";
+        const det = String(data.detail || "Invalid Login ID or Password.");
+        if (det.startsWith("NEED_OPERATOR_NAME:")) {
+          errEl.textContent = det.replace("NEED_OPERATOR_NAME:", "").trim();
+          errEl.classList.remove("hidden");
+          if ($("pwdOperatorName")) {
+            $("pwdOperatorName").classList.add("border-amber-400");
+            $("pwdOperatorName").focus();
+          }
+          return;
+        }
+        errEl.textContent = det;
         errEl.classList.remove("hidden");
         return;
       }
+      if ($("pwdOperatorName")) $("pwdOperatorName").classList.remove("border-amber-400");
       $("pwdLoginPass").value = "";
       localStorage.setItem("ciuwatch_token", data.token);
       onAuthSuccess(data.user, data.online_count != null ? data.online_count : 1, data.x_pool || null);
@@ -1536,15 +1601,18 @@
     $("userNameLbl").textContent = user.name || user.email;
     $("userPill").classList.remove("hidden");
 
-    // Strict per-user filter isolation: load ONLY this user's saved filters (new user gets [] fresh dashboard!)
-    const localKws = JSON.parse(localStorage.getItem(userKwStorageKey()) || "null");
+    // Strict per-person filter isolation: Shared Dept IDs ALWAYS start with a fresh empty workspace per session!
     if (user.is_shared_dept) {
-      keywords = Array.isArray(localKws) ? [...localKws] : [];
+      const sessKws = JSON.parse(sessionStorage.getItem(userKwStorageKey()) || "null");
+      keywords = Array.isArray(sessKws) ? [...sessKws] : [];
+      if (userKwStorageKey()) sessionStorage.setItem(userKwStorageKey(), JSON.stringify(keywords));
     } else {
+      const localKws = JSON.parse(localStorage.getItem(userKwStorageKey()) || "null");
       const serverKws = Array.isArray(user.keywords) ? user.keywords : null;
       keywords = serverKws !== null ? [...serverKws] : (Array.isArray(localKws) ? [...localKws] : []);
+      if (userKwStorageKey()) localStorage.setItem(userKwStorageKey(), JSON.stringify(keywords));
     }
-    if (userKwStorageKey()) localStorage.setItem(userKwStorageKey(), JSON.stringify(keywords));
+    fbSearchState = null;
 
     resetDashboardForUser();
     renderKeywords();
@@ -1648,8 +1716,11 @@ Note: Sign in directly using your Login ID and Password.`;
       const remBtn = a.removable
         ? `<button data-act="coadmremove" data-val="${esc(a.email)}" title="Remove Admin access" class="ml-1 text-red-300 hover:text-white font-extrabold text-[10px]">✕</button>`
         : "";
+      const pwdView = a.password
+        ? `<button data-act="coadmshowpwd" data-val="${esc(a.email)}" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-amber-300 text-[9px] font-mono">${coAdmPwdShown[a.email] ? esc(a.password) : "🔑 Pass"}</button>`
+        : (a.has_own_password ? ' <span class="text-emerald-400 text-[9px]" title="Custom Password Set">🔑</span>' : "");
       return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-100">
-        ${badge} <b>${esc(a.name)}</b> <span class="text-sky-300 text-[10px]">(${esc(a.email)})</span>${a.has_own_password ? ' <span class="text-emerald-400 text-[9px]" title="Own Password Set">🔑</span>' : ""}${remBtn}
+        ${badge} <b>${esc(a.name)}</b> <span class="text-sky-300 text-[10px]">(${esc(a.email)})</span>${pwdView}${remBtn}
       </span>`;
     }).join("");
   }
@@ -1715,12 +1786,22 @@ Note: Sign in directly using your Login ID and Password.`;
       const toggleBtn = d.disabled
         ? `<button data-act="deptenable" data-val="${esc(d.id)}" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">Enable</button>`
         : `<button data-act="deptdisable" data-val="${esc(d.id)}" class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">Disable</button>`;
+      const hasPwd = Boolean(d.password);
+      const isShown = Boolean(deptPwdShown[d.id]);
+      const pwdCell = hasPwd
+        ? `<div class="flex items-center gap-1 font-mono text-[11px]">
+            <span class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 ${isShown ? "text-emerald-300 font-bold" : "text-slate-400"}">${isShown ? esc(d.password) : "••••••••"}</span>
+            <button data-act="deptshowpwd" data-val="${esc(d.id)}" title="Show/Hide Password" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[10px] font-bold">${isShown ? "🙈" : "👁"}</button>
+            <button data-act="deptcopypwd" data-val="${esc(d.id)}" title="Copy ID & Password" class="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">📋</button>
+          </div>`
+        : `<span class="text-[10px] text-slate-500 italic">Click 🔑 Pass to set</span>`;
       return `<tr class="hover:bg-slate-900/70 align-top">
         <td class="py-2.5 px-3">
           <div class="font-bold text-white">${esc(d.name)} ${d.source === "env" ? '<span class="ml-1 px-1 py-0.5 rounded bg-slate-800 text-slate-400 text-[9px]">ENV</span>' : ""}</div>
           <div class="text-[11px] text-cyan-300 font-mono font-semibold">${esc(d.id)}</div>
           ${d.notes ? `<div class="text-[10px] text-slate-400">${esc(d.notes)}</div>` : ""}
         </td>
+        <td class="py-2.5 px-3 whitespace-nowrap">${pwdCell}</td>
         <td class="py-2.5 px-2 text-center">${stBadge}</td>
         <td class="py-2.5 px-2 text-center whitespace-nowrap">${limBadge}</td>
         <td class="py-2.5 px-2 text-center font-bold text-slate-200">${d.login_count || 0}</td>
@@ -1734,7 +1815,7 @@ Note: Sign in directly using your Login ID and Password.`;
           <button data-act="deptdelete" data-val="${esc(d.id)}" title="Delete ID" class="px-1.5 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300 text-[10px] font-bold">🗑</button>
         </td>
       </tr>`;
-    }).join("") || '<tr><td colspan="7" class="py-8 text-center text-slate-500">No Department accounts created yet. Use the form above to create your first Department ID.</td></tr>';
+    }).join("") || '<tr><td colspan="8" class="py-8 text-center text-slate-500">No Department accounts created yet. Use the form above to create your first Department ID.</td></tr>';
   }
   async function loadAdminDepts() {
     if (!currentUser || !currentUser.is_admin) return;
@@ -1995,11 +2076,42 @@ Note: Sign in directly using your Login ID and Password.`;
     } catch (e) { showToast("Test fail: " + e.message, "amber"); }
     finally { btn.disabled = false; btn.textContent = old; }
   }
+  function renderAdminLogsTable(logsArr) {
+    const q = ($("admLogSearch") && $("admLogSearch").value.trim().toLowerCase()) || "";
+    const filtered = q
+      ? (logsArr || []).filter(ev => `${ev.date || ""} ${ev.time_ist || ""} ${ev.name || ""} ${ev.email || ""} ${ev.action || ""} ${ev.detail || ""} ${ev.device || ""} ${ev.ip || ""}`.toLowerCase().includes(q))
+      : (logsArr || []);
+    const totAvail = (adminReportData && adminReportData.summary && adminReportData.summary.filtered_logs_count) || filtered.length;
+    if ($("admLogsCountInfo")) {
+      $("admLogsCountInfo").textContent = `Showing ${filtered.length} event(s)${totAvail > filtered.length ? ` of ${totAvail} total` : ""}`;
+    }
+    if ($("admLogsLoadMoreBtn")) {
+      $("admLogsLoadMoreBtn").classList.toggle("hidden", !(totAvail > (logsArr || []).length && admLogsLimit < 2500));
+    }
+    const actCls = a => a === "AI_FEEDBACK" ? "bg-violet-500/25 text-violet-200" : (a === "LINK_OPEN" ? "bg-sky-500/25 text-sky-200" : (a === "EXPORT" || a === "BRIEF_COPY" ? "bg-emerald-500/25 text-emerald-200" : (a === "LOGIN" || a === "SIGNUP" || a === "DEPT_LOGIN" || a === "ADMIN_LOGIN" ? "bg-amber-500/25 text-amber-200" : "bg-slate-800 text-slate-300")));
+    $("admLogsBody").innerHTML = filtered.map(ev => `<tr class="hover:bg-slate-900/60 align-top">
+      <td class="py-2 px-3 whitespace-nowrap text-emerald-300 font-semibold"><div>${esc(ev.time_ist)}</div><div class="text-[9px] text-slate-500">${esc(ev.date || "")}</div></td>
+      <td class="py-2 px-3"><div class="font-semibold text-white">${esc(ev.name)}</div><div class="text-[10px] text-slate-400">${esc(ev.email)}</div></td>
+      <td class="py-2 px-2 whitespace-nowrap"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${actCls(ev.action)}">${esc(ev.action)}</span>${ev.flagged ? ' <span class="text-amber-400 font-bold text-[10px]">⚠</span>' : ""}</td>
+      <td class="py-2 px-3 text-slate-200 break-words max-w-md">${esc(ev.detail)}</td>
+      <td class="py-2 px-3 text-[10px] text-slate-400 whitespace-nowrap">${esc(ev.device)}<br>${esc(ev.ip)}</td>
+    </tr>`).join("") || '<tr><td colspan="5" class="py-8 text-center text-slate-500">No activity found for the selected filter/date.</td></tr>';
+  }
+  function filterAdminLogsInstant() {
+    renderAdminLogsTable(admLastLogsList);
+  }
+  function loadMoreAdminLogs() {
+    admLogsLimit = Math.min(2500, admLogsLimit + 800);
+    loadAdminReport();
+  }
   async function loadAdminReport() {
     if (!currentUser || !currentUser.is_admin) return;
     const dt = $("adminDate").value || "", em = $("admUserSelect").value || "", act = $("admActionSelect").value || "ALL";
+    const sc = ($("admLogScope") && $("admLogScope").value) || "day";
+    const sortDir = ($("admLogSort") && $("admLogSort").value) || "desc";
+    const q = ($("admLogSearch") && $("admLogSearch").value.trim()) || "";
     try {
-      const d = await api(`/api/admin/report?date=${encodeURIComponent(dt)}&email=${encodeURIComponent(em)}&action=${encodeURIComponent(act)}`);
+      const d = await api(`/api/admin/report?date=${encodeURIComponent(dt)}&email=${encodeURIComponent(em)}&action=${encodeURIComponent(act)}&scope=${encodeURIComponent(sc)}&sort_dir=${encodeURIComponent(sortDir)}&q=${encodeURIComponent(q)}&limit=${admLogsLimit}`);
       adminReportData = d;
       if (!$("adminDate").value && d.date) $("adminDate").value = d.date;
       const sm = d.summary || {};
@@ -2032,7 +2144,7 @@ Note: Sign in directly using your Login ID and Password.`;
           : (u.is_admin
               ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">🛡 CO-ADMIN</span>'
               : (u.is_shared_dept
-                  ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[9px] font-bold">🏢 DEPT${u.active_sessions > 0 ? " · " + u.active_sessions + " live" : ""}</span>`
+                  ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[9px] font-bold">🏢 DEPT${u.active_sessions > 0 ? " · " + u.active_sessions + " live" : ""}${(u.active_operators && u.active_operators.length) ? " (" + esc(u.active_operators.join(", ")) + ")" : ""}</span>`
                   : (u.role ? `<span class="ml-1 text-[10px] text-slate-400">· ${esc(u.role)}</span>` : "")));
         const confPill = u.ai_conflicts > 0 ? `<div class="text-[9px] text-amber-400 font-bold">⚠ ${u.ai_conflicts} flag</div>` : "";
         const blockBtn = u.is_admin ? "" : (u.blocked
@@ -2059,14 +2171,8 @@ Note: Sign in directly using your Login ID and Password.`;
       $("admTopSearches").innerHTML = (d.top_searches || []).map(s => `<span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200">${esc(s.term)} <b>×${s.count}</b></span>`).join("") || '<span class="text-slate-500">No searches recorded on this date</span>';
       $("admTopLinks").innerHTML = (d.top_links || []).map(l => `<div class="flex items-center justify-between gap-2 text-slate-300"><span class="truncate">${esc(l.item)}</span><b class="text-sky-400 shrink-0">×${l.count}</b></div>`).join("") || '<span class="text-slate-500">No links opened on this date</span>';
 
-      const actCls = a => a === "AI_FEEDBACK" ? "bg-violet-500/25 text-violet-200" : (a === "LINK_OPEN" ? "bg-sky-500/25 text-sky-200" : (a === "EXPORT" || a === "BRIEF_COPY" ? "bg-emerald-500/25 text-emerald-200" : (a === "LOGIN" || a === "SIGNUP" ? "bg-amber-500/25 text-amber-200" : "bg-slate-800 text-slate-300")));
-      $("admLogsBody").innerHTML = (d.logs || []).map(ev => `<tr class="hover:bg-slate-900/60 align-top">
-        <td class="py-2 px-3 whitespace-nowrap text-emerald-300 font-semibold">${esc(ev.time_ist)}</td>
-        <td class="py-2 px-3"><div class="font-semibold text-white">${esc(ev.name)}</div><div class="text-[10px] text-slate-400">${esc(ev.email)}</div></td>
-        <td class="py-2 px-2 whitespace-nowrap"><span class="px-2 py-0.5 rounded text-[10px] font-bold ${actCls(ev.action)}">${esc(ev.action)}</span>${ev.flagged ? ' <span class="text-amber-400 font-bold text-[10px]">⚠</span>' : ""}</td>
-        <td class="py-2 px-3 text-slate-200 break-words max-w-md">${esc(ev.detail)}</td>
-        <td class="py-2 px-3 text-[10px] text-slate-400 whitespace-nowrap">${esc(ev.device)}<br>${esc(ev.ip)}</td>
-      </tr>`).join("") || '<tr><td colspan="5" class="py-8 text-center text-slate-500">No activity found for the selected filter/date.</td></tr>';
+      admLastLogsList = d.logs || [];
+      renderAdminLogsTable(admLastLogsList);
     } catch (e) { showToast("Admin report load error: " + e.message, "amber"); }
   }
   async function adminUserAct(email, action) {
@@ -2185,11 +2291,11 @@ Note: Sign in directly using your Login ID and Password.`;
     const val = $("datePicker").value, today = latestPayload && latestPayload.today_date ? latestPayload.today_date : "";
     selectedDate = (val && val !== today) ? val : "";
     queueEvent("DATE_VIEW", selectedDate ? `Archive date: ${selectedDate}` : "Live today");
-    topNewsData = null; resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; updatePauseUI(); fetchFeed(true);
+    topNewsData = null; hotTopicsData = null; resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; updatePauseUI(); fetchFeed(true);
   }
   function resetToLive() {
     selectedDate = ""; $("datePicker").value = (latestPayload && latestPayload.today_date) || "";
-    topNewsData = null; resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; countdown = scanInterval || 30; updatePauseUI(); fetchFeed(true);
+    topNewsData = null; hotTopicsData = null; resetSubFiltersOnly(); firstLoad = true; seenIds.clear(); feedSig = ""; countdown = scanInterval || 30; updatePauseUI(); fetchFeed(true);
   }
   function resetSubFiltersOnly() { selectedAccount = null; selectedHandle = null; selectedDistrict = null; selectedDept = null; selectedLeaderId = null; }
 
@@ -2306,8 +2412,29 @@ Note: Sign in directly using your Login ID and Password.`;
     const recFilter = "eyJyZWNlbnRfcG9zdHM6MCI6IntcIm5hbWVcIjpcInJlY2VudF9wb3N0c1wiLFwiYXJnc1wiOlwiXCJ9In0%3D";
     if (a) a.href = "https://www.facebook.com/search/posts/?q=" + encodeURIComponent(fullQ) + "&filters=" + recFilter;
   }
-  async function runFbKeywordSearch(e) {
-    if (e) e.preventDefault();
+  function renderFbTrendingChips() {
+    const box = $("fbTrendingChips");
+    if (!box) return;
+    const list = (fbTrendingData && fbTrendingData.trending_keywords) || [];
+    box.innerHTML = list.map(t => `<button type="button" data-act="fbtrendchip" data-val="${esc(t.keyword)}" class="px-2 py-0.5 rounded-full bg-slate-900 hover:bg-fuchsia-600/30 border border-fuchsia-500/40 text-fuchsia-100 text-[10px] font-semibold transition">${esc(t.keyword)}${t.count > 0 ? ` <span class="text-amber-300 font-bold">(${t.count})</span>` : ""}</button>`).join("") || '<span class="text-[10px] text-slate-400">Loading trending FB topics...</span>';
+  }
+  async function loadFbTrending(force = false) {
+    if (!currentUser) return;
+    renderFbTrendingChips();
+    try {
+      const data = await api(`/api/fb/trending?force=${force}`);
+      fbTrendingData = data;
+      const have = new Set(allItems.map(x => x.id));
+      (data.items || []).forEach(it => { if (!have.has(it.id)) { have.add(it.id); allItems.unshift(it); } });
+      renderFbTrendingChips();
+      if (currentSource === "SOCIAL" && !fbSearchState) {
+        feedSig = "";
+        renderFeed();
+      }
+    } catch (e) {}
+  }
+  async function runFbKeywordSearch(e, appendPage = 1) {
+    if (e && e.preventDefault) e.preventDefault();
     if (!currentUser) return;
     const q = $("fbSearchInput").value.trim();
     if (q.length < 2) return showToast("Please enter at least 2 characters to search Facebook.", "amber");
@@ -2316,28 +2443,40 @@ Note: Sign in directly using your Login ID and Password.`;
     const rj = $("fbSearchRjOnly").checked;
     updateFbDirectLink();
     const btn = $("fbSearchBtn");
-    btn.disabled = true; btn.textContent = "Searching...";
+    btn.disabled = true; btn.textContent = appendPage > 1 ? "Loading more..." : "Searching...";
     try {
-      const data = await api(`/api/fb/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}&window=${encodeURIComponent(win)}&rajasthan_only=${rj}`);
-      fbSearchState = data;
+      const data = await api(`/api/fb/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}&window=${encodeURIComponent(win)}&rajasthan_only=${rj}&page=${appendPage}`);
+      if (appendPage > 1 && fbSearchState && fbSearchState.query === data.query) {
+        const seen = new Set((fbSearchState.items || []).map(x => x.id));
+        const merged = [...(fbSearchState.items || [])];
+        (data.items || []).forEach(it => { if (!seen.has(it.id)) { seen.add(it.id); merged.push(it); } });
+        fbSearchState = Object.assign({}, data, { items: merged, count: merged.length });
+      } else {
+        fbSearchState = data;
+      }
       if (data.fb_direct_url && $("fbDirectOpenBtn")) $("fbDirectOpenBtn").href = data.fb_direct_url;
-      // Merge newly found FB posts into allItems so clicking Sentiment Suggest works seamlessly
       const have = new Set(allItems.map(x => x.id));
       (data.items || []).forEach(it => { if (!have.has(it.id)) { have.add(it.id); allItems.unshift(it); } });
       const bar = $("fbSearchStatusBar"), txt = $("fbSearchStatusText");
       const engStr = (data.engines_used && data.engines_used.length) ? (" · Engine: " + data.engines_used.join(" + ")) : "";
       const hintStr = data.setup_hint ? (" · ⚠ " + data.setup_hint) : "";
       const dropStr = data.filtered_old > 0 ? ` (${data.filtered_old} outdated/undated filtered out)` : "";
-      txt.textContent = `FB Search "${data.query}" (${scope.toUpperCase()} · ${win}): ${data.count} verified post(s)${dropStr}${engStr}${hintStr}`;
+      txt.textContent = `FB Search "${data.query}" (${scope.toUpperCase()} · ${win}): ${fbSearchState.count} verified post(s)${dropStr}${engStr}${hintStr}`;
       bar.classList.remove("hidden");
       feedSig = "";
       renderFeed();
-      showToast(`Found ${data.count} verified Facebook post(s) for "${q}".`, data.count > 0 ? "emerald" : "sky");
+      if (appendPage === 1) {
+        showToast(`Found ${fbSearchState.count} verified Facebook post(s) for "${q}".`, fbSearchState.count > 0 ? "emerald" : "sky");
+      }
     } catch (err) {
       showToast("FB Search error: " + err.message, "amber");
     } finally {
       btn.disabled = false; btn.textContent = "🔎 Search FB";
     }
+  }
+  function loadMoreFbSearch() {
+    if (!fbSearchState || !fbSearchState.has_more) return;
+    runFbKeywordSearch(null, (fbSearchState.page || 1) + 1);
   }
   function clearFbKeywordSearch() {
     fbSearchState = null;
@@ -2520,6 +2659,39 @@ Note: Sign in directly using your Login ID and Password.`;
         break;
       }
       case "coadmremove": removeCoAdmin(v); break;
+      case "coadmshowpwd": {
+        coAdmPwdShown[v] = !coAdmPwdShown[v];
+        if (adminReportData && adminReportData.admins) renderCoAdmins(adminReportData.admins);
+        break;
+      }
+      case "deptshowpwd": {
+        deptPwdShown[v] = !deptPwdShown[v];
+        if (adminReportData && adminReportData.departments) renderAdminDepts(adminReportData.departments);
+        break;
+      }
+      case "deptcopypwd": {
+        const dObj = ((adminReportData && adminReportData.departments) || []).find(x => x.id === v);
+        if (dObj && dObj.password) {
+          showDeptHandover(dObj.name, dObj.id, dObj.password, dObj.max_users || 0);
+          copyDeptHandover();
+        }
+        break;
+      }
+      case "hottopicsearch": {
+        $("instantSearch").value = v;
+        $("clearSearchBtn").classList.remove("hidden");
+        setSource("SEARCH");
+        break;
+      }
+      case "hottopicgraph": {
+        runCustomGraph(v, "ALL");
+        break;
+      }
+      case "fbtrendchip": {
+        if ($("fbSearchInput")) $("fbSearchInput").value = v;
+        runFbKeywordSearch();
+        break;
+      }
             case "deptdisable": updateDeptAccount(v, "disable"); break;
       case "deptenable": updateDeptAccount(v, "enable"); break;
       case "deptkick": updateDeptAccount(v, "kick_all"); break;
@@ -2951,7 +3123,7 @@ Note: Sign in directly using your Login ID and Password.`;
   }
 
   function showView(name) {
-    ["feed", "accountsView", "handlesView", "leadersView", "topNewsView", "trendingView", "watchlistView", "liveTvWall"].forEach(id => $(id).classList.toggle("hidden", id !== name));
+    ["feed", "accountsView", "handlesView", "leadersView", "topNewsView", "hotTopicsView", "trendingView", "watchlistView", "liveTvWall"].forEach(id => $(id).classList.toggle("hidden", id !== name));
     if (name !== "feed") {
       $("searchHandlesBox").classList.add("hidden");
       $("socialFilterBar").classList.add("hidden");
@@ -3276,8 +3448,75 @@ Note: Sign in directly using your Login ID and Password.`;
     return `<span class="px-2 py-0.5 rounded border font-bold ${(b || SOURCE_BADGES.NEWS).cls}">${esc(b ? b.full : ((it.language || "").toUpperCase() + " NEWS"))}</span>`;
   }
 
+  async function loadHotTopics(force = false) {
+    if (!currentUser) return;
+    if (!hotTopicsData || force) {
+      $("hotTopicsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Analyzing full-day Rajasthan discussion volume across X, News, Papers, YouTube &amp; FB...</div>';
+    }
+    try {
+      const dateParam = selectedDate ? `&date=${encodeURIComponent(selectedDate)}` : "";
+      hotTopicsData = await api(`/api/hot-topics?force=${force}${dateParam}`);
+      renderHotTopics();
+    } catch (e) {
+      $("hotTopicsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Unable to load Hot Topics right now — click Refresh Hot Topics.</div>';
+    }
+  }
+  function renderHotTopics() {
+    if (!hotTopicsData) return;
+    const topics = hotTopicsData.topics || [];
+    $("hotTopicsMeta").textContent = `Updated: ${hotTopicsData.updated_at || ""} · Scanned ${hotTopicsData.scanned_items || 0} Rajasthan posts across all sources (${hotTopicsData.active_date || "Today"})`;
+    if (currentSource === "HOT_TOPICS") $("postCount").textContent = `${topics.length} hot topics`;
+    $("hotTopicsCloud").innerHTML = topics.map(t => {
+      const surge = t.is_surging ? ' <span class="text-rose-400 font-extrabold">🔥</span>' : "";
+      return `<button data-act="hottopicsearch" data-val="${esc(t.search_query)}" class="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-amber-500/20 border border-amber-500/40 text-xs text-amber-100 font-semibold transition">#${t.rank} ${esc(t.topic)} <span class="text-sky-300 font-extrabold">(${t.total_mentions})</span>${surge}</button>`;
+    }).join("") || '<span class="text-xs text-slate-500">Collecting today\'s Rajasthan discussions...</span>';
+
+    if (!topics.length) {
+      $("hotTopicsList").innerHTML = '<div class="glass rounded-xl p-10 text-center text-xs text-slate-400">No high-volume topics detected yet for this date. Click Refresh Hot Topics shortly.</div>';
+      return;
+    }
+    $("hotTopicsList").innerHTML = topics.map(t => {
+      const sentCls = t.sentiment === "negative" ? "bg-red-600 text-white" : (t.sentiment === "positive" ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-200");
+      const surgePill = t.is_surging ? `<span class="px-2 py-0.5 rounded-full bg-rose-600/30 border border-rose-400/60 text-rose-200 text-[10px] font-extrabold animate-pulse">🔥 SURGING (+${t.recent_3h} in 3h)</span>` : "";
+      const plats = (t.platforms || []).map(p => `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[10px] font-semibold">${esc(p)}</span>`).join(" ");
+      const samplesHtml = (t.samples || []).map(s => `<a data-open-meta="${esc('[HOT ' + t.topic + '] ' + s.author + ' | ' + s.url)}" href="${esc(safeUrl(s.url))}" target="_blank" rel="noopener noreferrer" class="block p-2 rounded-lg bg-slate-950/90 border border-slate-800 hover:border-amber-500/50 transition">
+        <div class="flex items-center justify-between text-[10px] mb-0.5"><span class="font-bold text-sky-300">${esc(s.source)} · ${esc(s.author)}</span><span class="text-slate-500">${esc(s.time_str)}</span></div>
+        <div class="text-[11px] text-slate-300 line-clamp-2 break-words">${esc(s.text)}</div>
+      </a>`).join("");
+      return `<article class="glass rounded-2xl p-4 border border-slate-700/80 hover:border-amber-400/60 transition space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 text-xs font-extrabold">#${t.rank}</span>
+            <h3 class="text-sm sm:text-base font-extrabold text-white">${esc(t.topic)}</h3>
+            <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold">${esc(t.kind)}</span>
+            <span class="px-2 py-0.5 rounded text-[10px] font-bold ${sentCls}">${esc((t.sentiment || "neutral").toUpperCase())}</span>
+            ${surgePill}
+          </div>
+          <div class="text-xs font-extrabold text-amber-300">${t.total_mentions} mentions · <span class="text-slate-300 font-normal">${t.unique_voices} voices</span></div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div class="flex flex-wrap items-center gap-1">${plats}</div>
+          <div class="flex items-center gap-2 font-bold">
+            <span class="text-emerald-400">+${t.positive} Pos</span>
+            <span class="text-red-400">-${t.negative} Neg</span>
+            <span class="text-slate-400">○${t.neutral} Neu</span>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2">${samplesHtml}</div>
+        <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px]">
+          <span class="text-slate-500">Latest mention: ${esc(t.latest_time)}</span>
+          <div class="flex items-center gap-1.5">
+            <button data-act="hottopicsearch" data-val="${esc(t.search_query)}" class="px-2.5 py-1 rounded-lg bg-sky-600/25 hover:bg-sky-600/40 border border-sky-400/50 text-sky-200 font-bold">All Posts →</button>
+            <button data-act="hottopicgraph" data-val="${esc(t.search_query)}" class="px-2.5 py-1 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/50 text-indigo-200 font-bold">📈 Plot Graph</button>
+          </div>
+        </div>
+      </article>`;
+    }).join("");
+  }
+
   function renderFeed(newIdSet = new Set()) {
     if (currentSource === "TOP_NEWS") { showView("topNewsView"); loadTopNews(false); return; }
+    if (currentSource === "HOT_TOPICS") { showView("hotTopicsView"); loadHotTopics(false); return; }
         if (currentSource === "TRENDING") { showView("trendingView"); renderTrending(); return; }
     if (currentSource === "WATCHLIST") { watchUnread = 0; updateWatchBadge(); showView("watchlistView"); loadWatchlist(false, false); return; }
     if (currentSource === "LEADERS") { showView("leadersView"); renderLeaders(); return; }
@@ -3333,7 +3572,14 @@ Note: Sign in directly using your Login ID and Password.`;
       return;
     }
 
-    const feedSourcePool = (currentSource === "SOCIAL" && fbSearchState && Array.isArray(fbSearchState.items)) ? fbSearchState.items : allItems;
+    if (currentSource === "SOCIAL" && !fbSearchState && !fbTrendingData) {
+      loadFbTrending(false);
+    }
+    const feedSourcePool = (currentSource === "SOCIAL")
+      ? ((fbSearchState && Array.isArray(fbSearchState.items))
+          ? fbSearchState.items
+          : ((fbTrendingData && Array.isArray(fbTrendingData.items) && fbTrendingData.items.length) ? fbTrendingData.items : allItems))
+      : allItems;
     const baseFiltered = feedSourcePool.filter(it => {
       if (currentSource === "X" && it.source !== "X") return false;
       if (currentSource === "NEWSPAPER" && it.source !== "NEWSPAPER") return false;
@@ -3425,10 +3671,23 @@ Note: Sign in directly using your Login ID and Password.`;
   function updateFeedPaginationUI() {
     const wrap = $("feedLoadMoreWrap"), btn = $("feedLoadMoreBtn"), info = $("feedPageInfo");
     if (!wrap || !btn || !info) return;
-    if (currentSource === "LIVE_TV" || currentSource === "LEADERS" || currentSource === "TRENDING" || currentSource === "TOP_NEWS" || currentSource === "WATCHLIST" || currentSource === "HANDLES" || currentSource === "ACCOUNTS") {
+    if (currentSource === "LIVE_TV" || currentSource === "LEADERS" || currentSource === "TRENDING" || currentSource === "TOP_NEWS" || currentSource === "HOT_TOPICS" || currentSource === "WATCHLIST" || currentSource === "HANDLES" || currentSource === "ACCOUNTS") {
       wrap.classList.add("hidden");
       return;
     }
+    if (currentSource === "SOCIAL") {
+      if (fbSearchState && fbSearchState.has_more) {
+        wrap.classList.remove("hidden");
+        btn.disabled = false;
+        btn.onclick = loadMoreFbSearch;
+        btn.textContent = "Load More FB Results ↓";
+        info.textContent = `Showing ${fbSearchState.count} verified Facebook posts for "${fbSearchState.query}" (Page ${fbSearchState.page || 1})`;
+      } else {
+        wrap.classList.add("hidden");
+      }
+      return;
+    }
+    btn.onclick = loadMoreFeed;
     if (feedHasMore && feedTotalItems > allItems.length) {
       wrap.classList.remove("hidden");
       btn.disabled = feedLoadingMore;
