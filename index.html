@@ -56,6 +56,26 @@
     .field { background: #020617; border: 1px solid #334155; border-radius: .5rem; padding: .48rem .7rem; font-size: .78rem; color: #fff; width: 100%; }
     .field:focus { outline: none; border-color: #38bdf8; }
     .chip-toggle { transition: all 0.15s ease; }
+    @keyframes fbPopIn {
+      0% { opacity: 0; transform: translate(-50%, -18px) scale(0.92); }
+      100% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    }
+    .fb-pop-anim { animation: fbPopIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    @keyframes cardFlashPos {
+      0% { box-shadow: 0 0 0 3px #10b981, 0 0 28px rgba(16,185,129,0.65); background: rgba(6,78,59,0.72); transform: scale(1.015); }
+      100% { box-shadow: 0 8px 28px -12px rgba(0,0,0,0.65); transform: scale(1); }
+    }
+    @keyframes cardFlashNeg {
+      0% { box-shadow: 0 0 0 3px #ef4444, 0 0 28px rgba(239,68,68,0.65); background: rgba(127,29,29,0.72); transform: scale(1.015); }
+      100% { box-shadow: 0 8px 28px -12px rgba(0,0,0,0.65); transform: scale(1); }
+    }
+    @keyframes cardFlashNeu {
+      0% { box-shadow: 0 0 0 3px #94a3b8, 0 0 24px rgba(148,163,184,0.55); background: rgba(51,65,85,0.65); transform: scale(1.012); }
+      100% { box-shadow: 0 8px 28px -12px rgba(0,0,0,0.65); transform: scale(1); }
+    }
+    .card-flash-pos { animation: cardFlashPos 1.6s ease-out; }
+    .card-flash-neg { animation: cardFlashNeg 1.6s ease-out; }
+    .card-flash-neu { animation: cardFlashNeu 1.6s ease-out; }
   </style>
 </head>
 <body class="min-h-screen">
@@ -151,6 +171,15 @@
 
   <!-- TOAST -->
   <div id="toast" class="fixed bottom-5 right-5 z-[70] hidden max-w-md px-4 py-2.5 rounded-xl bg-slate-900/95 border border-sky-500/60 text-xs text-slate-100 shadow-2xl backdrop-blur"></div>
+
+  <!-- SENTIMENT SUGGESTION CONFIRMATION POPUP -->
+  <div id="feedbackPopup" onclick="this.classList.add('hidden')" class="fixed top-5 left-1/2 -translate-x-1/2 z-[80] hidden cursor-pointer max-w-md w-[92vw] sm:w-auto px-5 py-3 rounded-2xl border-2 shadow-2xl backdrop-blur-md flex items-center gap-3">
+    <span id="fbPopIcon" class="text-xl leading-none shrink-0">✅</span>
+    <div class="min-w-0">
+      <div id="fbPopTitle" class="text-sm font-extrabold tracking-wide leading-tight"></div>
+      <div id="fbPopSub" class="text-[11px] opacity-90 mt-0.5 leading-snug"></div>
+    </div>
+  </div>
 
   <!-- HEADER -->
   <header id="topHeader" class="sticky top-0 z-30 bg-[#070d1b]/95 backdrop-blur-md border-b border-slate-800/90 px-4 py-2.5">
@@ -909,6 +938,15 @@
 
         <!-- View 5: Shared Department Accounts + Super Admin Co-Admin Manager -->
         <div id="admDeptPane" class="hidden space-y-3">
+          <!-- CO-ADMIN OWN CREDENTIALS CARD (Visible to Co-Admins) -->
+          <div id="coAdminSelfBox" class="hidden bg-indigo-950/30 border border-indigo-500/45 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div>
+              <div class="font-extrabold text-indigo-300 uppercase tracking-wide text-[11px]">🛡 My Co-Admin Login Credentials</div>
+              <div id="coAdminSelfInfo" class="text-[11px] text-slate-300 mt-0.5"></div>
+            </div>
+            <div id="coAdminSelfPwdSlot" class="flex items-center gap-1.5"></div>
+          </div>
+
           <!-- SUPER ADMIN ONLY: LOGIN ACCESS CONTROL & CO-ADMIN MANAGER -->
           <div id="superAdminPanelBox" class="hidden bg-rose-950/20 border border-rose-500/45 rounded-xl p-3.5 space-y-3">
             <!-- Super Admin OTP Login Toggle -->
@@ -1136,7 +1174,8 @@
   let uiHidden = JSON.parse(localStorage.getItem("ciuwatch_ui_hidden") || "{}") || {};
   let currentUser = null, isBooted = false, adminTab = "users", adminReportData = null, xPoolData = null, xPoolFetchedAt = 0;
   let trendingData = null, topNewsData = null, hotTopicsData = null, fbTrendingData = null, gsheetData = null, watchHandles = [], watchSelected = "", watchItems = [], watchSeenIds = new Set(), watchInitDone = false;
-  let admLogsLimit = 800, admLastLogsList = [], deptPwdShown = {}, coAdmPwdShown = {};
+  let admLogsLimit = 800, admLastLogsList = [], deptPwdShown = {}, coAdmPwdShown = {}, userPwdShown = {};
+  let latestAdminDepts = [], latestCoAdmins = [], latestAdminUsers = [], fbPopupTimer = null;
   let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
   let currentSource = "SEARCH", socialSubFilter = "ALL", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
@@ -1704,11 +1743,32 @@ Note: Sign in directly using your Login ID and Password.`;
   }
   function renderCoAdmins(adminsList) {
     const box = $("superAdminPanelBox"), listEl = $("coAdminsList");
-    if (!box || !listEl) return;
+    const selfBox = $("coAdminSelfBox"), selfInfo = $("coAdminSelfInfo"), selfSlot = $("coAdminSelfPwdSlot");
+    const rows = Array.isArray(adminsList) ? adminsList : [];
+    latestCoAdmins = rows;
     const isSuper = Boolean(currentUser && currentUser.is_super_admin);
+
+    // Co-Admin own password box (when signed in as Co-Admin, not Super Admin)
+    if (selfBox && selfInfo && selfSlot) {
+      const showSelf = Boolean(currentUser && currentUser.is_admin && !isSuper);
+      selfBox.classList.toggle("hidden", !showSelf);
+      if (showSelf) {
+        const meRow = rows.find(x => x.is_self || (x.email || "").toLowerCase() === (currentUser.email || "").toLowerCase());
+        selfInfo.innerHTML = `Email: <b class="text-sky-300">${esc(currentUser.email)}</b>${meRow && meRow.password_source === "default_admin" ? ' <span class="text-slate-400">(Default Admin Password)</span>' : ""}`;
+        if (meRow && meRow.password) {
+          const shown = Boolean(coAdmPwdShown[meRow.email]);
+          selfSlot.innerHTML = `<span class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] ${shown ? "text-emerald-300 font-bold" : "text-slate-400"}">${shown ? esc(meRow.password) : "••••••••"}</span>
+            <button data-act="coadmshowpwd" data-val="${esc(meRow.email)}" title="Show/Hide My Password" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 font-bold">${shown ? "🙈 Hide" : "👁 View"}</button>
+            <button data-act="coadmcopypwd" data-val="${esc(meRow.email)}" title="Copy Password" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 font-bold">📋 Copy</button>`;
+        } else {
+          selfSlot.innerHTML = '<span class="text-[10px] text-amber-300">Ask Super Admin to click 🔑 Set Pass once to make it viewable here</span>';
+        }
+      }
+    }
+
+    if (!box || !listEl) return;
     box.classList.toggle("hidden", !isSuper);
     if (!isSuper) return;
-    const rows = Array.isArray(adminsList) ? adminsList : [];
     listEl.innerHTML = rows.map(a => {
       const badge = a.is_super_admin
         ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 text-[9px] font-extrabold">👑 MAIN SUPER ADMIN</span>'
@@ -1716,13 +1776,38 @@ Note: Sign in directly using your Login ID and Password.`;
       const remBtn = a.removable
         ? `<button data-act="coadmremove" data-val="${esc(a.email)}" title="Remove Admin access" class="ml-1 text-red-300 hover:text-white font-extrabold text-[10px]">✕</button>`
         : "";
+      const shown = Boolean(coAdmPwdShown[a.email]);
+      const pwdTag = a.password_source === "default_admin" ? " (Admin)" : "";
       const pwdView = a.password
-        ? `<button data-act="coadmshowpwd" data-val="${esc(a.email)}" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-amber-300 text-[9px] font-mono">${coAdmPwdShown[a.email] ? esc(a.password) : "🔑 Pass"}</button>`
-        : (a.has_own_password ? ' <span class="text-emerald-400 text-[9px]" title="Custom Password Set">🔑</span>' : "");
-      return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-100">
-        ${badge} <b>${esc(a.name)}</b> <span class="text-sky-300 text-[10px]">(${esc(a.email)})</span>${pwdView}${remBtn}
+        ? `<span class="inline-flex items-center gap-1 ml-1 pl-1.5 border-l border-slate-700">
+            <span class="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-[10px] ${shown ? "text-emerald-300 font-bold" : "text-slate-400"}">${shown ? esc(a.password) : "••••••••"}</span>
+            <button data-act="coadmshowpwd" data-val="${esc(a.email)}" title="Show/Hide Password${pwdTag}" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 text-[10px] font-bold">${shown ? "🙈" : "👁"}</button>
+            <button data-act="coadmcopypwd" data-val="${esc(a.email)}" title="Copy Email & Password" class="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">📋</button>
+          </span>`
+        : "";
+      const resetBtn = !a.is_super_admin
+        ? `<button data-act="coadmsetpwd" data-val="${esc(a.email)}" title="Set or Reset Co-Admin Password" class="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[9px] font-bold">🔑 ${a.password ? "Reset" : "Set Pass"}</button>`
+        : "";
+      return `<span class="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-100">
+        ${badge} <b>${esc(a.name)}</b> <span class="text-sky-300 text-[10px]">(${esc(a.email)})</span>${pwdView}${resetBtn}${remBtn}
       </span>`;
     }).join("");
+  }
+  async function setCoAdminPassword(email) {
+    if (!currentUser || !currentUser.is_super_admin) return;
+    const np = prompt(`Set new direct password for Co-Admin '${email}' (min 6 characters):`);
+    if (np === null) return;
+    if (np.trim().length < 6) return showToast("Password must be at least 6 characters long.", "amber");
+    try {
+      const r = await api("/api/admin/admins/password", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: np.trim() })
+      });
+      coAdmPwdShown[email] = true;
+      renderCoAdmins(r.admins || []);
+      showToast(`Password updated for Co-Admin ${email}!`, "emerald");
+      loadAdminReport();
+    } catch (e) { showToast("Password update fail: " + e.message, "amber"); }
   }
   async function addCoAdmin() {
     if (!currentUser || !currentUser.is_super_admin) return;
@@ -1759,6 +1844,7 @@ Note: Sign in directly using your Login ID and Password.`;
   }
   function renderAdminDepts(list, adminPwdReady = null) {
     const rows = Array.isArray(list) ? list : [];
+    latestAdminDepts = rows;
     $("admDeptPill").textContent = rows.filter(x => !x.disabled).length;
     if (adminPwdReady !== null) {
       const p = $("admPwdStatusPill");
@@ -2133,40 +2219,8 @@ Note: Sign in directly using your Login ID and Password.`;
       $("admUserSelect").innerHTML = '<option value="">All Users</option>' + (d.users || []).map(u => `<option value="${esc(u.email)}">${esc(u.name)} (${esc(u.email)})</option>`).join("");
       $("admUserSelect").value = prevEm;
 
-      $("admUsersBody").innerHTML = (d.users || []).map(u => {
-        const stBadge = u.blocked
-          ? '<span class="px-2 py-0.5 rounded bg-red-600/30 border border-red-500/50 text-red-200 font-bold text-[10px]">BLOCKED</span>'
-          : u.online
-            ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>ONLINE</span>'
-            : '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">OFFLINE</span>';
-        const roleTag = u.is_super_admin
-          ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 text-[9px] font-extrabold">👑 SUPER ADMIN</span>'
-          : (u.is_admin
-              ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">🛡 CO-ADMIN</span>'
-              : (u.is_shared_dept
-                  ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[9px] font-bold">🏢 DEPT${u.active_sessions > 0 ? " · " + u.active_sessions + " live" : ""}${(u.active_operators && u.active_operators.length) ? " (" + esc(u.active_operators.join(", ")) + ")" : ""}</span>`
-                  : (u.role ? `<span class="ml-1 text-[10px] text-slate-400">· ${esc(u.role)}</span>` : "")));
-        const confPill = u.ai_conflicts > 0 ? `<div class="text-[9px] text-amber-400 font-bold">⚠ ${u.ai_conflicts} flag</div>` : "";
-        const blockBtn = u.is_admin ? "" : (u.blocked
-          ? `<button data-act="admunblock" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">Unblock</button>`
-          : `<button data-act="admblock" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300 text-[10px] font-bold">Block</button>`);
-        return `<tr class="hover:bg-slate-900/70 align-top">
-          <td class="py-2.5 px-3"><div class="font-bold text-white">${esc(u.name)}${roleTag}</div><div class="text-[10px] text-sky-400">${esc(u.email)}</div><div class="text-[9px] text-slate-500">Joined: ${esc(u.created_at)}</div></td>
-          <td class="py-2.5 px-2 text-center">${stBadge}</td>
-          <td class="py-2.5 px-2 text-center"><div class="font-extrabold text-white">${u.active_mins_day}m</div><div class="text-[9px] text-slate-500">Tot: ${u.total_active_mins}m</div></td>
-          <td class="py-2.5 px-2 text-center font-bold text-slate-200">${u.login_count}</td>
-          <td class="py-2.5 px-2 text-center font-bold text-amber-300">${u.searches_total}</td>
-          <td class="py-2.5 px-2 text-center font-bold text-sky-300">${u.links_total}</td>
-          <td class="py-2.5 px-2 text-center font-bold text-violet-300">${u.ai_marks_total}${confPill}</td>
-          <td class="py-2.5 px-2 text-center font-bold text-emerald-300">${u.exports_total}</td>
-          <td class="py-2.5 px-3 text-[10px]"><div class="text-slate-200">${esc(u.last_active)}</div><div class="text-slate-400">${esc(u.last_device)} · ${esc(u.last_ip)}</div></td>
-          <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
-            <button data-act="admtimeline" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-sky-600/25 border border-sky-500/40 text-sky-200 text-[10px] font-bold">Log</button>
-            <button data-act="admkick" data-val="${esc(u.email)}" title="Force Logout" class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">Kick</button>
-            ${blockBtn}
-          </td>
-        </tr>`;
-      }).join("") || '<tr><td colspan="10" class="py-8 text-center text-slate-500">No registered users yet.</td></tr>';
+      latestAdminUsers = d.users || [];
+      renderAdminUsersTable(latestAdminUsers);
 
       $("admTopSearches").innerHTML = (d.top_searches || []).map(s => `<span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200">${esc(s.term)} <b>×${s.count}</b></span>`).join("") || '<span class="text-slate-500">No searches recorded on this date</span>';
       $("admTopLinks").innerHTML = (d.top_links || []).map(l => `<div class="flex items-center justify-between gap-2 text-slate-300"><span class="truncate">${esc(l.item)}</span><b class="text-sky-400 shrink-0">×${l.count}</b></div>`).join("") || '<span class="text-slate-500">No links opened on this date</span>';
@@ -2174,6 +2228,52 @@ Note: Sign in directly using your Login ID and Password.`;
       admLastLogsList = d.logs || [];
       renderAdminLogsTable(admLastLogsList);
     } catch (e) { showToast("Admin report load error: " + e.message, "amber"); }
+  }
+  function renderAdminUsersTable(list) {
+    const rows = Array.isArray(list) ? list : [];
+    latestAdminUsers = rows;
+    $("admUsersBody").innerHTML = rows.map(u => {
+      const stBadge = u.blocked
+        ? '<span class="px-2 py-0.5 rounded bg-red-600/30 border border-red-500/50 text-red-200 font-bold text-[10px]">BLOCKED</span>'
+        : u.online
+          ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>ONLINE</span>'
+          : '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">OFFLINE</span>';
+      const roleTag = u.is_super_admin
+        ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 text-[9px] font-extrabold">👑 SUPER ADMIN</span>'
+        : (u.is_admin
+            ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-bold">🛡 CO-ADMIN</span>'
+            : (u.is_shared_dept
+                ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[9px] font-bold">🏢 DEPT${u.active_sessions > 0 ? " · " + u.active_sessions + " live" : ""}${(u.active_operators && u.active_operators.length) ? " (" + esc(u.active_operators.join(", ")) + ")" : ""}</span>`
+                : (u.role ? `<span class="ml-1 text-[10px] text-slate-400">· ${esc(u.role)}</span>` : "")));
+      const shown = Boolean(userPwdShown[u.email]);
+      const pwdInline = u.assigned_password
+        ? `<div class="mt-1 inline-flex items-center gap-1 font-mono text-[10px]">
+            <span class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 ${shown ? "text-emerald-300 font-bold" : "text-slate-400"}">${shown ? esc(u.assigned_password) : "🔑 ••••••••"}</span>
+            <button data-act="usershowpwd" data-val="${esc(u.email)}" title="Show/Hide Password" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 text-[9px] font-bold">${shown ? "🙈" : "👁"}</button>
+            <button data-act="usercopypwd" data-val="${esc(u.email)}" title="Copy Password" class="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">📋</button>
+          </div>`
+        : "";
+      const confPill = u.ai_conflicts > 0 ? `<div class="text-[9px] text-amber-400 font-bold">⚠ ${u.ai_conflicts} flag</div>` : "";
+      const blockBtn = u.is_admin ? "" : (u.blocked
+        ? `<button data-act="admunblock" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">Unblock</button>`
+        : `<button data-act="admblock" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-red-600/25 border border-red-500/40 text-red-300 text-[10px] font-bold">Block</button>`);
+      return `<tr class="hover:bg-slate-900/70 align-top">
+        <td class="py-2.5 px-3"><div class="font-bold text-white">${esc(u.name)}${roleTag}</div><div class="text-[10px] text-sky-400">${esc(u.email)}</div>${pwdInline}<div class="text-[9px] text-slate-500 mt-0.5">Joined: ${esc(u.created_at)}</div></td>
+        <td class="py-2.5 px-2 text-center">${stBadge}</td>
+        <td class="py-2.5 px-2 text-center"><div class="font-extrabold text-white">${u.active_mins_day}m</div><div class="text-[9px] text-slate-500">Tot: ${u.total_active_mins}m</div></td>
+        <td class="py-2.5 px-2 text-center font-bold text-slate-200">${u.login_count}</td>
+        <td class="py-2.5 px-2 text-center font-bold text-amber-300">${u.searches_total}</td>
+        <td class="py-2.5 px-2 text-center font-bold text-sky-300">${u.links_total}</td>
+        <td class="py-2.5 px-2 text-center font-bold text-violet-300">${u.ai_marks_total}${confPill}</td>
+        <td class="py-2.5 px-2 text-center font-bold text-emerald-300">${u.exports_total}</td>
+        <td class="py-2.5 px-3 text-[10px]"><div class="text-slate-200">${esc(u.last_active)}</div><div class="text-slate-400">${esc(u.last_device)} · ${esc(u.last_ip)}</div></td>
+        <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
+          <button data-act="admtimeline" data-val="${esc(u.email)}" class="px-2 py-0.5 rounded bg-sky-600/25 border border-sky-500/40 text-sky-200 text-[10px] font-bold">Log</button>
+          <button data-act="admkick" data-val="${esc(u.email)}" title="Force Logout" class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">Kick</button>
+          ${blockBtn}
+        </td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="10" class="py-8 text-center text-slate-500">No registered users yet.</td></tr>';
   }
   async function adminUserAct(email, action) {
     if (action === "block" && !confirm(`Block ${email}? They will be signed out immediately.`)) return;
@@ -2514,9 +2614,65 @@ Note: Sign in directly using your Login ID and Password.`;
     syncSentButtons(); feedSig = ""; renderRadars(); renderFeed();
   }
 
-  // ---------- self-learning feedback ----------
-  async function sendFeedback(itemId, target, confirmOverride = false) {
-    const it = allItems.find(x => x.id === itemId);
+  // ---------- self-learning feedback (Instant Color + Prominent Popup) ----------
+  function showFeedbackPopup(target, message, flagged = false) {
+    const pop = $("feedbackPopup"), ic = $("fbPopIcon"), ttl = $("fbPopTitle"), sub = $("fbPopSub");
+    if (!pop) return;
+    let cls = "bg-slate-800/95 border-slate-400 text-white shadow-slate-500/30";
+    let icon = "⚪", heading = "Marked as NEUTRAL";
+    if (flagged) {
+      cls = "bg-amber-500/95 border-amber-200 text-slate-950 shadow-amber-500/40";
+      icon = "⚠"; heading = `Overridden to ${String(target || "").toUpperCase()}`;
+    } else if (target === "positive") {
+      cls = "bg-emerald-600/95 border-emerald-300 text-white shadow-emerald-500/50";
+      icon = "✅"; heading = "Marked as POSITIVE!";
+    } else if (target === "negative") {
+      cls = "bg-red-600/95 border-red-300 text-white shadow-red-500/50";
+      icon = "🔴"; heading = "Marked as NEGATIVE!";
+    }
+    ic.textContent = icon;
+    ttl.textContent = heading;
+    sub.textContent = message || "Sentiment updated and AI learning saved.";
+    pop.className = "fixed top-5 left-1/2 -translate-x-1/2 z-[80] cursor-pointer max-w-md w-[92vw] sm:w-auto px-5 py-3 rounded-2xl border-2 shadow-2xl backdrop-blur-md flex items-center gap-3 fb-pop-anim " + cls;
+    clearTimeout(fbPopupTimer);
+    fbPopupTimer = setTimeout(() => pop.classList.add("hidden"), 3400);
+  }
+  function _applyLocalSentimentUpdate(itemId, target, flagged) {
+    const risk = target === "negative" ? "ALERT" : (target === "positive" ? "POSITIVE" : "INFO");
+    const lists = [allItems, watchItems];
+    if (fbSearchState && Array.isArray(fbSearchState.items)) lists.push(fbSearchState.items);
+    if (fbTrendingData && Array.isArray(fbTrendingData.items)) lists.push(fbTrendingData.items);
+    lists.forEach(arr => {
+      (arr || []).forEach(x => {
+        if (x && x.id === itemId) {
+          x.sentiment = target;
+          x.risk = risk;
+          x.user_corrected = true;
+          x.flagged_conflict = Boolean(flagged);
+          x.confidence = flagged ? 65 : 99;
+          x.sentiment_reason = flagged ? "User override (⚠ conflict)" : "User trained";
+        }
+      });
+    });
+  }
+  function _flashSentimentCard(itemId, target) {
+    const cls = target === "positive" ? "card-flash-pos" : (target === "negative" ? "card-flash-neg" : "card-flash-neu");
+    document.querySelectorAll(`[data-card-id="${CSS.escape(itemId)}"]`).forEach(card => {
+      card.classList.remove("card-flash-pos", "card-flash-neg", "card-flash-neu");
+      void card.offsetWidth;
+      card.classList.add(cls);
+    });
+  }
+  async function sendFeedback(itemId, target, confirmOverride = false, btnEl = null) {
+    const it = allItems.find(x => x.id === itemId) || watchItems.find(x => x.id === itemId) || ((fbSearchState && fbSearchState.items) || []).find(x => x.id === itemId);
+    const oldBtnHtml = btnEl ? btnEl.innerHTML : "";
+    const oldBtnCls = btnEl ? btnEl.className : "";
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.innerHTML = "⏳";
+      const pressCls = target === "positive" ? "bg-emerald-500 border-emerald-200 text-slate-950 scale-110" : (target === "negative" ? "bg-red-500 border-red-200 text-white scale-110" : "bg-slate-400 border-slate-200 text-slate-950 scale-110");
+      btnEl.className = "px-2 py-0.5 rounded text-[9px] font-extrabold border shadow-md transition transform " + pressCls;
+    }
     try {
       const res = await api("/api/feedback", {
         method: "POST",
@@ -2527,15 +2683,25 @@ Note: Sign in directly using your Login ID and Password.`;
         })
       });
       if (res.requires_confirm) {
+        if (btnEl) { btnEl.disabled = false; btnEl.innerHTML = oldBtnHtml; btnEl.className = oldBtnCls; }
         pendingFeedback = { itemId, target };
         $("conflictMsg").textContent = res.message;
         $("conflictSnippet").textContent = it ? it.text.slice(0, 220) : "";
         $("conflictModal").classList.remove("hidden");
         return;
       }
-      showToast(res.message, res.flagged ? "amber" : "emerald");
+      _applyLocalSentimentUpdate(itemId, target, res.flagged);
+      showFeedbackPopup(target, res.message, Boolean(res.flagged));
+      playBeep(target === "negative");
+      feedSig = "";
+      if (currentSource === "WATCHLIST") renderWatchFeed(null);
+      else renderFeed();
+      setTimeout(() => _flashSentimentCard(itemId, target), 30);
       fetchFeed(false);
-    } catch (e) { showToast("Update fail: " + e.message, "amber"); }
+    } catch (e) {
+      if (btnEl) { btnEl.disabled = false; btnEl.innerHTML = oldBtnHtml; btnEl.className = oldBtnCls; }
+      showToast("Update fail: " + e.message, "amber");
+    }
   }
   function confirmConflictFeedback() {
     if (!pendingFeedback) return;
@@ -2640,7 +2806,7 @@ Note: Sign in directly using your Login ID and Password.`;
       case "leaderchart": queueEvent("LEADER_VIEW", "Graph: " + v); selectLeaderChart(v); break;
       case "leadertweets": queueEvent("LEADER_VIEW", "Tweets: " + v); selectedLeaderId = v; selectedHandle = null; selectedAccount = null; feedSig = ""; renderRadars(); setSource("X"); break;
       case "leaderquick": queueEvent("LEADER_VIEW", "Quick: " + v); leaderChartFocusId = v; setSource("LEADERS"); break;
-      case "reclass": sendFeedback(el.dataset.id, v, false); break;
+      case "reclass": sendFeedback(el.dataset.id, v, false, el); break;
       case "deltoken": api("/api/learning/" + encodeURIComponent(v), { method: "DELETE" }).then(() => { openBrainModal(); fetchFeed(false); }); break;
       case "delmanual": if (confirm("Delete this post?")) api("/api/manual/" + encodeURIComponent(v), { method: "DELETE" }).then(() => fetchFeed(true)); break;
       case "playtv": playTv(+v); break;
@@ -2661,19 +2827,45 @@ Note: Sign in directly using your Login ID and Password.`;
       case "coadmremove": removeCoAdmin(v); break;
       case "coadmshowpwd": {
         coAdmPwdShown[v] = !coAdmPwdShown[v];
-        if (adminReportData && adminReportData.admins) renderCoAdmins(adminReportData.admins);
+        renderCoAdmins(latestCoAdmins.length ? latestCoAdmins : ((adminReportData && adminReportData.admins) || []));
         break;
       }
+      case "coadmcopypwd": {
+        const listA = latestCoAdmins.length ? latestCoAdmins : ((adminReportData && adminReportData.admins) || []);
+        const aObj = listA.find(x => x.email === v);
+        if (aObj && aObj.password && navigator.clipboard) {
+          const msg = `CIU Watch Admin Login
+Portal: ${window.location.origin}
+Email: ${aObj.email}
+Password: ${aObj.password}`;
+          navigator.clipboard.writeText(msg).then(() => showToast(`Copied login credentials for ${aObj.email}!`, "emerald"));
+        }
+        break;
+      }
+      case "coadmsetpwd": setCoAdminPassword(v); break;
       case "deptshowpwd": {
         deptPwdShown[v] = !deptPwdShown[v];
-        if (adminReportData && adminReportData.departments) renderAdminDepts(adminReportData.departments);
+        renderAdminDepts(latestAdminDepts.length ? latestAdminDepts : ((adminReportData && adminReportData.departments) || []));
         break;
       }
       case "deptcopypwd": {
-        const dObj = ((adminReportData && adminReportData.departments) || []).find(x => x.id === v);
+        const listD = latestAdminDepts.length ? latestAdminDepts : ((adminReportData && adminReportData.departments) || []);
+        const dObj = listD.find(x => x.id === v);
         if (dObj && dObj.password) {
           showDeptHandover(dObj.name, dObj.id, dObj.password, dObj.max_users || 0);
           copyDeptHandover();
+        }
+        break;
+      }
+      case "usershowpwd": {
+        userPwdShown[v] = !userPwdShown[v];
+        renderAdminUsersTable(latestAdminUsers);
+        break;
+      }
+      case "usercopypwd": {
+        const uObj = latestAdminUsers.find(x => x.email === v);
+        if (uObj && uObj.assigned_password && navigator.clipboard) {
+          navigator.clipboard.writeText(uObj.assigned_password).then(() => showToast(`Copied password for ${uObj.email}!`, "emerald"));
         }
         break;
       }
@@ -3407,10 +3599,13 @@ Note: Sign in directly using your Login ID and Password.`;
       const sent = it.sentiment === "negative" ? '<span class="px-2 py-0.5 rounded bg-red-600 text-white font-bold">NEGATIVE</span>'
         : it.sentiment === "positive" ? '<span class="px-2 py-0.5 rounded bg-emerald-600/90 text-white font-bold">POSITIVE</span>'
         : '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 font-bold">NEUTRAL</span>';
-      const border = isNew ? "border-cyan-400 ring-2 ring-cyan-400/50" : (it.sentiment === "negative" ? "border-red-500/55" : it.sentiment === "positive" ? "border-emerald-500/50" : "border-slate-800");
+      const border = isNew ? "border-cyan-400 ring-2 ring-cyan-400/50" : (it.sentiment === "negative" ? (it.user_corrected ? "border-red-400 ring-1 ring-red-500/45 bg-red-950/25" : "border-red-500/55") : it.sentiment === "positive" ? (it.user_corrected ? "border-emerald-400 ring-1 ring-emerald-500/45 bg-emerald-950/25" : "border-emerald-500/50") : "border-slate-800");
       const openMeta = `[WATCH] ${it.handle || it.author} | ${it.url}`;
-      const rBtn = (mode, lbl, activeCls) => `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" class="px-1.5 py-0.5 rounded text-[9px] font-bold border transition ${it.sentiment === mode ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white"}">${lbl}</button>`;
-      return `<article class="glass rounded-xl p-4 border ${border} hover:border-cyan-400/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
+      const rBtn = (mode, lbl, activeCls) => {
+        const isOn = it.sentiment === mode;
+        return `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" class="px-2 py-0.5 rounded text-[9px] font-bold border transition active:scale-95 ${isOn ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500"}">${isOn ? "✓ " + lbl : lbl}</button>`;
+      };
+      return `<article data-card-id="${esc(it.id)}" class="glass rounded-xl p-4 border ${border} hover:border-cyan-400/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
         <div>
           <div class="flex items-center justify-between gap-2 text-[10px] mb-2">
             <div class="flex items-center gap-1 flex-wrap"><span class="px-2 py-0.5 rounded border font-bold bg-cyan-500/20 text-cyan-200 border-cyan-400/40">🎯 WATCH</span> ${sent} ${isNew ? '<span class="px-2 py-0.5 rounded bg-rose-500 text-white font-extrabold animate-pulse">LIVE NEW</span>' : ""}</div>
@@ -3423,9 +3618,9 @@ Note: Sign in directly using your Login ID and Password.`;
           <div class="flex items-center justify-between gap-2 text-[10px]">
             <div class="flex items-center gap-1">
               <span class="text-slate-500 mr-0.5">Suggest:</span>
-              ${rBtn("positive", "+Pos", "bg-emerald-600/30 border-emerald-500 text-emerald-200")}
-              ${rBtn("negative", "-Neg", "bg-red-600/30 border-red-500 text-red-200")}
-              ${rBtn("neutral", "○Neu", "bg-slate-600/50 border-slate-400 text-white")}
+              ${rBtn("positive", "+Pos", "bg-emerald-500 border-emerald-300 text-slate-950 font-extrabold shadow-sm shadow-emerald-500/40")}
+              ${rBtn("negative", "-Neg", "bg-red-500 border-red-300 text-white font-extrabold shadow-sm shadow-red-500/40")}
+              ${rBtn("neutral", "○Neu", "bg-slate-400 border-slate-200 text-slate-950 font-extrabold shadow-sm")}
             </div>
             <span class="text-slate-500">${esc(it.date_label)} ${esc(it.time_str)}</span>
           </div>
@@ -3622,7 +3817,7 @@ Note: Sign in directly using your Login ID and Password.`;
         : it.sentiment === "positive" ? '<span class="px-2 py-0.5 rounded bg-emerald-600/90 text-white font-bold">POSITIVE</span>'
         : '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 font-bold">NEUTRAL</span>';
       const nb = isNew ? '<span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold animate-pulse">NEW</span>' : "";
-      const border = it.sentiment === "negative" ? "border-red-500/55" : it.sentiment === "positive" ? "border-emerald-500/50" : "border-slate-800";
+      const border = it.sentiment === "negative" ? (it.user_corrected ? "border-red-400 ring-1 ring-red-500/45 bg-red-950/25" : "border-red-500/55") : it.sentiment === "positive" ? (it.user_corrected ? "border-emerald-400 ring-1 ring-emerald-500/45 bg-emerald-950/25" : "border-emerald-500/50") : (it.user_corrected ? "border-slate-400 ring-1 ring-slate-400/40" : "border-slate-800");
       const eng = (it.source === "X" || it.source === "FACEBOOK" || it.source === "INSTAGRAM") ? `❤ ${it.likes} &nbsp; 🔁 ${it.retweets}` : esc(it.department);
       const del = it.manual ? `<button data-act="delmanual" data-val="${esc(it.id)}" class="ml-2 text-slate-500 hover:text-red-400" title="Remove">🗑</button>` : "";
       const trainTag = it.user_corrected ? (it.flagged_conflict ? '<span class="text-[9px] text-amber-300 font-bold">⚠ Override</span>' : '<span class="text-[9px] text-violet-300 font-bold">🧠 Learned</span>') : "";
@@ -3637,10 +3832,10 @@ Note: Sign in directly using your Login ID and Password.`;
 
       const rBtn = (mode, label, activeCls) => {
         const isOn = it.sentiment === mode;
-        return `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" title="Suggest sentiment to AI: ${mode}" class="px-1.5 py-0.5 rounded text-[9px] font-bold border transition ${isOn ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white"}">${label}</button>`;
+        return `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" title="Suggest sentiment to AI: ${mode}" class="px-2 py-0.5 rounded text-[9px] font-bold border transition active:scale-95 ${isOn ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500"}">${isOn ? "✓ " + label : label}</button>`;
       };
 
-      return `<article class="glass rounded-xl p-4 border ${border} hover:border-sky-500/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
+      return `<article data-card-id="${esc(it.id)}" class="glass rounded-xl p-4 border ${border} hover:border-sky-500/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
         <div>
           <div class="flex items-center justify-between gap-2 text-[10px] mb-2">
             <div class="flex items-center gap-1 flex-wrap">${srcBadge(it)} ${fbBadge} ${sent} ${nb} ${trainTag}<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">${esc(it.district)}</span></div>
@@ -3653,9 +3848,9 @@ Note: Sign in directly using your Login ID and Password.`;
           <div class="flex items-center justify-between gap-2 text-[10px]">
             <div class="flex items-center gap-1">
               <span class="text-slate-500 mr-0.5">Suggest:</span>
-              ${rBtn("positive", "+Pos", "bg-emerald-600/30 border-emerald-500 text-emerald-200")}
-              ${rBtn("negative", "-Neg", "bg-red-600/30 border-red-500 text-red-200")}
-              ${rBtn("neutral", "○Neu", "bg-slate-600/50 border-slate-400 text-white")}
+              ${rBtn("positive", "+Pos", "bg-emerald-500 border-emerald-300 text-slate-950 font-extrabold shadow-sm shadow-emerald-500/40")}
+              ${rBtn("negative", "-Neg", "bg-red-500 border-red-300 text-white font-extrabold shadow-sm shadow-red-500/40")}
+              ${rBtn("neutral", "○Neu", "bg-slate-400 border-slate-200 text-slate-950 font-extrabold shadow-sm")}
             </div>
             <span class="text-slate-500 truncate max-w-[145px]" title="${esc(it.sentiment_reason || "")}">${it.confidence || 0}% · ${esc(it.sentiment_reason || "")}</span>
           </div>
