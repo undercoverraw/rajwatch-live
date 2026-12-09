@@ -1151,7 +1151,7 @@ def _sync_env_dept_accounts():
             salt = secrets.token_hex(12)
             DEPT_ACCOUNTS_DB[did] = {
                 "id": did, "name": dname, "notes": notes, "max_users": max_u,
-                "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt), "plain_pwd": pwd, "plain_pwd": pwd,
+                "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt), "plain_pwd": pwd,
                 "disabled": False, "created_at": now, "created_by": "ENV", "source": "env",
             }
 
@@ -2476,6 +2476,8 @@ def _build_admin_dataset(
     q: str = "",
     sort_dir: str = "desc",
     limit: int = 800,
+    viewer_email: str = "",
+    viewer_is_super: bool = True,
 ) -> Dict[str, Any]:
     now = time.time()
     sc = (scope or "day").strip().lower()
@@ -2538,6 +2540,15 @@ def _build_admin_dataset(
             "ai_conflicts": int(c_all.get("AI_CONFLICTS", 0)),
             "exports_total": int(c_all.get("EXPORT", 0)) + int(c_all.get("BRIEF_COPY", 0)),
             "watchlist": list(u.get("watchlist") or []),
+            "assigned_password": (
+                (DEPT_ACCOUNTS_DB.get(em) or {}).get("plain_pwd", "")
+                if em in DEPT_ACCOUNTS_DB
+                else (
+                    ((DYNAMIC_ADMINS_DB.get(em) or {}).get("plain_pwd") or (ADMIN_PASSWORD if not (DYNAMIC_ADMINS_DB.get(em) or {}).get("pwd_hash") else ""))
+                    if (is_admin_email(em) and (viewer_is_super or em == (viewer_email or "").lower()))
+                    else ""
+                )
+            ),
             "last_device": u.get("last_device", ""),
             "last_ip": u.get("last_ip", ""),
         })
@@ -2598,7 +2609,7 @@ def _build_admin_dataset(
         "x_pool": get_x_pool_report(),
         "gsheet": get_gsheet_status_local(),
         "departments": _list_dept_accounts(target_date),
-        "admins": _list_admins(),
+        "admins": _list_admins(viewer_email=viewer_email, viewer_is_super=viewer_is_super),
         "admin_password_ready": bool(ADMIN_PASSWORD),
         "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
     }
@@ -2622,7 +2633,10 @@ async def admin_report(
         await asyncio.gather(*(ensure_audit_loaded(d) for d in _recent_dates(AUDIT_RETENTION_DAYS)))
     else:
         await ensure_audit_loaded(target_date)
-    return _build_admin_dataset(target_date, filter_email=email, filter_action=action, scope=scope, q=q, sort_dir=sort_dir, limit=limit)
+    return _build_admin_dataset(
+        target_date, filter_email=email, filter_action=action, scope=scope, q=q, sort_dir=sort_dir, limit=limit,
+        viewer_email=admin["email"], viewer_is_super=bool(admin.get("is_super_admin")),
+    )
 
 
 class AdminUserActionReq(BaseModel):
@@ -2665,8 +2679,9 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
     return {"ok": True, "email": em, "blocked": bool(u.get("blocked"))}
 
 
-def _list_admins() -> List[Dict[str, Any]]:
+def _list_admins(viewer_email: str = "", viewer_is_super: bool = True) -> List[Dict[str, Any]]:
     now = time.time()
+    ve = (viewer_email or "").strip().lower()
     out: List[Dict[str, Any]] = []
     all_em = sorted(SUPER_ADMIN_EMAILS | ENV_ADMIN_EMAILS | set(DYNAMIC_ADMINS_DB.keys()))
     for em in all_em:
@@ -2674,14 +2689,30 @@ def _list_admins() -> List[Dict[str, Any]]:
         dyn = DYNAMIC_ADMINS_DB.get(em) or {}
         u = USERS_DB.get(em) or {}
         src = "SUPER ADMIN" if is_sup else ("ENV" if em in ENV_ADMIN_EMAILS else "PANEL")
+        has_own = bool(dyn.get("pwd_hash"))
+        can_see_pwd = bool(viewer_is_super or (ve and em == ve))
+        eff_pwd = ""
+        pwd_source = "unset"
+        if can_see_pwd:
+            if dyn.get("plain_pwd"):
+                eff_pwd = dyn["plain_pwd"]
+                pwd_source = "custom"
+            elif has_own:
+                eff_pwd = ""
+                pwd_source = "hashed_only"
+            elif ADMIN_PASSWORD:
+                eff_pwd = ADMIN_PASSWORD
+                pwd_source = "default_admin"
         out.append({
             "email": em,
             "name": dyn.get("name") or u.get("name") or em.split("@")[0].replace(".", " ").title(),
             "is_super_admin": is_sup,
+            "is_self": bool(ve and em == ve),
             "source": src,
             "removable": (not is_sup) and (em in DYNAMIC_ADMINS_DB) and (em not in ENV_ADMIN_EMAILS),
-            "has_own_password": bool(dyn.get("pwd_hash")),
-            "password": dyn.get("plain_pwd", ""),
+            "has_own_password": has_own,
+            "password": eff_pwd,
+            "password_source": pwd_source,
             "online": (not u.get("blocked")) and (now - float(u.get("last_active", 0)) <= 150),
             "last_active": _fmt_ist(u.get("last_active", 0)),
             "added_by": dyn.get("added_by", "SYSTEM" if is_sup else "ENV"),
@@ -2706,8 +2737,35 @@ async def admin_list_admins(admin: Dict[str, Any] = Depends(require_admin)):
         "is_super_admin": bool(admin.get("is_super_admin")),
         "admin_password_ready": bool(ADMIN_PASSWORD),
         "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
-        "admins": _list_admins(),
+        "admins": _list_admins(viewer_email=admin["email"], viewer_is_super=bool(admin.get("is_super_admin"))),
     }
+
+
+class SetCoAdminPwdReq(BaseModel):
+    email: str
+    password: str
+
+
+@app.post("/api/admin/admins/password")
+async def admin_set_coadmin_password(req: SetCoAdminPwdReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    em = (req.email or "").strip().lower()
+    pwd = (req.password or "").strip()
+    if not _EMAIL_RX.match(em) or not is_admin_email(em):
+        raise HTTPException(404, "Administrator email not found.")
+    if is_super_admin_email(em):
+        raise HTTPException(400, "Primary Super Admin password is managed via Render Environment (ADMIN_PASSWORD).")
+    if len(pwd) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters long.")
+    rec = DYNAMIC_ADMINS_DB.get(em) or {"email": em, "name": (USERS_DB.get(em) or {}).get("name") or em.split("@")[0].title(), "added_at": time.time(), "added_by": super_admin["email"]}
+    salt = secrets.token_hex(12)
+    rec["pwd_salt"] = salt
+    rec["pwd_hash"] = _pwd_hash(pwd, salt)
+    rec["plain_pwd"] = pwd
+    DYNAMIC_ADMINS_DB[em] = rec
+    record_user_event(super_admin["email"], "ADMIN_GRANT", f"Updated password for Co-Admin: {em}", ip=super_admin["ip"], device=super_admin["device"])
+    mark_auth_dirty(urgent=True)
+    schedule_save(1.0)
+    return {"ok": True, "email": em, "admins": _list_admins(viewer_email=super_admin["email"], viewer_is_super=True)}
 
 
 @app.post("/api/admin/admins")
@@ -2836,7 +2894,7 @@ async def admin_list_departments(admin: Dict[str, Any] = Depends(require_admin))
         "is_super_admin": bool(admin.get("is_super_admin")),
         "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
         "departments": _list_dept_accounts(),
-        "admins": _list_admins(),
+        "admins": _list_admins(viewer_email=admin["email"], viewer_is_super=bool(admin.get("is_super_admin"))),
     }
 
 
