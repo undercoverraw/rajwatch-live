@@ -1004,14 +1004,14 @@ def ingest_items(items: List[Dict[str, Any]]):
         if d < min_date:
             DAY_STORES.pop(d, None)
             continue
-        if len(b["tweets"]) > 750:
-            for k in sorted(b["tweets"], key=lambda x: b["tweets"][x].get("ts", 0))[:len(b["tweets"]) - 750]:
+        if len(b["tweets"]) > 2500:
+            for k in sorted(b["tweets"], key=lambda x: b["tweets"][x].get("ts", 0))[:len(b["tweets"]) - 2500]:
                 b["tweets"].pop(k, None)
-        if len(b["media"]) > 450:
-            for k in sorted(b["media"], key=lambda x: b["media"][x].get("ts", 0))[:len(b["media"]) - 450]:
+        if len(b["media"]) > 1200:
+            for k in sorted(b["media"], key=lambda x: b["media"][x].get("ts", 0))[:len(b["media"]) - 1200]:
                 b["media"].pop(k, None)
-        if len(b["daily"]) > 2200:
-            for k in list(b["daily"])[:400]:
+        if len(b["daily"]) > 6000:
+            for k in list(b["daily"])[:600]:
                 b["daily"].pop(k, None)
 
 
@@ -4025,6 +4025,7 @@ async def custom_graph(
     source: str = Query(default="ALL"),
     leader: str = Query(default=""),
     date: str = Query(default=""),
+    refresh_sheet: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_user),
 ):
     now_ist = datetime.now(IST)
@@ -4032,9 +4033,17 @@ async def custom_graph(
     dw = validate_date(date, today_str)
     target_date = dw[0] if dw else today_str
     await ensure_day_loaded(target_date)
+    q_clean, src_f, ld_f = q.strip(), source.upper().strip(), leader.strip().lower()
+
+    # Hydrate full-day data from Google Sheet so custom graphs reflect ALL archived + live records
+    if GSHEET_WEBHOOK_URL:
+        await gsheet_day_hydrate(target_date, force=refresh_sheet)
+        if q_clean:
+            gs_q = await gsheet_query_cached(q=q_clean, date=target_date, source=("X" if src_f == "X" else ("MEDIA" if src_f == "MEDIA" else "")), limit=2000)
+            _merge_sheet_items_into_day(target_date, gs_q)
+
     hours = list(range(24)) if target_date != today_str else list(range(now_ist.hour + 1))
     pos, neg, neu = {h: 0 for h in hours}, {h: 0 for h in hours}, {h: 0 for h in hours}
-    q_clean, src_f, ld_f = q.strip(), source.upper().strip(), leader.strip().lower()
     q_list = [q_clean] if q_clean else []
     matched = 0
     for rec in _day_bucket(target_date)["daily"].values():
@@ -4054,8 +4063,114 @@ async def custom_graph(
         record_user_event(user["email"], "CUSTOM_GRAPH", f"q={q_clean or ld_f} ({src_f}, {target_date}) -> {matched} matches", ip=user["ip"], device=user["device"], actor_name=user["name"])
     return {
         "matched": matched,
+        "sheet_linked": bool(GSHEET_WEBHOOK_URL),
         "totals": {"positive": sum(pos.values()), "negative": sum(neg.values()), "neutral": sum(neu.values())},
         "chart": {"labels": [f"{h:02d}:00" for h in hours], "positive": [pos[h] for h in hours], "negative": [neg[h] for h in hours], "neutral": [neu[h] for h in hours]},
+    }
+
+
+@app.get("/api/graph-drilldown")
+async def api_graph_drilldown(
+    date: str = Query(default=""),
+    hour: int = Query(default=-1, ge=-1, le=23),
+    sentiment: str = Query(default=""),
+    source: str = Query(default="ALL"),
+    q: str = Query(default=""),
+    leader: str = Query(default=""),
+    refresh_sheet: bool = Query(default=True),
+    limit: int = Query(default=250, ge=20, le=1000),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """Fetches full matching tweets/posts directly from Google Sheet + Live Memory when user clicks any point/bar/slice on the Graph."""
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%Y-%m-%d")
+    dw = validate_date(date, today_str)
+    target_date = dw[0] if dw else today_str
+    await ensure_day_loaded(target_date)
+
+    q_clean = clean_text(q)[:80]
+    src_f = (source or "ALL").strip().upper()
+    sent_f = (sentiment or "").strip().lower()
+    if sent_f not in ("positive", "negative", "neutral"):
+        sent_f = ""
+    ld_f = (leader or "").strip().lower()
+
+    sheet_rows_fetched = 0
+    if GSHEET_WEBHOOK_URL:
+        try:
+            sheet_rows_fetched = await gsheet_day_hydrate(target_date, force=refresh_sheet)
+        except Exception as e:
+            log.warning("graph-drilldown hydrate fail: %s", e)
+
+    b = _day_bucket(target_date)
+    # Build merged item map for target_date (live + Google Sheet + manual)
+    merged: Dict[str, Dict[str, Any]] = {}
+    for sub in ("tweets", "media"):
+        for iid, it in b[sub].items():
+            if it.get("date_ist") == target_date:
+                merged[iid] = it
+    for iid, it in MANUAL_STORE.items():
+        if it.get("date_ist") == target_date and iid not in merged:
+            merged[iid] = it
+
+    q_list = [q_clean] if q_clean else []
+    matched: List[Dict[str, Any]] = []
+    pos_c = neg_c = neu_c = 0
+    for it in merged.values():
+        rsrc = it.get("source", "")
+        if (src_f == "X" and rsrc != "X") or (src_f == "MEDIA" and rsrc == "X"):
+            continue
+        if ld_f and ld_f not in (it.get("leaders") or []):
+            continue
+        if q_list and not matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')} {it.get('handle', '')}", q_list):
+            continue
+        if hour >= 0 and int(it.get("hour_ist", -1)) != hour:
+            continue
+        s = it.get("sentiment", "neutral")
+        if s == "positive":
+            pos_c += 1
+        elif s == "negative":
+            neg_c += 1
+        else:
+            neu_c += 1
+        if sent_f and s != sent_f:
+            continue
+        matched.append(it)
+
+    matched.sort(key=lambda x: x.get("ts", 0), reverse=True)
+
+    # Also return fresh full-day hourly buckets so frontend can update the graph live on every click!
+    hours = list(range(24)) if target_date != today_str else list(range(now_ist.hour + 1))
+    mk = lambda: {h: 0 for h in hours}  # noqa: E731
+    h_pos, h_neg, h_neu, hx_pos, hx_neg, hx_neu = mk(), mk(), mk(), mk(), mk(), mk()
+    for rec in b["daily"].values():
+        rh = rec.get("hour", 0)
+        if rh not in h_pos:
+            continue
+        rs = rec.get("sentiment", "neutral")
+        rsrc = rec.get("source", "")
+        {"positive": h_pos, "negative": h_neg}.get(rs, h_neu)[rh] += 1
+        if rsrc == "X":
+            {"positive": hx_pos, "negative": hx_neg}.get(rs, hx_neu)[rh] += 1
+
+    hour_label = f"{hour:02d}:00 - {hour:02d}:59 IST" if hour >= 0 else "Full Day (IST)"
+    return {
+        "ok": True,
+        "date": target_date,
+        "hour": hour,
+        "hour_label": hour_label,
+        "sentiment": sent_f or "all",
+        "source": src_f,
+        "q": q_clean,
+        "sheet_linked": bool(GSHEET_WEBHOOK_URL),
+        "sheet_rows_fetched": sheet_rows_fetched,
+        "total_in_day": len(b["daily"]),
+        "total_x_in_day": sum(hx_pos.values()) + sum(hx_neg.values()) + sum(hx_neu.values()),
+        "total_matched": len(matched),
+        "slot_totals": {"positive": pos_c, "negative": neg_c, "neutral": neu_c},
+        "hourly_chart": {"labels": [f"{h:02d}:00" for h in hours], "positive": [h_pos[h] for h in hours], "negative": [h_neg[h] for h in hours], "neutral": [h_neu[h] for h in hours]},
+        "hourly_chart_x": {"labels": [f"{h:02d}:00" for h in hours], "positive": [hx_pos[h] for h in hours], "negative": [hx_neg[h] for h in hours], "neutral": [hx_neu[h] for h in hours]},
+        "items": matched[:limit],
     }
 
 
@@ -4273,7 +4388,31 @@ async def api_feed(
             seen_media.add(k)
             deduped_media.append(it)
 
-    deduped = sorted(deduped_x[:320] + deduped_media[:220], key=lambda x: x["ts"], reverse=True)
+    # Hydrate full-day archive from Google Sheet (cached 2m for live, 10m for archive) so graph & KPIs never stay stuck at 540!
+    if GSHEET_WEBHOOK_URL and not live_filter:
+        try:
+            await gsheet_day_hydrate(active_date, force=force)
+            # Merge any sheet-hydrated items for active_date into deduped_x / deduped_media too
+            b_hyd = _day_bucket(active_date)
+            for tw in b_hyd["tweets"].values():
+                if tw["id"] not in seen_x and (is_archive or tw.get("ts", 0) >= cutoff):
+                    seen_x.add(tw["id"])
+                    deduped_x.append(tw)
+            for md in b_hyd["media"].values():
+                if not is_archive and md.get("ts", 0) < cutoff:
+                    continue
+                norm = re.sub(r"[^a-zA-Z0-9ऀ-ॿ]+", "", md["text"].lower())[:50]
+                k = f"{md['source']}_{norm}" if norm else md["id"]
+                if k not in seen_media:
+                    seen_media.add(k)
+                    deduped_media.append(md)
+            deduped_x.sort(key=lambda x: x["ts"], reverse=True)
+            deduped_media.sort(key=lambda x: x["ts"], reverse=True)
+        except Exception as e:
+            log.warning("api_feed gsheet hydrate skip: %s", e)
+
+    # Raised from 320+220 (540 cap!) to 1500+800 (paginated at 120/page so zero perf hit)
+    deduped = sorted(deduped_x[:1500] + deduped_media[:800], key=lambda x: x["ts"], reverse=True)
 
     hours = list(range(24)) if is_archive else list(range(now_ist.hour + 1))
     mk = lambda: {h: 0 for h in hours}  # noqa: E731
@@ -4420,7 +4559,20 @@ async def api_feed(
         leaders_list.append(row)
     leaders_list.sort(key=lambda x: (x["total_buzz"], x["x_total"]), reverse=True)
 
-    total = max(len(deduped), 1)
+    day_pos_tot, day_neg_tot, day_neu_tot = sum(h_pos.values()), sum(h_neg.values()), sum(h_neu.values())
+    day_all_tot = day_pos_tot + day_neg_tot + day_neu_tot
+    day_xpos_tot, day_xneg_tot, day_xneu_tot = sum(hx_pos.values()), sum(hx_neg.values()), sum(hx_neu.values())
+    use_day_tot = day_all_tot >= len(deduped)
+    stat_pos = day_pos_tot if use_day_tot else cnt["positive"]
+    stat_neg = day_neg_tot if use_day_tot else cnt["negative"]
+    stat_neu = day_neu_tot if use_day_tot else cnt["neutral"]
+    stat_tot = day_all_tot if use_day_tot else len(deduped)
+    stat_xpos = day_xpos_tot if x_today_count >= by_src.get("X", 0) else xcnt["positive"]
+    stat_xneg = day_xneg_tot if x_today_count >= by_src.get("X", 0) else xcnt["negative"]
+    stat_xneu = day_xneu_tot if x_today_count >= by_src.get("X", 0) else xcnt["neutral"]
+    stat_x_cnt = max(by_src.get("X", 0), x_today_count)
+
+    total = max(stat_tot, 1)
     pct = lambda n: round(n / total * 100, 1)  # noqa: E731
 
     base_payload = {
@@ -4430,12 +4582,14 @@ async def api_feed(
         "count": len(deduped),
         "learning": {"tokens": len(LEARNED_LEXICON), "overrides": len(ITEM_OVERRIDES)},
         "stats": {
-            "total": len(deduped), "x_count": by_src.get("X", 0), "x_today_count": x_today_count,
+            "total": stat_tot, "feed_loaded": len(deduped), "x_count": stat_x_cnt, "x_today_count": x_today_count,
+            "day_total": day_all_tot, "sheet_linked": bool(GSHEET_WEBHOOK_URL),
+            "sheet_total_all": int(GSHEET_STATE.get("sheet_total", 0)),
             "news_count": by_src.get("NEWS", 0) + by_src.get("NEWSPAPER", 0),
             "yt_count": by_src.get("YOUTUBE", 0), "fb_count": by_src.get("FACEBOOK", 0), "ig_count": by_src.get("INSTAGRAM", 0),
-            "positive": cnt["positive"], "negative": cnt["negative"], "neutral": cnt["neutral"],
-            "x_positive": xcnt["positive"], "x_negative": xcnt["negative"], "x_neutral": xcnt["neutral"],
-            "positive_pct": pct(cnt["positive"]), "negative_pct": pct(cnt["negative"]), "neutral_pct": pct(cnt["neutral"]),
+            "positive": stat_pos, "negative": stat_neg, "neutral": stat_neu,
+            "x_positive": stat_xpos, "x_negative": stat_xneg, "x_neutral": stat_xneu,
+            "positive_pct": pct(stat_pos), "negative_pct": pct(stat_neg), "neutral_pct": pct(stat_neu),
             "hindi_count": hi_total, "english_count": en_total, "crisis_score": crisis_score(deduped, now_ts, is_archive),
         },
         "hourly_chart": {"labels": [f"{h:02d}:00" for h in hours], "positive": [h_pos[h] for h in hours], "negative": [h_neg[h] for h in hours], "neutral": [h_neu[h] for h in hours]},
@@ -5186,7 +5340,7 @@ async def gsheet_query_rows(q: str = "", date: str = "", sentiment: str = "", so
     params: Dict[str, Any] = {
         "action": "search", "q": q_param, "date": date.strip(),
         "sentiment": sentiment.strip().lower(), "source": source.strip().upper(),
-        "limit": min(max(10, limit), 3000),
+        "limit": min(max(10, limit), 6000),
     }
     if GSHEET_SECRET:
         params["secret"] = GSHEET_SECRET
@@ -5216,6 +5370,51 @@ async def gsheet_query_cached(q: str = "", date: str = "", sentiment: str = "", 
         return []
     key = f"gsq:{q.lower().strip()}:{date.strip()}:{sentiment.lower().strip()}:{source.upper().strip()}:{limit}"
     return await swr(key, 120, lambda: gsheet_query_rows(q=q, date=date, sentiment=sentiment, source=source, limit=limit), force=False, min_gap=20)
+
+
+def _merge_sheet_items_into_day(target_date: str, rows: List[Dict[str, Any]]) -> int:
+    """Merges Google Sheet archived items into DAY_STORES[target_date] without re-queuing them for upload."""
+    if not target_date or not rows:
+        return 0
+    b = _day_bucket(target_date)
+    added = 0
+    for it in rows:
+        if not isinstance(it, dict) or not it.get("id"):
+            continue
+        if it.get("date_ist") and it.get("date_ist") != target_date:
+            continue
+        iid = it["id"]
+        GSHEET_SYNCED_IDS.add(iid)
+        sub = "tweets" if it.get("source") == "X" else "media"
+        if iid not in b[sub]:
+            b[sub][iid] = it
+            added += 1
+        if iid not in b["daily"]:
+            b["daily"][iid] = _daily_rec(it)
+    if added > 0:
+        _bump_data_version()
+    return added
+
+
+async def gsheet_day_hydrate(target_date: str, force: bool = False) -> int:
+    """Hydrates full-day tweets & media from Google Sheet so graphs & KPIs never get capped or lose counts after restart."""
+    if not GSHEET_WEBHOOK_URL or not target_date:
+        return 0
+    today_str = datetime.now(IST).strftime("%Y-%m-%d")
+    ttl = 120.0 if target_date == today_str else 600.0
+    key = f"gs_hydrate_day:{target_date}"
+
+    async def factory():
+        try:
+            rows = await asyncio.wait_for(gsheet_query_rows(date=target_date, limit=3000), timeout=12)
+            added = _merge_sheet_items_into_day(target_date, rows)
+            return {"count": len(rows), "added": added}
+        except Exception as e:
+            log.warning("gsheet_day_hydrate(%s) skip: %s", target_date, e)
+            return {"count": 0, "added": 0}
+
+    res = await swr(key, ttl, factory, force=force, min_gap=15)
+    return int((res or {}).get("count", 0))
 
 
 @app.get("/api/admin/sheet-archive/status")
@@ -6261,10 +6460,10 @@ def _extract_fb_row_date(row: Dict[str, Any], title: str, snippet: str, link: st
 
     if not candidates:
         return None, False
-    # If an explicit older calendar date appears in snippet/URL (more than 10 days older than Google's re-crawl date), trust the older true publication date!
+    # If an explicit older date appears in snippet/URL (even >12h older than Google's re-crawl date), trust the older true publication date so 3-4 day old posts NEVER sneak into 24h!
     candidates.sort(key=lambda x: x[0])
     oldest_ts, oldest_do = candidates[0]
-    if ts_field is not None and (ts_field - oldest_ts) > 10 * 86400:
+    if ts_field is not None and (ts_field - oldest_ts) > 12 * 3600:
         return oldest_ts, oldest_do
     if ts_field is not None:
         return ts_field, d_only_field
@@ -6299,11 +6498,11 @@ def _is_fb_non_post_url(link: str) -> bool:
 def _window_max_age_seconds(window: str) -> Optional[float]:
     w = (window or "7d").strip().lower()
     if w == "24h":
-        return 36 * 3600.0   # 24h + 12h grace for Google date-only rounding
+        return 25 * 3600.0   # Strict 24h window (+1h timezone grace only — zero 2-4 day old leaks!)
     if w == "7d":
-        return 8 * 86400.0
+        return 7.25 * 86400.0
     if w == "30d":
-        return 32 * 86400.0
+        return 31 * 86400.0
     return None  # "any"
 
 
@@ -6601,6 +6800,61 @@ async def fb_clip_post(req: FbClipReq, user: Dict[str, Any] = Depends(require_cl
     }
 
 
+class FbClipBatchReq(BaseModel):
+    posts: List[FbClipReq] = []
+    search_query: str = ""
+
+
+@app.post("/api/fb/clip-batch")
+async def fb_clip_batch(req: FbClipBatchReq, user: Dict[str, Any] = Depends(require_clipper_user)):
+    """Bulk-imports all visible live Facebook search/group posts from the Chrome Extension in 1 click!"""
+    posts = (req.posts or [])[:45]
+    if not posts:
+        raise HTTPException(400, "No posts received to clip.")
+    added_items: List[Dict[str, Any]] = []
+    skipped = 0
+    now_ts = time.time()
+    for idx_p, p in enumerate(posts):
+        plat = (p.platform or "FACEBOOK").upper().strip()
+        if plat not in ("FACEBOOK", "INSTAGRAM"):
+            plat = "FACEBOOK"
+        text = clean_text(p.text)[:1000]
+        author_raw = clean_text(p.author)[:80] or "Facebook User"
+        grp = clean_text(p.group_name)[:60]
+        author = f"{author_raw} · [{grp}]" if (grp and grp.lower() not in author_raw.lower()) else author_raw
+        url = safe_url(p.url)
+        if len(text) < 6 and not url:
+            skipped += 1
+            continue
+        if not text:
+            text = f"Shared {plat.title()} post from {author}"
+        norm_key = url.split("?")[0] if url and ("/posts/" in url or "/permalink/" in url or "/reel/" in url or "/p/" in url or "story_fbid" in url) else (author_raw.lower() + "|" + text[:100].lower())
+        item_id = f"clip_{hid(plat, norm_key)}"
+        if item_id in MANUAL_STORE:
+            skipped += 1
+            continue
+        item = build_item(
+            id_=item_id, source=plat, author=author, text=text, url=url, ts=now_ts - idx_p,
+            likes=max(0, int(p.likes or 0)), retweets=max(0, int(p.shares or 0)),
+        )
+        item["manual"] = True
+        item["fb_kind"] = "clipped"
+        item["clipped_by"] = user["name"]
+        MANUAL_STORE[item["id"]] = item
+        added_items.append(item)
+
+    if len(MANUAL_STORE) > 500:
+        for k in sorted(MANUAL_STORE, key=lambda x: MANUAL_STORE[x]["ts"])[:100]:
+            MANUAL_STORE.pop(k, None)
+    if added_items:
+        ingest_items(added_items)
+        q_lbl = f' ({clean_text(req.search_query)[:40]})' if req.search_query else ""
+        record_user_event(user["email"], "FB_CLIP", f"Bulk synced {len(added_items)} live FB posts{q_lbl}", ip=user["ip"], device=user["device"], actor_name=user["name"])
+        mark_meta_dirty()
+        schedule_save(2.0)
+    return {"ok": True, "added": len(added_items), "skipped": skipped, "message": f"Synced {len(added_items)} live FB post(s) to CIU Watch!"}
+
+
 
 # ============================================================================
 # DEDICATED FACEBOOK KEYWORD SEARCH ENGINE (/api/fb/search)
@@ -6623,9 +6877,10 @@ def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool 
         site_q = "(site:facebook.com/*/posts OR site:facebook.com/permalink.php OR site:facebook.com/photo OR site:facebook.com/story.php)"
     else:
         site_q = "site:facebook.com"
-    geo = " Rajasthan" if (rajasthan_only and "rajasthan" not in query.lower() and "राजस्थान" not in query) else ""
-    # Rely on Serper's native tbs (qdr:d / qdr:w / qdr:m) + our strict post-date parser;
-    # doubling after:YYYY-MM-DD inside site:facebook.com over-filters Google's index to 0-2 hits!
+    # Smart geo: if user already typed a Rajasthan district/leader/exam term (e.g. Bhajanlal, Jaipur, RPSC),
+    # do NOT force literal "Rajasthan" which drops 60%+ of real Rajasthan Hindi/English FB posts!
+    already_rj = _is_rajasthan_trend(query) or ("rajasthan" in query.lower()) or ("राजस्थान" in query)
+    geo = " (Rajasthan OR राजस्थान)" if (rajasthan_only and not already_rj) else ""
     return f"{site_q} ({terms}){geo}".strip()
 
 
@@ -6636,6 +6891,7 @@ async def _fb_search_serper_direct(
     rajasthan_only: bool = True,
     force: bool = False,
     page_num: int = 1,
+    hl_lang: str = "en",
 ) -> Tuple[List[Dict[str, Any]], str, int]:
     """Returns (verified_items, err_msg, filtered_stale_count)."""
     global SERPER_CALLS_SESSION, SERPER_KEY_TURN
@@ -6646,7 +6902,8 @@ async def _fb_search_serper_direct(
     tbs = tbs_map.get((window or "7d").lower(), "qdr:w")
     q_str = _build_fb_serper_query(query, scope=scope, rajasthan_only=rajasthan_only, window=window)
     pg = max(1, min(3, int(page_num or 1)))
-    cache_key = f"fb_kw_serp_v3:{q_str.lower()}:{tbs}:p{pg}"
+    hl = "hi" if hl_lang == "hi" else "en"
+    cache_key = f"fb_kw_serp_v4:{q_str.lower()}:{tbs}:{hl}:p{pg}"
 
     async def factory():
         global SERPER_CALLS_SESSION, SERPER_KEY_TURN
@@ -6658,7 +6915,7 @@ async def _fb_search_serper_direct(
             idx = (SERPER_KEY_TURN + step) % n
             api_key = keys[idx]
             try:
-                body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": "en", "num": 30}
+                body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": hl, "num": 30}
                 if pg > 1:
                     body["page"] = pg
                 if tbs:
@@ -6895,7 +7152,10 @@ async def api_fb_keyword_search(
     sc_on = bool(SCRAPECREATORS_API_KEY)
     tasks: List[Awaitable[Any]] = []
     if serper_on:
-        tasks.append(_fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force, page_num=pg))
+        tasks.append(_fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force, page_num=pg, hl_lang="en"))
+        # Also query Google Hindi index in parallel on page 1 for broader Rajasthan Hindi FB posts!
+        if pg == 1:
+            tasks.append(_fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force, page_num=1, hl_lang="hi"))
     if sc_on and sc in ("all", "reels") and pg == 1:
         tasks.append(_fb_search_scrapecreators_videos(query_clean, window=win, rajasthan_only=rajasthan_only, force=force))
 
@@ -6912,16 +7172,22 @@ async def api_fb_keyword_search(
                 filtered_old += int(res[2]) if len(res) > 2 else 0
                 if its:
                     live_items.extend(its)
-                    engines_used.append("Serper Google FB" if (serper_on and idx_r == 0) else "ScrapeCreators FB Reels")
+                    lbl = "Serper Google FB (EN)" if (serper_on and idx_r == 0) else ("Serper Google FB (HI)" if (serper_on and pg == 1 and idx_r == 1) else "ScrapeCreators FB Reels")
+                    if lbl not in engines_used:
+                        engines_used.append(lbl)
                 if err:
                     errors.append(err)
 
-    # If page 1 returned fewer than 8 verified posts and Serper is active, auto-pull page 2 so user gets rich results immediately!
-    if serper_on and pg == 1 and len(live_items) < 8:
-        its2, err2, drop2 = await _fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force, page_num=2)
-        filtered_old += drop2
-        if its2:
-            live_items.extend(its2)
+    # If page 1 returned fewer than 15 verified posts and Serper is active, auto-pull page 2 + public groups in parallel!
+    if serper_on and pg == 1 and len(live_items) < 15:
+        extra_tasks = [_fb_search_serper_direct(query_clean, scope=sc, window=win, rajasthan_only=rajasthan_only, force=force, page_num=2, hl_lang="en")]
+        if sc == "all":
+            extra_tasks.append(_fb_search_serper_direct(query_clean, scope="groups", window=win, rajasthan_only=rajasthan_only, force=force, page_num=1, hl_lang="en"))
+        for ex_res in await asyncio.gather(*extra_tasks, return_exceptions=True):
+            if isinstance(ex_res, tuple):
+                filtered_old += int(ex_res[2]) if len(ex_res) > 2 else 0
+                if ex_res[0]:
+                    live_items.extend(ex_res[0])
 
     if live_items:
         now_ing = time.time()
