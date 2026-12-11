@@ -6256,10 +6256,86 @@ async def api_hot_topics(
 def get_serper_keys() -> List[str]:
     keys: List[str] = []
     for suf in [""] + [f"_{i}" for i in range(2, 11)]:
-        k = os.getenv(f"SERPER_API_KEY{suf}", "").strip()
+        k = os.getenv(f"SERPER_API_KEY{suf}", "").strip().strip('"').strip("'")
         if k and k not in keys:
             keys.append(k)
     return keys
+
+
+def _serper_err_msg(r: Any) -> str:
+    txt = ""
+    try:
+        j = _json_loads(r.content)
+        if isinstance(j, dict):
+            txt = str(j.get("message") or j.get("error") or "").strip()
+    except Exception:
+        pass
+    if not txt:
+        txt = clean_text(getattr(r, "text", "") or "")[:120]
+    return f"HTTP {r.status_code}: {txt or 'Bad Request'}"
+
+
+async def _serper_request(body: Dict[str, Any], fallback_q: str = "") -> Tuple[Optional[Dict[str, Any]], str]:
+    """
+    Calls Serper.dev safely across all configured SERPER_API_KEY(_2.._10):
+      - Always surfaces Serper's real JSON error message (never generic MDN 400 text)
+      - Rotates to next key on 400 'Not enough credits' as well as 401/402/403/429
+      - Auto-retries with a simplified 1-credit payload if Serper rejects query/tbs/num with 400
+    """
+    global SERPER_CALLS_SESSION, SERPER_KEY_TURN
+    keys = get_serper_keys()
+    if not keys:
+        return None, "SERPER_API_KEY not configured"
+    n = len(keys)
+    last_err = ""
+    for step in range(n):
+        idx = (SERPER_KEY_TURN + step) % n
+        api_key = keys[idx]
+        try:
+            r = await _sem_post(
+                "https://google.serper.dev/search", kind="http",
+                headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+                json=body,
+                timeout=13,
+            )
+            if r.status_code == 200:
+                data = _json_loads(r.content)
+                SERPER_CALLS_SESSION += 1
+                SERPER_KEY_TURN = (idx + 1) % n
+                return data, ""
+
+            err_s = _serper_err_msg(r)
+            low_e = err_s.lower()
+            last_err = err_s
+
+            # Rotate key if auth/credits/rate-limit error (note: Serper returns HTTP 400 for 'Not enough credits'!)
+            if r.status_code in (401, 402, 403, 429) or any(w in low_e for w in ("credit", "quota", "balance", "unauthorized", "api key", "limit")):
+                log.warning("Serper key #%d skipped: %s", idx + 1, err_s)
+                continue
+
+            # On other HTTP 400 (e.g. rejected tbs/num/long query), retry ONCE with a minimal safe query
+            if r.status_code == 400:
+                safe_q = (fallback_q or str(body.get("q") or ""))[:180].strip()
+                safe_body: Dict[str, Any] = {"q": safe_q, "gl": "in", "hl": "en", "num": 10}
+                r2 = await _sem_post(
+                    "https://google.serper.dev/search", kind="http",
+                    headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+                    json=safe_body,
+                    timeout=13,
+                )
+                if r2.status_code == 200:
+                    data = _json_loads(r2.content)
+                    SERPER_CALLS_SESSION += 1
+                    SERPER_KEY_TURN = (idx + 1) % n
+                    return data, ""
+                last_err = _serper_err_msg(r2)
+                log.warning("Serper fallback retry failed (key #%d): %s", idx + 1, last_err)
+                continue
+
+            log.warning("Serper key #%d error: %s", idx + 1, err_s)
+        except Exception as e:
+            last_err = str(e)[:120]
+    return None, last_err or "Serper request failed"
 
 
 def get_fb_sources_status() -> Dict[str, Any]:
@@ -6539,87 +6615,58 @@ def _extract_fb_author(title: str, link: str) -> str:
 
 async def get_fb_serper(kw: List[str], force: bool = False, ttl_override: Optional[int] = None) -> List[Dict[str, Any]]:
     """Fetches ONLY date-verified recent Rajasthan Facebook posts via Serper.dev (strictly drops old/undated pages)."""
-    global SERPER_CALLS_SESSION, SERPER_KEY_TURN
     keys = get_serper_keys()
     if not keys:
         return []
 
-    top_kw = (kw[:5] if kw else DEFAULT_KEYWORDS[:5])
-    expanded: List[str] = []
-    seen_t: Set[str] = set()
-    for k in top_kw:
-        for v in expand_keyword_variants(k, include_bilingual=True, max_variants=2):
-            vl = v.lower()
-            if vl not in seen_t:
-                seen_t.add(vl)
-                expanded.append(_fmt_x_term(v))
-    q_terms = " OR ".join(expanded[:8]) or '"Bhajanlal" OR "RajCMO" OR "Rajasthan"'
-    after_tok = _fb_after_date_token("24h")
-    q = f"site:facebook.com ({q_terms}) Rajasthan {after_tok}".strip()
-    cache_key = "fb_serper_v2:" + "|".join(sorted(k.lower() for k in top_kw))
+    top_kw = (kw[:4] if kw else DEFAULT_KEYWORDS[:4])
+    terms_clean = [_fmt_x_term(k) for k in top_kw if k.strip()]
+    q_terms = " OR ".join(terms_clean[:5]) or "Bhajanlal OR RajCMO OR Jaipur"
+    q = f"site:facebook.com ({q_terms}) Rajasthan".strip()
+    cache_key = "fb_serper_v3:" + "|".join(sorted(k.lower() for k in top_kw))
     ttl = float(ttl_override or FB_SERPER_TTL)
 
     async def factory():
-        global SERPER_CALLS_SESSION, SERPER_KEY_TURN
         prev = (CACHE.get(cache_key) or {}).get("val", [])
-        n = len(keys)
-        last_err = None
         now_ts = time.time()
-        max_age = _window_max_age_seconds("24h") or (36 * 3600.0)
-        for step in range(n):
-            idx = (SERPER_KEY_TURN + step) % n
-            api_key = keys[idx]
-            try:
-                r = await _sem_post(
-                    "https://google.serper.dev/search", kind="http",
-                    headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-                    json={"q": q, "gl": "in", "hl": "en", "tbs": "qdr:d", "num": 20},
-                    timeout=12,
-                )
-                if r.status_code in (401, 402, 403, 429):
-                    last_err = f"Serper HTTP {r.status_code}: {r.text[:100]}"
-                    continue
-                r.raise_for_status()
-                data = _json_loads(r.content)
-                SERPER_CALLS_SESSION += 1
-                SERPER_KEY_TURN = (idx + 1) % n
-                items: List[Dict[str, Any]] = []
-                for row in (data.get("organic") or [])[:20]:
-                    link = safe_url(row.get("link", ""))
-                    if not link or "facebook.com" not in link.lower() or _is_fb_non_post_url(link):
-                        continue
-                    title = clean_text(row.get("title", ""))
-                    snippet = clean_text(row.get("snippet", ""))
-                    ts, date_only = _extract_fb_row_date(row, title, snippet, link)
-                    # Strict freshness gate: NEVER admit undated or >36h old posts into the live 24h feed!
-                    if ts is None or (now_ts - ts) > max_age:
-                        continue
-                    author = _extract_fb_author(title, link)
-                    body = snippet if len(snippet) >= 20 else title
-                    if title and snippet and title.lower()[:25] not in snippet.lower():
-                        clean_title = re.sub(r"\s*[-|–—]\s*Facebook.*$", "", title, flags=re.I).strip()
-                        body = f"{clean_title} — {snippet}" if len(clean_title) < 90 else snippet
-                    if not body or len(body) < 12:
-                        continue
-                    it = build_item(
-                        id_=f"fbs_{hid(link)}", source="FACEBOOK", author=author,
-                        text=body[:700], url=link, ts=ts,
-                    )
-                    it["fb_kind"] = "serper"
-                    it["date_only"] = date_only
-                    if "/groups/" in link.lower():
-                        it["fb_sub"] = "group"
-                    elif "/reel/" in link.lower() or "/watch" in link.lower() or "/videos/" in link.lower():
-                        it["fb_sub"] = "reel"
-                    else:
-                        it["fb_sub"] = "post"
-                    items.append(it)
-                health_ok(f"FB Serper ({SERPER_CALLS_SESSION} used)", len(items))
-                return items
-            except Exception as e:
-                last_err = str(e)
-        health_fail("FB Serper", last_err or "Serper fetch failed")
-        return prev
+        max_age = _window_max_age_seconds("24h") or (25 * 3600.0)
+        body_req = {"q": q, "gl": "in", "hl": "en", "tbs": "qdr:d", "num": 10}
+        data, err = await _serper_request(body_req, fallback_q="site:facebook.com Bhajanlal OR RajCMO Rajasthan")
+        if data is None:
+            health_fail("FB Serper", err)
+            return prev
+        items: List[Dict[str, Any]] = []
+        for row in (data.get("organic") or [])[:20]:
+            link = safe_url(row.get("link", ""))
+            if not link or "facebook.com" not in link.lower() or _is_fb_non_post_url(link):
+                continue
+            title = clean_text(row.get("title", ""))
+            snippet = clean_text(row.get("snippet", ""))
+            ts, date_only = _extract_fb_row_date(row, title, snippet, link)
+            if ts is None or (now_ts - ts) > max_age:
+                continue
+            author = _extract_fb_author(title, link)
+            body = snippet if len(snippet) >= 20 else title
+            if title and snippet and title.lower()[:25] not in snippet.lower():
+                clean_title = re.sub(r"\s*[-|–—]\s*Facebook.*$", "", title, flags=re.I).strip()
+                body = f"{clean_title} — {snippet}" if len(clean_title) < 90 else snippet
+            if not body or len(body) < 12:
+                continue
+            it = build_item(
+                id_=f"fbs_{hid(link)}", source="FACEBOOK", author=author,
+                text=body[:700], url=link, ts=ts,
+            )
+            it["fb_kind"] = "serper"
+            it["date_only"] = date_only
+            if "/groups/" in link.lower():
+                it["fb_sub"] = "group"
+            elif "/reel/" in link.lower() or "/watch" in link.lower() or "/videos/" in link.lower():
+                it["fb_sub"] = "reel"
+            else:
+                it["fb_sub"] = "post"
+            items.append(it)
+        health_ok("FB Serper", len(items))
+        return items
 
     return await swr(cache_key, ttl, factory, force=force, min_gap=180)
 
@@ -6864,10 +6911,15 @@ async def fb_clip_batch(req: FbClipBatchReq, user: Dict[str, Any] = Depends(requ
 #   - Fallback: Local/Upstash + Google Sheet archived FB/IG posts + Direct Facebook search URL
 # ============================================================================
 def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool = True, window: str = "7d") -> str:
-    variants = expand_keyword_variants(query, include_bilingual=True, max_variants=4)
-    if not variants:
-        variants = [query.strip()]
-    terms = " OR ".join(_fmt_x_term(v) for v in variants[:4])
+    raw_q = (query or "").strip()
+    if " OR " in raw_q:
+        parts = [p.strip().strip('"') for p in raw_q.split(" OR ") if p.strip()]
+        terms = " OR ".join(_fmt_x_term(p) for p in parts[:6])
+    else:
+        variants = expand_keyword_variants(raw_q, include_bilingual=True, max_variants=3)
+        if not variants:
+            variants = [raw_q]
+        terms = " OR ".join(_fmt_x_term(v) for v in variants[:3])
     sc = (scope or "all").strip().lower()
     if sc == "groups":
         site_q = "site:facebook.com/groups"
@@ -6877,10 +6929,8 @@ def _build_fb_serper_query(query: str, scope: str = "all", rajasthan_only: bool 
         site_q = "(site:facebook.com/*/posts OR site:facebook.com/permalink.php OR site:facebook.com/photo OR site:facebook.com/story.php)"
     else:
         site_q = "site:facebook.com"
-    # Smart geo: if user already typed a Rajasthan district/leader/exam term (e.g. Bhajanlal, Jaipur, RPSC),
-    # do NOT force literal "Rajasthan" which drops 60%+ of real Rajasthan Hindi/English FB posts!
-    already_rj = _is_rajasthan_trend(query) or ("rajasthan" in query.lower()) or ("राजस्थान" in query)
-    geo = " (Rajasthan OR राजस्थान)" if (rajasthan_only and not already_rj) else ""
+    already_rj = _is_rajasthan_trend(raw_q) or ("rajasthan" in raw_q.lower()) or ("राजस्थान" in raw_q)
+    geo = " Rajasthan" if (rajasthan_only and not already_rj) else ""
     return f"{site_q} ({terms}){geo}".strip()
 
 
@@ -6894,90 +6944,69 @@ async def _fb_search_serper_direct(
     hl_lang: str = "en",
 ) -> Tuple[List[Dict[str, Any]], str, int]:
     """Returns (verified_items, err_msg, filtered_stale_count)."""
-    global SERPER_CALLS_SESSION, SERPER_KEY_TURN
-    keys = get_serper_keys()
-    if not keys:
+    if not get_serper_keys():
         return [], "SERPER_API_KEY not set", 0
     tbs_map = {"24h": "qdr:d", "7d": "qdr:w", "30d": "qdr:m", "any": ""}
     tbs = tbs_map.get((window or "7d").lower(), "qdr:w")
     q_str = _build_fb_serper_query(query, scope=scope, rajasthan_only=rajasthan_only, window=window)
     pg = max(1, min(3, int(page_num or 1)))
     hl = "hi" if hl_lang == "hi" else "en"
-    cache_key = f"fb_kw_serp_v4:{q_str.lower()}:{tbs}:{hl}:p{pg}"
+    cache_key = f"fb_kw_serp_v5:{q_str.lower()}:{tbs}:{hl}:p{pg}"
 
     async def factory():
-        global SERPER_CALLS_SESSION, SERPER_KEY_TURN
-        n = len(keys)
-        last_err = ""
         now_ts = time.time()
         max_age = _window_max_age_seconds(window)
-        for step in range(n):
-            idx = (SERPER_KEY_TURN + step) % n
-            api_key = keys[idx]
-            try:
-                body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": hl, "num": 30}
-                if pg > 1:
-                    body["page"] = pg
-                if tbs:
-                    body["tbs"] = tbs
-                r = await _sem_post(
-                    "https://google.serper.dev/search", kind="http",
-                    headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-                    json=body,
-                    timeout=13,
-                )
-                if r.status_code in (401, 402, 403, 429):
-                    last_err = f"Serper HTTP {r.status_code}: {r.text[:100]}"
+        # num=10 costs 1 Serper credit (num>10 costs 2 credits and can trigger HTTP 400 on low-credit/restricted keys)
+        body: Dict[str, Any] = {"q": q_str, "gl": "in", "hl": hl, "num": 10}
+        if pg > 1:
+            body["page"] = pg
+        if tbs:
+            body["tbs"] = tbs
+        fallback_q = f"site:facebook.com {clean_text(query)[:60]}" + (" Rajasthan" if rajasthan_only else "")
+        data, err = await _serper_request(body, fallback_q=fallback_q)
+        if data is None:
+            health_fail("FB Keyword Search", err)
+            return {"items": [], "err": err, "dropped": 0}
+        items: List[Dict[str, Any]] = []
+        dropped_stale = 0
+        for row in (data.get("organic") or [])[:20]:
+            link = safe_url(row.get("link", ""))
+            if not link or "facebook.com" not in link.lower():
+                continue
+            if _is_fb_non_post_url(link):
+                dropped_stale += 1
+                continue
+            title = clean_text(row.get("title", ""))
+            snippet = clean_text(row.get("snippet", ""))
+            ts, date_only = _extract_fb_row_date(row, title, snippet, link)
+
+            if max_age is not None:
+                if ts is None or (now_ts - ts) > max_age:
+                    dropped_stale += 1
                     continue
-                r.raise_for_status()
-                data = _json_loads(r.content)
-                SERPER_CALLS_SESSION += 1
-                SERPER_KEY_TURN = (idx + 1) % n
-                items: List[Dict[str, Any]] = []
-                dropped_stale = 0
-                for row in (data.get("organic") or [])[:30]:
-                    link = safe_url(row.get("link", ""))
-                    if not link or "facebook.com" not in link.lower():
-                        continue
-                    if _is_fb_non_post_url(link):
-                        dropped_stale += 1
-                        continue
-                    title = clean_text(row.get("title", ""))
-                    snippet = clean_text(row.get("snippet", ""))
-                    ts, date_only = _extract_fb_row_date(row, title, snippet, link)
 
-                    # Strict date verification when a time window (24h / 7d / 30d) is selected!
-                    if max_age is not None:
-                        if ts is None or (now_ts - ts) > max_age:
-                            dropped_stale += 1
-                            continue
-
-                    author = _extract_fb_author(title, link)
-                    body_txt = snippet if len(snippet) >= 20 else title
-                    if title and snippet and title.lower()[:25] not in snippet.lower():
-                        clean_title = re.sub(r"\s*[-|–—]\s*Facebook.*$", "", title, flags=re.I).strip()
-                        body_txt = f"{clean_title} — {snippet}" if len(clean_title) < 95 else snippet
-                    if not body_txt or len(body_txt) < 10:
-                        continue
-                    it = build_item(
-                        id_=f"fbs_{hid(link)}", source="FACEBOOK", author=author,
-                        text=body_txt[:750], url=link, ts=ts,
-                    )
-                    it["fb_kind"] = "serper"
-                    it["date_only"] = date_only
-                    if "/groups/" in link.lower():
-                        it["fb_sub"] = "group"
-                    elif "/reel/" in link.lower() or "/watch" in link.lower() or "/videos/" in link.lower():
-                        it["fb_sub"] = "reel"
-                    else:
-                        it["fb_sub"] = "post"
-                    items.append(it)
-                health_ok(f"FB Keyword Search ({SERPER_CALLS_SESSION} used)", len(items))
-                return {"items": items, "err": "", "dropped": dropped_stale}
-            except Exception as e:
-                last_err = str(e)[:120]
-        health_fail("FB Keyword Search", last_err or "Serper error")
-        return {"items": [], "err": last_err or "Serper request failed", "dropped": 0}
+            author = _extract_fb_author(title, link)
+            body_txt = snippet if len(snippet) >= 20 else title
+            if title and snippet and title.lower()[:25] not in snippet.lower():
+                clean_title = re.sub(r"\s*[-|–—]\s*Facebook.*$", "", title, flags=re.I).strip()
+                body_txt = f"{clean_title} — {snippet}" if len(clean_title) < 95 else snippet
+            if not body_txt or len(body_txt) < 10:
+                continue
+            it = build_item(
+                id_=f"fbs_{hid(link)}", source="FACEBOOK", author=author,
+                text=body_txt[:750], url=link, ts=ts,
+            )
+            it["fb_kind"] = "serper"
+            it["date_only"] = date_only
+            if "/groups/" in link.lower():
+                it["fb_sub"] = "group"
+            elif "/reel/" in link.lower() or "/watch" in link.lower() or "/videos/" in link.lower():
+                it["fb_sub"] = "reel"
+            else:
+                it["fb_sub"] = "post"
+            items.append(it)
+        health_ok("FB Keyword Search", len(items))
+        return {"items": items, "err": "", "dropped": dropped_stale}
 
     res = await swr(cache_key, FB_SEARCH_CACHE_TTL, factory, force=force, min_gap=45)
     return res.get("items", []), res.get("err", ""), int(res.get("dropped", 0))
