@@ -442,7 +442,11 @@
               </h2>
               <p class="text-[11px] text-slate-400"><span id="hotTopicsMeta">Analyzing full-day discussion volume across X, News, Papers, YouTube &amp; FB...</span></p>
             </div>
-            <button onclick="loadHotTopics(true)" class="px-3 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-xs font-bold">↻ Refresh Hot Topics</button>
+            <div class="flex items-center gap-1.5">
+              <button id="hotHiddenResetBtn" onclick="resetHiddenHotTopics()" class="hidden px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-sky-300 text-xs font-bold">↺ Show Hidden (0)</button>
+              <button onclick="toggleWidget('hotTopicsCloud')" id="wBtn_hotTopicsCloud" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold">Hide Filters</button>
+              <button onclick="loadHotTopics(true)" class="px-3 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-xs font-bold">↻ Refresh Hot Topics</button>
+            </div>
           </div>
           <div id="hotTopicsCloud" class="glass rounded-xl p-3 flex flex-wrap gap-1.5"></div>
           <div id="hotTopicsList" class="space-y-3"></div>
@@ -525,15 +529,15 @@
           <form onsubmit="runFbKeywordSearch(event)" class="flex flex-wrap items-center gap-1.5">
             <span class="text-[10px] font-extrabold text-sky-300 uppercase tracking-wider">🔎 FB Keyword:</span>
             <input id="fbSearchInput" type="text" maxlength="80" placeholder="Search Facebook posts by keyword (e.g. RPSC, Bhajanlal, Jaipur)..." class="bg-slate-950 border border-fuchsia-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white flex-1 min-w-[200px] focus:outline-none focus:border-sky-400" />
-            <select id="fbSearchScope" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-sky-200 font-semibold focus:outline-none">
+            <select id="fbSearchScope" onchange="if($('fbSearchInput').value.trim().length>=2) runFbKeywordSearch()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-sky-200 font-semibold focus:outline-none">
               <option value="all">All Facebook</option>
               <option value="posts">Posts &amp; Pages</option>
               <option value="groups">Public Groups</option>
               <option value="reels">Reels &amp; Videos</option>
             </select>
-            <select id="fbSearchWindow" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-amber-200 font-semibold focus:outline-none">
-              <option value="24h">Last 24h</option>
-              <option value="7d" selected>Last 7 Days</option>
+            <select id="fbSearchWindow" onchange="if($('fbSearchInput').value.trim().length>=2) runFbKeywordSearch()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-amber-200 font-semibold focus:outline-none">
+              <option value="24h" selected>Last 24h (Strict)</option>
+              <option value="7d">Last 7 Days</option>
               <option value="30d">Last 30 Days</option>
               <option value="any">Any Time</option>
             </select>
@@ -622,6 +626,7 @@
                 <button onclick="setGraphScope('ALL')" id="gScopeALL" class="px-1.5 py-0.5 rounded bg-sky-600 text-white font-bold">All</button>
                 <button onclick="setGraphScope('X')" id="gScopeX" class="px-1.5 py-0.5 rounded text-slate-300 font-bold">X</button>
               </div>
+              <button onclick="syncGraphFromSheet()" id="graphSheetSyncBtn" title="Fetch latest data from Google Sheet into Graph" class="px-1.5 py-0.5 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-300 text-[10px] font-bold">☁ Sheet</button>
               <button onclick="toggleWidget('wBodyHourly')" id="wBtn_wBodyHourly" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold">Hide</button>
             </div>
           </div>
@@ -638,7 +643,11 @@
               </div>
               <div id="cgMeta" class="hidden text-[10px] text-amber-300 font-semibold"></div>
             </div>
-            <div class="chart-wrap h-44"><canvas id="hourlyChart"></canvas></div>
+            <div class="chart-wrap h-44 cursor-pointer"><canvas id="hourlyChart"></canvas></div>
+            <div class="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
+              <span>💡 Click any point/bar to fetch matching posts from Google Sheet</span>
+              <button onclick="openGraphDrilldown(-1, '')" class="text-sky-400 hover:underline font-semibold shrink-0">View All Day ↗</button>
+            </div>
           </div>
         </div>
 
@@ -1141,6 +1150,33 @@
     </div>
   </div>
 
+  <!-- GRAPH DRILL-DOWN MODAL (Live Google Sheet + Memory Posts for Clicked Hour/Sentiment) -->
+  <div id="graphDrillModal" class="fixed inset-0 z-[65] hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-3">
+    <div class="glass-accent rounded-2xl max-w-4xl w-full p-5 space-y-3 max-h-[90vh] flex flex-col">
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+        <div>
+          <h3 id="gdTitle" class="text-sm sm:text-base font-extrabold text-sky-300">📊 Graph Drill-Down — Google Sheet Data</h3>
+          <p id="gdSub" class="text-[11px] text-slate-400">Fetching matching records from Google Sheet...</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <select id="gdHourSel" onchange="reloadGraphDrilldown()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-amber-200 font-semibold">
+            <option value="-1">All Hours (Full Day)</option>
+          </select>
+          <select id="gdSentSel" onchange="reloadGraphDrilldown()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-sky-200 font-semibold">
+            <option value="">All Sentiments</option>
+            <option value="negative">Negative</option>
+            <option value="positive">Positive</option>
+            <option value="neutral">Neutral</option>
+          </select>
+          <button onclick="reloadGraphDrilldown(true)" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-200 font-bold">☁ Fetch Sheet</button>
+          <button onclick="closeModal('graphDrillModal')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">✕</button>
+        </div>
+      </div>
+      <div id="gdCountsBar" class="flex flex-wrap items-center justify-between gap-2 text-xs px-1"></div>
+      <div id="gdList" class="flex-1 overflow-y-auto thin-scroll grid grid-cols-1 md:grid-cols-2 gap-2.5 pr-1"></div>
+    </div>
+  </div>
+
 <script>
   const $ = id => document.getElementById(id);
   let keywords = [];
@@ -1176,6 +1212,8 @@
   let trendingData = null, topNewsData = null, hotTopicsData = null, fbTrendingData = null, gsheetData = null, watchHandles = [], watchSelected = "", watchItems = [], watchSeenIds = new Set(), watchInitDone = false;
   let admLogsLimit = 800, admLastLogsList = [], deptPwdShown = {}, coAdmPwdShown = {}, userPwdShown = {};
   let latestAdminDepts = [], latestCoAdmins = [], latestAdminUsers = [], fbPopupTimer = null;
+  let hiddenHotTopics = new Set(JSON.parse(localStorage.getItem("ciuwatch_hidden_hot") || "[]") || []);
+  let graphDrillState = { hour: -1, sentiment: "", source: "ALL", q: "", leader: "" };
   let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
   let currentSource = "SEARCH", socialSubFilter = "ALL", accSourceFilter = "ALL", graphScope = "ALL", hourlyChartType = "line";
@@ -1321,12 +1359,13 @@
     $("toggleGraphPaneBtn").textContent = gOff ? "Graphs: OFF" : "Graphs: ON";
     $("toggleGraphPaneBtn").className = gOff ? "px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-800 text-slate-400" : "px-2 py-1 rounded-md text-[11px] font-semibold bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30";
 
-    ["wBodyHourly", "wBodyLeaderBuzz", "wBodyDonut", "districtStrip", "deptStrip", "sourcesBox", "searchHandlesList"].forEach(id => {
+    ["wBodyHourly", "wBodyLeaderBuzz", "wBodyDonut", "districtStrip", "deptStrip", "sourcesBox", "searchHandlesList", "hotTopicsCloud"].forEach(id => {
       const el = $(id), btn = $("wBtn_" + id);
       if (!el || !btn) return;
       const off = !!uiHidden[id];
       el.classList.toggle("hidden", off);
-      btn.textContent = off ? "Show" : "Hide";
+      if (id === "hotTopicsCloud") btn.textContent = off ? "Show Filters" : "Hide Filters";
+      else btn.textContent = off ? "Show" : "Hide";
     });
     syncHeaderHeight();
   }
@@ -2561,7 +2600,8 @@ Note: Sign in directly using your Login ID and Password.`;
       const engStr = (data.engines_used && data.engines_used.length) ? (" · Engine: " + data.engines_used.join(" + ")) : "";
       const hintStr = data.setup_hint ? (" · ⚠ " + data.setup_hint) : "";
       const dropStr = data.filtered_old > 0 ? ` (${data.filtered_old} outdated/undated filtered out)` : "";
-      txt.textContent = `FB Search "${data.query}" (${scope.toUpperCase()} · ${win}): ${fbSearchState.count} verified post(s)${dropStr}${engStr}${hintStr}`;
+      const liveTip = (win === "24h" && fbSearchState.count < 10) ? " · Note: Google indexes public FB posts with a delay — click FB ↗ & use 1-Click Bulk Sync in the Chrome Extension for 100% live posts" : "";
+      txt.textContent = `FB Search "${data.query}" (${scope.toUpperCase()} · ${win}): ${fbSearchState.count} verified post(s)${dropStr}${engStr}${hintStr}${liveTip}`;
       bar.classList.remove("hidden");
       feedSig = "";
       renderFeed();
@@ -2765,6 +2805,145 @@ Note: Sign in directly using your Login ID and Password.`;
     const q = $("instantSearch").value.trim() || activeKeywordFilter || "";
     if (q) runCustomGraph(q, currentSource === "X" ? "X" : "ALL");
   }
+  async function syncGraphFromSheet() {
+    if (!currentUser) return;
+    const btn = $("graphSheetSyncBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳..."; }
+    try {
+      const dt = selectedDate || (latestPayload && latestPayload.active_date) || "";
+      const q = customGraphState ? (customGraphState.q || "") : "";
+      const src = customGraphState ? (customGraphState.source || "ALL") : graphScope;
+      const ldr = customGraphState ? (customGraphState.leader || "") : "";
+      if (customGraphState) {
+        const res = await api(`/api/custom-graph?q=${encodeURIComponent(q)}&source=${encodeURIComponent(src)}&leader=${encodeURIComponent(ldr)}&date=${encodeURIComponent(dt)}&refresh_sheet=true`);
+        customGraphState.data = res;
+        $("cgMeta").textContent = `Custom Graph: "${q || ldr}" (${src}) · ${res.matched} posts (+${res.totals.positive} / -${res.totals.negative} / ○${res.totals.neutral})`;
+        lastHourlySig = ""; lastDonutSig = "";
+        renderCharts(latestPayload);
+        showToast(`Graph synced with Google Sheet (${res.matched} matching posts).`, "emerald");
+      } else {
+        const res = await api(`/api/graph-drilldown?date=${encodeURIComponent(dt)}&hour=-1&source=${encodeURIComponent(src)}&refresh_sheet=true&limit=20`);
+        if (latestPayload && res.hourly_chart) {
+          latestPayload.hourly_chart = res.hourly_chart;
+          latestPayload.hourly_chart_x = res.hourly_chart_x;
+          latestPayload.stats.x_today_count = res.total_x_in_day;
+          const posS = res.hourly_chart.positive.reduce((a, b) => a + b, 0);
+          const negS = res.hourly_chart.negative.reduce((a, b) => a + b, 0);
+          const neuS = res.hourly_chart.neutral.reduce((a, b) => a + b, 0);
+          const totS = Math.max(1, posS + negS + neuS);
+          latestPayload.stats.total = posS + negS + neuS;
+          latestPayload.stats.positive = posS; latestPayload.stats.negative = negS; latestPayload.stats.neutral = neuS;
+          latestPayload.stats.positive_pct = +(posS / totS * 100).toFixed(1);
+          latestPayload.stats.negative_pct = +(negS / totS * 100).toFixed(1);
+          latestPayload.stats.neutral_pct = +(neuS / totS * 100).toFixed(1);
+          $("kpiNeg").textContent = negS; $("kpiNegPct").textContent = latestPayload.stats.negative_pct + "%";
+          $("kpiPos").textContent = posS; $("kpiPosPct").textContent = latestPayload.stats.positive_pct + "%";
+          $("kpiNeu").textContent = neuS; $("kpiNeuPct").textContent = latestPayload.stats.neutral_pct + "%";
+          $("kpiTotal").textContent = posS + negS + neuS;
+          $("kpiX").textContent = `${res.total_x_in_day || 0} X`;
+          lastHourlySig = ""; lastDonutSig = "";
+          renderCharts(latestPayload);
+        }
+        showToast(`Graph updated from Google Sheet: ${res.total_in_day || 0} total posts (${res.total_x_in_day || 0} X).`, "emerald");
+      }
+    } catch (e) {
+      showToast("Sheet sync error: " + e.message, "amber");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "☁ Sheet"; }
+    }
+  }
+  function _populateDrillHours() {
+    const sel = $("gdHourSel");
+    if (!sel || sel.options.length > 2) return;
+    for (let hr = 0; hr < 24; hr++) {
+      const opt = document.createElement("option");
+      opt.value = String(hr);
+      opt.textContent = `${String(hr).padStart(2, "0")}:00 - ${String(hr).padStart(2, "0")}:59 IST`;
+      sel.appendChild(opt);
+    }
+  }
+  function openGraphDrilldown(hour = -1, sentiment = "") {
+    if (!currentUser) return;
+    _populateDrillHours();
+    const src = customGraphState ? (customGraphState.source || "ALL") : graphScope;
+    const q = customGraphState ? (customGraphState.q || "") : "";
+    const leader = customGraphState ? (customGraphState.leader || "") : "";
+    graphDrillState = { hour, sentiment: sentiment || "", source: src, q, leader };
+    $("gdHourSel").value = String(hour);
+    $("gdSentSel").value = sentiment || "";
+    $("graphDrillModal").classList.remove("hidden");
+    reloadGraphDrilldown(true);
+  }
+  async function reloadGraphDrilldown(refreshSheet = true) {
+    const hour = parseInt($("gdHourSel").value || "-1", 10);
+    const sentiment = $("gdSentSel").value || "";
+    const dt = selectedDate || (latestPayload && latestPayload.active_date) || "";
+    const { source, q, leader } = graphDrillState;
+    $("gdTitle").textContent = `📊 ${hour >= 0 ? String(hour).padStart(2, "0") + ":00 IST" : "Full Day"} · ${sentiment ? sentiment.toUpperCase() : "ALL"}${q ? ` · "${q}"` : ""}`;
+    $("gdSub").textContent = "Fetching live data from Google Sheet & Memory...";
+    $("gdList").innerHTML = '<div class="col-span-full py-10 text-center text-xs text-slate-400">Loading matching posts from Google Sheet...</div>';
+    try {
+      const url = `/api/graph-drilldown?date=${encodeURIComponent(dt)}&hour=${hour}&sentiment=${encodeURIComponent(sentiment)}&source=${encodeURIComponent(source)}&q=${encodeURIComponent(q)}&leader=${encodeURIComponent(leader)}&refresh_sheet=${refreshSheet}&limit=300`;
+      const res = await api(url);
+      if (latestPayload && !customGraphState && res.hourly_chart) {
+        latestPayload.hourly_chart = res.hourly_chart;
+        latestPayload.hourly_chart_x = res.hourly_chart_x;
+        latestPayload.stats.x_today_count = res.total_x_in_day;
+        const posS = res.hourly_chart.positive.reduce((a, b) => a + b, 0);
+        const negS = res.hourly_chart.negative.reduce((a, b) => a + b, 0);
+        const neuS = res.hourly_chart.neutral.reduce((a, b) => a + b, 0);
+        latestPayload.stats.total = posS + negS + neuS;
+        latestPayload.stats.positive = posS; latestPayload.stats.negative = negS; latestPayload.stats.neutral = neuS;
+        $("kpiTotal").textContent = posS + negS + neuS;
+        $("kpiPos").textContent = posS; $("kpiNeg").textContent = negS; $("kpiNeu").textContent = neuS;
+        $("kpiX").textContent = `${res.total_x_in_day || 0} X`;
+        lastHourlySig = ""; lastDonutSig = "";
+        renderCharts(latestPayload);
+      }
+      const st = res.slot_totals || { positive: 0, negative: 0, neutral: 0 };
+      const sheetLbl = res.sheet_linked ? `Google Sheet synced (${res.sheet_rows_fetched || 0} sheet rows)` : "Live Memory";
+      $("gdSub").textContent = `${res.date} · ${res.hour_label} · ${res.total_matched} matching post(s) · Day Total: ${res.total_in_day} (${res.total_x_in_day} X) · ${sheetLbl}`;
+      $("gdCountsBar").innerHTML = `<div class="flex items-center gap-2 font-bold">
+          <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">+${st.positive} Positive</span>
+          <span class="px-2 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/40">-${st.negative} Negative</span>
+          <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">○${st.neutral} Neutral</span>
+        </div>
+        <span class="text-[11px] text-slate-400">Showing ${(res.items || []).length} of ${res.total_matched}</span>`;
+
+      const items = res.items || [];
+      if (!items.length) {
+        $("gdList").innerHTML = '<div class="col-span-full py-10 text-center text-xs text-slate-400">No posts found for this exact hour and sentiment filter.</div>';
+        return;
+      }
+      const haveIds = new Set(allItems.map(x => x.id));
+      items.forEach(it => { if (!haveIds.has(it.id)) { haveIds.add(it.id); allItems.push(it); } });
+
+      $("gdList").innerHTML = items.map(it => {
+        const sent = it.sentiment === "negative" ? '<span class="px-2 py-0.5 rounded bg-red-600 text-white font-bold">NEGATIVE</span>'
+          : it.sentiment === "positive" ? '<span class="px-2 py-0.5 rounded bg-emerald-600/90 text-white font-bold">POSITIVE</span>'
+          : '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 font-bold">NEUTRAL</span>';
+        const border = it.sentiment === "negative" ? "border-red-500/50" : (it.sentiment === "positive" ? "border-emerald-500/45" : "border-slate-800");
+        const openMeta = `[GRAPH ${it.source}] ${it.author} | ${it.url}`;
+        return `<article data-card-id="${esc(it.id)}" class="bg-slate-950/90 rounded-xl p-3 border ${border} flex flex-col justify-between gap-2">
+          <div>
+            <div class="flex items-center justify-between gap-1 text-[10px] mb-1.5">
+              <div class="flex items-center gap-1 flex-wrap">${srcBadge(it)} ${sent} <span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">${esc(it.district)}</span></div>
+              <span class="text-emerald-300 font-semibold whitespace-nowrap">${esc(it.time_str)}</span>
+            </div>
+            <div class="text-xs font-semibold text-sky-300 mb-1">${esc(it.author)}</div>
+            <p class="text-xs text-slate-200 leading-relaxed break-words">${esc(it.text)}</p>
+          </div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 pt-1.5 border-t border-slate-800/80">
+            <span>${it.source === "X" ? `❤ ${it.likes || 0} · 🔁 ${it.retweets || 0}` : esc(it.department)} · ${esc(it.date_full || it.date_label || it.date_ist)}</span>
+            ${it.url ? `<a data-open-meta="${esc(openMeta)}" href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-bold">Open ↗</a>` : ""}
+          </div>
+        </article>`;
+      }).join("");
+    } catch (e) {
+      $("gdSub").textContent = "Failed to fetch data: " + e.message;
+      $("gdList").innerHTML = `<div class="col-span-full py-8 text-center text-xs text-red-400">${esc(e.message)}</div>`;
+    }
+  }
 
   // ---------- click delegation (including silent link-open capture) ----------
   document.addEventListener("click", e => {
@@ -2879,6 +3058,10 @@ Password: ${aObj.password}`;
         runCustomGraph(v, "ALL");
         break;
       }
+      case "hottopichide": {
+        hideHotTopic(v);
+        break;
+      }
       case "fbtrendchip": {
         if ($("fbSearchInput")) $("fbSearchInput").value = v;
         runFbKeywordSearch();
@@ -2946,7 +3129,9 @@ Password: ${aObj.password}`;
       dTitle = useX ? "Sentiment Ratio (Only X)" : "Sentiment Ratio (All)";
     }
     $("chartTitle").textContent = title;
-    $("graphXCount").textContent = "X tweets in graph: " + data.stats.x_today_count;
+    const gTot = (cd.positive || []).reduce((a, b) => a + b, 0) + (cd.negative || []).reduce((a, b) => a + b, 0) + (cd.neutral || []).reduce((a, b) => a + b, 0);
+    const sheetTag = (data.stats && data.stats.sheet_linked) ? " · Google Sheet linked" : "";
+    $("graphXCount").textContent = `Graph: ${gTot} posts (${data.stats.x_today_count || 0} X)${sheetTag}`;
     $("donutTitle").textContent = dTitle;
 
     const hSig = hourlyChartType + "|" + JSON.stringify([cd.labels, cd.negative, cd.positive, cd.neutral]);
@@ -2966,6 +3151,15 @@ Password: ${aObj.password}`;
           scales: {
             x: { stacked: isBar, ticks: { color: "#94a3b8", font: { size: 9 } }, grid: { color: "rgba(51,65,85,0.22)" } },
             y: { stacked: isBar, beginAtZero: true, ticks: { color: "#94a3b8", font: { size: 9 }, precision: 0 }, grid: { color: "rgba(51,65,85,0.22)" } }
+          },
+          onClick: (_, els, chart) => {
+            if (!els || !els.length) return;
+            const idx = els[0].index;
+            const lbl = (chart.data.labels || [])[idx] || "";
+            const hr = parseInt(String(lbl).split(":")[0], 10);
+            const dsIdx = els[0].datasetIndex;
+            const sentMap = { 0: "negative", 1: "positive", 2: "neutral" };
+            openGraphDrilldown(isNaN(hr) ? -1 : hr, els.length === 1 ? (sentMap[dsIdx] || "") : "");
           }
         }
       });
@@ -3024,7 +3218,12 @@ Password: ${aObj.password}`;
         data: { labels: ["Negative", "Positive", "Neutral"], datasets: [{ data: dv, backgroundColor: ["#ef4444", "#10b981", "#64748b"], borderWidth: 0 }] },
         options: {
           animation: false, responsive: true, maintainAspectRatio: false, resizeDelay: 250, cutout: "64%",
-          plugins: { legend: { position: "right", labels: { color: "#cbd5e1", font: { size: 10 }, boxWidth: 10 } } }
+          plugins: { legend: { position: "right", labels: { color: "#cbd5e1", font: { size: 10 }, boxWidth: 10 } } },
+          onClick: (_, els) => {
+            if (!els || !els.length) return;
+            const sentMap = { 0: "negative", 1: "positive", 2: "neutral" };
+            openGraphDrilldown(-1, sentMap[els[0].index] || "");
+          }
         }
       });
       lastDonutSig = dSig;
@@ -3656,18 +3855,36 @@ Password: ${aObj.password}`;
       $("hotTopicsList").innerHTML = '<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">Unable to load Hot Topics right now — click Refresh Hot Topics.</div>';
     }
   }
+  function hideHotTopic(topicName) {
+    if (!topicName) return;
+    hiddenHotTopics.add(topicName.toLowerCase());
+    localStorage.setItem("ciuwatch_hidden_hot", JSON.stringify(Array.from(hiddenHotTopics)));
+    renderHotTopics();
+  }
+  function resetHiddenHotTopics() {
+    hiddenHotTopics.clear();
+    localStorage.setItem("ciuwatch_hidden_hot", "[]");
+    renderHotTopics();
+  }
   function renderHotTopics() {
     if (!hotTopicsData) return;
-    const topics = hotTopicsData.topics || [];
+    const allT = hotTopicsData.topics || [];
+    const topics = allT.filter(t => !hiddenHotTopics.has((t.topic || "").toLowerCase()));
+    const hidCount = allT.length - topics.length;
+    const rstBtn = $("hotHiddenResetBtn");
+    if (rstBtn) {
+      rstBtn.classList.toggle("hidden", hidCount <= 0);
+      rstBtn.textContent = `↺ Show Hidden (${hidCount})`;
+    }
     $("hotTopicsMeta").textContent = `Updated: ${hotTopicsData.updated_at || ""} · Scanned ${hotTopicsData.scanned_items || 0} Rajasthan posts across all sources (${hotTopicsData.active_date || "Today"})`;
     if (currentSource === "HOT_TOPICS") $("postCount").textContent = `${topics.length} hot topics`;
     $("hotTopicsCloud").innerHTML = topics.map(t => {
       const surge = t.is_surging ? ' <span class="text-rose-400 font-extrabold">🔥</span>' : "";
-      return `<button data-act="hottopicsearch" data-val="${esc(t.search_query)}" class="px-2.5 py-1 rounded-full bg-slate-900 hover:bg-amber-500/20 border border-amber-500/40 text-xs text-amber-100 font-semibold transition">#${t.rank} ${esc(t.topic)} <span class="text-sky-300 font-extrabold">(${t.total_mentions})</span>${surge}</button>`;
+      return `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 hover:bg-amber-500/15 border border-amber-500/40 text-xs text-amber-100 font-semibold transition"><button data-act="hottopicsearch" data-val="${esc(t.search_query)}" class="hover:text-white">#${t.rank} ${esc(t.topic)} <span class="text-sky-300 font-extrabold">(${t.total_mentions})</span>${surge}</button><button data-act="hottopichide" data-val="${esc(t.topic)}" title="Hide this topic" class="ml-0.5 text-[10px] text-slate-400 hover:text-red-400 font-bold">✕</button></span>`;
     }).join("") || '<span class="text-xs text-slate-500">Collecting today\'s Rajasthan discussions...</span>';
 
     if (!topics.length) {
-      $("hotTopicsList").innerHTML = '<div class="glass rounded-xl p-10 text-center text-xs text-slate-400">No high-volume topics detected yet for this date. Click Refresh Hot Topics shortly.</div>';
+      $("hotTopicsList").innerHTML = '<div class="glass rounded-xl p-10 text-center text-xs text-slate-400">No visible hot topics. Click Refresh Hot Topics or Show Hidden above.</div>';
       return;
     }
     $("hotTopicsList").innerHTML = topics.map(t => {
@@ -3687,7 +3904,10 @@ Password: ${aObj.password}`;
             <span class="px-2 py-0.5 rounded text-[10px] font-bold ${sentCls}">${esc((t.sentiment || "neutral").toUpperCase())}</span>
             ${surgePill}
           </div>
-          <div class="text-xs font-extrabold text-amber-300">${t.total_mentions} mentions · <span class="text-slate-300 font-normal">${t.unique_voices} voices</span></div>
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-extrabold text-amber-300">${t.total_mentions} mentions · <span class="text-slate-300 font-normal">${t.unique_voices} voices</span></span>
+            <button data-act="hottopichide" data-val="${esc(t.topic)}" title="Hide this topic" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-red-600/30 border border-slate-700 text-slate-400 hover:text-red-200 text-[10px] font-bold">Hide ✕</button>
+          </div>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div class="flex flex-wrap items-center gap-1">${plats}</div>
