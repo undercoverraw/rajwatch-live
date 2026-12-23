@@ -1612,7 +1612,7 @@
   function friendlyErr(err, fallback = "Unable to complete this request right now. Please try again shortly.") {
     const raw = (err && err.message) ? String(err.message) : String(err || "");
     if (currentUser && currentUser.is_admin) return raw || fallback;
-    if (!raw || /groq|gemini|cloudflare|openrouter|upstash|serper|scrapecreators|google sheet|twikit|http\s*\d{3}|\{\s*"error"|unavailable/i.test(raw)) {
+    if (!raw || /groq|gemini|cloudflare|nvidia|openrouter|upstash|serper|scrapecreators|google sheet|twikit|http\s*\d{3}|\{\s*"error"|unavailable/i.test(raw)) {
       return fallback;
     }
     return raw;
@@ -5168,6 +5168,7 @@ Password: ${aObj.password}`;
         const modes = (p.cloudflare_auth_modes || []).includes("token") ? "Token" : "GlobalKey";
         list.push(`Cloudflare (${modes})`);
       }
+      if (p.nvidia_ready) list.push(`NVIDIA (${p.nvidia_keys_count || 1})`);
       if (p.openrouter_ready) list.push(`OpenRouter (${p.openrouter_keys_count || 1})`);
       badge.textContent = list.length ? `● Ready: ${list.join(" · ")}` : "⚠ Add AI keys in Render Env";
     }

@@ -119,13 +119,17 @@ CLOUDFLARE_GLOBAL_API_KEY = (os.getenv("CLOUDFLARE_GLOBAL_API_KEY", "") or os.ge
 CLOUDFLARE_EMAIL = (os.getenv("CLOUDFLARE_EMAIL", "") or os.getenv("CF_EMAIL", "")).strip().strip('"').strip("'")
 CLOUDFLARE_MODEL_FAST = os.getenv("CLOUDFLARE_MODEL_FAST", "@cf/meta/llama-3.1-8b-instruct").strip() or "@cf/meta/llama-3.1-8b-instruct"
 CLOUDFLARE_MODEL_SMART = os.getenv("CLOUDFLARE_MODEL_SMART", "@cf/meta/llama-3.3-70b-instruct-fp8-fast").strip() or "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+NVIDIA_BASE_URL = (os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").strip().rstrip("/") or "https://integrate.api.nvidia.com/v1")
+NVIDIA_MODEL_FAST = os.getenv("NVIDIA_MODEL_FAST", "").strip()
+NVIDIA_MODEL_SMART = os.getenv("NVIDIA_MODEL_SMART", "").strip()
+NVIDIA_FALLBACK_MODELS = [m.strip() for m in os.getenv("NVIDIA_FALLBACK_MODELS", "").split(",") if m.strip()]
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip().strip('"').strip("'")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip() or "openrouter/free"
 OPENROUTER_FALLBACK_MODELS = [m.strip() for m in os.getenv("OPENROUTER_FALLBACK_MODELS", "").split(",") if m.strip()]
 AI_SMART_MODE = os.getenv("AI_SMART_MODE", "failover").strip().lower()  # failover | balanced
 AI_PROVIDER_ORDER = [
     p.strip().lower() for p in os.getenv("AI_PROVIDER_ORDER", "").split(",")
-    if p.strip().lower() in ("groq", "gemini", "cloudflare", "openrouter")
+    if p.strip().lower() in ("groq", "gemini", "cloudflare", "nvidia", "openrouter")
 ]
 DEFAULT_AI_DAILY_LIMIT = max(0, min(500, int(os.getenv("DEFAULT_AI_DAILY_LIMIT", "25"))))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
@@ -7719,17 +7723,18 @@ async def api_fb_keyword_search(
 # ============================================================================
 GROQ_KEY_TURN: int = 0
 AI_CALLS_SESSION: int = 0
-AI_PROVIDERS_ALL = ("groq", "gemini", "cloudflare", "openrouter")
+AI_PROVIDERS_ALL = ("groq", "gemini", "cloudflare", "nvidia", "openrouter")
 AI_PROVIDER_LABELS = {
     "groq": "Groq AI",
     "gemini": "Google Gemini",
     "cloudflare": "Cloudflare Workers AI",
+    "nvidia": "NVIDIA NIM",
     "openrouter": "OpenRouter",
 }
-AI_DEFAULT_ORDER_FAST = ["groq", "cloudflare", "gemini", "openrouter"]
-AI_DEFAULT_ORDER_SMART = ["groq", "gemini", "cloudflare", "openrouter"]
+AI_DEFAULT_ORDER_FAST = ["groq", "cloudflare", "gemini", "nvidia", "openrouter"]
+AI_DEFAULT_ORDER_SMART = ["groq", "gemini", "nvidia", "cloudflare", "openrouter"]
 AI_RR_TURN: Dict[str, int] = {"fast": 0, "smart": 0}
-AI_KEY_TURN: Dict[str, int] = {"groq": 0, "gemini": 0, "cloudflare": 0, "openrouter": 0}
+AI_KEY_TURN: Dict[str, int] = {"groq": 0, "gemini": 0, "cloudflare": 0, "nvidia": 0, "openrouter": 0}
 AI_KEY_COOLDOWN: Dict[str, float] = {}  # "{provider}:{key_idx}" -> epoch ts
 AI_PROVIDER_STATS: Dict[str, Dict[str, Any]] = {}
 _CF_ACCOUNT_ID_CACHE: str = ""
@@ -7757,6 +7762,15 @@ def get_groq_keys() -> List[str]:
 
 def get_gemini_keys() -> List[str]:
     return _load_key_pool("GEMINI_API_KEY", 6)
+
+
+def get_nvidia_keys() -> List[str]:
+    keys: List[str] = []
+    for base in ("NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY", "NVAPI_KEY"):
+        for k in _load_key_pool(base, 6):
+            if k not in keys:
+                keys.append(k)
+    return keys
 
 
 def get_openrouter_keys() -> List[str]:
@@ -7925,6 +7939,8 @@ def _provider_configured(prov: str) -> bool:
         return bool(get_gemini_keys())
     if prov == "cloudflare":
         return bool(get_cloudflare_auths())
+    if prov == "nvidia":
+        return bool(get_nvidia_keys())
     if prov == "openrouter":
         return bool(get_openrouter_keys())
     return False
@@ -7957,6 +7973,7 @@ def get_ai_providers_status() -> Dict[str, Any]:
     g_keys = get_groq_keys()
     gem_keys = get_gemini_keys()
     cf_auths = get_cloudflare_auths()
+    nv_keys = get_nvidia_keys()
     or_keys = get_openrouter_keys()
     now = time.time()
     order_fast = list(AI_PROVIDER_ORDER) if AI_PROVIDER_ORDER else list(AI_DEFAULT_ORDER_FAST)
@@ -7989,6 +8006,12 @@ def get_ai_providers_status() -> Dict[str, Any]:
             else:
                 auth_info = "Missing CLOUDFLARE_API_TOKEN"
             models_info = f"{CLOUDFLARE_MODEL_FAST} / {CLOUDFLARE_MODEL_SMART}"
+        elif p == "nvidia":
+            auth_info = f"{len(nv_keys)} key(s)" if nv_keys else "Missing NVIDIA_API_KEY"
+            if NVIDIA_MODEL_FAST or NVIDIA_MODEL_SMART:
+                models_info = f"{NVIDIA_MODEL_FAST or 'auto'} / {NVIDIA_MODEL_SMART or 'auto'}"
+            else:
+                models_info = "auto-discover (/v1/models)"
         else:
             auth_info = f"{len(or_keys)} key(s)" if or_keys else "Missing OPENROUTER_API_KEY"
             models_info = OPENROUTER_MODEL
@@ -8023,9 +8046,13 @@ def get_ai_providers_status() -> Dict[str, Any]:
         "cloudflare_email_missing": bool(CLOUDFLARE_GLOBAL_API_KEY and not CLOUDFLARE_EMAIL),
         "cloudflare_fast_model": CLOUDFLARE_MODEL_FAST,
         "cloudflare_smart_model": CLOUDFLARE_MODEL_SMART,
+        "nvidia_ready": bool(nv_keys),
+        "nvidia_keys_count": len(nv_keys),
+        "nvidia_fast_model": NVIDIA_MODEL_FAST or "auto",
+        "nvidia_smart_model": NVIDIA_MODEL_SMART or "auto",
         "openrouter_ready": bool(or_keys),
         "openrouter_keys_count": len(or_keys),
-        "any_ready": bool(g_keys or gem_keys or cf_auths or or_keys),
+        "any_ready": bool(g_keys or gem_keys or cf_auths or nv_keys or or_keys),
         "smart_mode": AI_SMART_MODE if AI_SMART_MODE in ("failover", "balanced") else "failover",
         "provider_order_fast": order_fast,
         "provider_order_smart": order_smart,
@@ -8043,7 +8070,7 @@ def _user_ai_quota_info(em: str) -> Dict[str, Any]:
     limit = int(u.get("ai_daily_limit", DEFAULT_AI_DAILY_LIMIT))
     usage_map = u.get("ai_usage_by_day") or {}
     used = int(usage_map.get(today, 0))
-    any_ai = bool(get_groq_keys() or get_gemini_keys() or get_cloudflare_auths() or get_openrouter_keys())
+    any_ai = bool(get_groq_keys() or get_gemini_keys() or get_cloudflare_auths() or get_nvidia_keys() or get_openrouter_keys())
     if is_super_admin_email(eml):
         return {"limit": 9999, "used": used, "remaining": 9999, "is_unlimited": True, "ai_ready": any_ai}
     return {"limit": limit, "used": used, "remaining": max(0, limit - used), "is_unlimited": False, "ai_ready": any_ai}
@@ -8437,6 +8464,168 @@ async def _try_cloudflare(system_prompt: str, user_prompt: str, tier: str, max_t
     return None, "", last_err or "Cloudflare cooling down"
 
 
+async def _discover_nvidia_models(api_key: str, tier: str = "smart") -> List[str]:
+    cache_key = f"nvidia:{tier}"
+    ent = _DISCOVERED_MODELS.get(cache_key)
+    if ent and (time.time() - ent[0]) < 21600:
+        return ent[1]
+    try:
+        r = await _sem_get(
+            f"{NVIDIA_BASE_URL}/models",
+            kind="http",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=12,
+        )
+        if r.status_code == 200:
+            rows = (_json_loads(r.content) or {}).get("data") or []
+            skip = (
+                "embed", "rerank", "reward", "clip", "parse", "ocr", "guard", "safety",
+                "shield", "whisper", "tts", "audio", "speech", "diffusion", "flux",
+                "dino", "deplot", "cosmos", "molmim", "diffdock", "alphafold", "protein",
+                "esmfold", "nv-ground", "vila", "neva", "paligemma", "kosmos", "gliner",
+                "riva", "parakeet", "canary", "bge-", "e5-", "arctic-embed",
+            )
+            cands: List[str] = []
+            for x in rows:
+                if not isinstance(x, dict) or not x.get("id"):
+                    continue
+                mid = str(x["id"]).strip()
+                low = mid.lower()
+                if any(s in low for s in skip):
+                    continue
+                if mid not in cands:
+                    cands.append(mid)
+
+            def _nv_rank(m: str):
+                ml = m.lower()
+                is_inst = 0 if ("instruct" in ml or "chat" in ml or "nemotron" in ml or "deepseek" in ml or "qwen" in ml) else 1
+                is_big = 0 if any(sz in ml for sz in ("70b", "72b", "120b", "253b", "405b", "671b", "49b", "32b", "27b", "24b")) else 1
+                is_small = 0 if any(sz in ml for sz in ("8b", "7b", "9b", "4b", "3b", "mini", "nano", "flash", "lite", "14b", "12b")) else 1
+                fam = 0 if "nemotron" in ml else (1 if "llama" in ml else (2 if "qwen" in ml else (3 if "deepseek" in ml else (4 if "mistral" in ml else 5))))
+                return (is_inst, is_small if tier == "fast" else is_big, fam, m)
+
+            cands.sort(key=_nv_rank)
+            chosen = cands[:8]
+            _DISCOVERED_MODELS[cache_key] = (time.time(), chosen)
+            return chosen
+    except Exception as e:
+        log.debug("NVIDIA model discovery skip: %s", e)
+    return []
+
+
+async def _try_nvidia(system_prompt: str, user_prompt: str, tier: str, max_tokens: int, json_mode: bool) -> Tuple[Optional[str], str, str]:
+    keys = get_nvidia_keys()
+    if not keys:
+        return None, "", "NVIDIA_API_KEY not set"
+    configured_models = _dedup_models(
+        ([NVIDIA_MODEL_FAST] if tier == "fast" else [NVIDIA_MODEL_SMART])
+        + list(NVIDIA_FALLBACK_MODELS)
+        + ([NVIDIA_MODEL_SMART] if tier == "fast" else [NVIDIA_MODEL_FAST])
+    )
+    n = len(keys)
+    now = time.time()
+    tried = 0
+    last_err, last_cd, last_reason, last_rl = "", 60, "Temporary error", False
+    start_turn = AI_KEY_TURN.get("nvidia", 0)
+    discovered_done = False
+
+    for step in range(n):
+        idx = (start_turn + step) % n
+        if AI_KEY_COOLDOWN.get(f"nvidia:{idx}", 0.0) > now and step < n - 1:
+            continue
+        tried += 1
+        api_key = keys[idx]
+        m_list = list(configured_models)
+        if not m_list:
+            discovered_done = True
+            m_list = await _discover_nvidia_models(api_key, tier=tier)
+            if not m_list:
+                last_err, last_cd, last_reason, last_rl = "NVIDIA: could not discover chat models from /v1/models", 180, "Model discovery failed", False
+                continue
+        m_i = 0
+        while m_i < len(m_list):
+            model = m_list[m_i]
+            m_i += 1
+            payload: Dict[str, Any] = {
+                "model": model,
+                "temperature": 0.15 if json_mode else 0.25,
+                "max_tokens": max_tokens,
+                "stream": False,
+                "messages": [
+                    {"role": "system", "content": system_prompt[:3500]},
+                    {"role": "user", "content": user_prompt[:9000]},
+                ],
+            }
+            if json_mode:
+                payload["response_format"] = {"type": "json_object"}
+            t0 = time.monotonic()
+            try:
+                r = await _sem_post(
+                    f"{NVIDIA_BASE_URL}/chat/completions",
+                    kind="http",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
+                    json=payload,
+                    timeout=28,
+                )
+                if r.status_code == 400 and json_mode:
+                    payload.pop("response_format", None)
+                    r = await _sem_post(
+                        f"{NVIDIA_BASE_URL}/chat/completions",
+                        kind="http",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                            "Accept": "application/json",
+                        },
+                        json=payload,
+                        timeout=28,
+                    )
+                if r.status_code == 200:
+                    data = _json_loads(r.content)
+                    msg = ((data.get("choices") or [{}])[0].get("message") or {})
+                    txt = str(msg.get("content") or "").strip()
+                    if "<think>" in txt and "</think>" in txt:
+                        txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S).strip()
+                    if txt:
+                        lat = int((time.monotonic() - t0) * 1000)
+                        AI_KEY_TURN["nvidia"] = (idx + 1) % n
+                        _mark_ai_ok("nvidia", model, lat, key_idx=idx)
+                        health_ok("NVIDIA NIM", int(AI_PROVIDER_STATS["nvidia"]["calls_ok"]))
+                        return txt, f"NVIDIA ({model})", ""
+                err_s = f"NVIDIA ({model}) HTTP {r.status_code}: {r.text[:140]}"
+                cd_s, reason, is_rl = _classify_ai_cooldown(r.status_code, r.text, r)
+                last_err, last_cd, last_reason, last_rl = err_s, cd_s, reason, is_rl
+                log.warning("NVIDIA key #%d fail: %s", idx + 1, err_s)
+                low_t = r.text.lower()
+                if r.status_code in (404, 410) or "not found" in low_t or "does not exist" in low_t or "decommissioned" in low_t or "end of life" in low_t:
+                    if not discovered_done:
+                        discovered_done = True
+                        for dm in await _discover_nvidia_models(api_key, tier=tier):
+                            if dm not in m_list:
+                                m_list.append(dm)
+                    continue
+                if r.status_code in (401, 402, 403):
+                    _mark_ai_key_fail("nvidia", idx, cd_s)
+                    break
+                if r.status_code in (429, 500, 502, 503, 504) and m_i < len(m_list):
+                    continue
+                _mark_ai_key_fail("nvidia", idx, cd_s)
+                break
+            except Exception as e:
+                last_err, last_cd, last_reason, last_rl = f"NVIDIA err: {str(e)[:120]}", 60, "Timeout / network error", False
+                if m_i < len(m_list):
+                    continue
+                _mark_ai_key_fail("nvidia", idx, 60)
+                break
+    if tried > 0 and last_err:
+        _mark_ai_provider_fail("nvidia", last_err, last_cd, last_reason, is_rl=last_rl)
+    return None, "", last_err or "All NVIDIA keys cooling down"
+
+
 async def _try_openrouter(system_prompt: str, user_prompt: str, tier: str, max_tokens: int, json_mode: bool) -> Tuple[Optional[str], str, str]:
     keys = get_openrouter_keys()
     if not keys:
@@ -8531,7 +8720,7 @@ async def _call_ai(
     json_mode: bool = False,
 ) -> Tuple[str, str]:
     """
-    Smart 4-Provider AI Router (Groq + Google Gemini + Cloudflare Workers AI + OpenRouter):
+    Smart 5-Provider AI Router (Groq + Google Gemini + Cloudflare Workers AI + NVIDIA NIM + OpenRouter):
       - Auto-discovers working models on 404 so deprecated model slugs never break production!
       - Task-aware priority + circuit-breaker cooldown + optional balanced round-robin mode.
     """
@@ -8544,6 +8733,7 @@ async def _call_ai(
         "groq": _try_groq,
         "gemini": _try_gemini,
         "cloudflare": _try_cloudflare,
+        "nvidia": _try_nvidia,
         "openrouter": _try_openrouter,
     }
     errors: List[str] = []
@@ -9463,7 +9653,7 @@ async def admin_ai_apply_fix(req: AdminAiApplyFixReq, super_admin: Dict[str, Any
             results.append("Reset all X API cookie cooldowns.")
         elif kind == "reset_ai_cooldowns":
             reset_all_ai_cooldowns()
-            results.append("Reset all AI provider cooldowns (Groq, Gemini, Cloudflare, OpenRouter).")
+            results.append("Reset all AI provider cooldowns (Groq, Gemini, Cloudflare, NVIDIA, OpenRouter).")
         elif kind == "clear_cache":
             CACHE.clear()
             FEED_PAYLOAD_CACHE.clear()
