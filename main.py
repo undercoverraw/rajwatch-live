@@ -64,6 +64,28 @@ class FastJSONResponse(Response):
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ciu")
 
+SERVER_ERROR_LOG: List[Dict[str, Any]] = []
+
+
+class _RingErrorHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord):
+        if record.levelno >= logging.WARNING:
+            try:
+                SERVER_ERROR_LOG.append({
+                    "ts": time.time(),
+                    "level": record.levelname,
+                    "msg": self.format(record)[:320],
+                })
+                if len(SERVER_ERROR_LOG) > 60:
+                    del SERVER_ERROR_LOG[:-60]
+            except Exception:
+                pass
+
+
+_ring_h = _RingErrorHandler()
+_ring_h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+log.addHandler(_ring_h)
+
 IST = timezone(timedelta(hours=5, minutes=30))
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
@@ -86,6 +108,16 @@ SCRAPECREATORS_API_KEY = os.getenv("SCRAPECREATORS_API_KEY", "").strip()
 META_AD_TOKEN = os.getenv("META_AD_TOKEN", "").strip()
 META_GRAPH_VERSION = os.getenv("META_GRAPH_VERSION", "v27.0").strip() or "v27.0"
 META_AD_TTL = max(900, int(os.getenv("META_AD_TTL_SECONDS", "3600")))
+GROQ_MODEL_FAST = os.getenv("GROQ_MODEL_FAST", "llama-3.1-8b-instant").strip() or "llama-3.1-8b-instant"
+GROQ_MODEL_SMART = os.getenv("GROQ_MODEL_SMART", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip().strip('"').strip("'")
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free").strip()
+DEFAULT_AI_DAILY_LIMIT = max(0, min(500, int(os.getenv("DEFAULT_AI_DAILY_LIMIT", "25"))))
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
+GITHUB_REPO = os.getenv("GITHUB_REPO", "").strip()
+GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main").strip() or "main"
 
 # ============================================================================
 # AUTH, OTP EMAIL & HIDDEN ADMIN CONFIGURATION (Render Environment Variables)
@@ -413,17 +445,73 @@ ATTACK = [
     "निशाना", "तंज", "आड़े हाथ", "कटघरे में", "हमला बोला", "सवाल उठाए", "घेरा", "बरसे", "पलटवार", "कटाक्ष", "भड़के", "कोसा",
 ]
 DISTRICTS = {
-    "Jaipur": ["jaipur", "जयपुर", "jda"], "Jodhpur": ["jodhpur", "जोधपुर"],
-    "Udaipur": ["udaipur", "उदयपुर"], "Kota": ["kota", "कोटा"], "Ajmer": ["ajmer", "अजमेर"],
-    "Bikaner": ["bikaner", "बीकानेर"], "Bharatpur": ["bharatpur", "भरतपुर"], "Sikar": ["sikar", "सीकर"],
-    "Alwar": ["alwar", "अलवर"], "Barmer": ["barmer", "बाड़मेर"], "Nagaur": ["nagaur", "नागौर"],
-    "Jhunjhunu": ["jhunjhunu", "झुंझुनू", "झुंझुनूं"], "Bhilwara": ["bhilwara", "भीलवाड़ा"],
-    "Pali": ["pali", "पाली"], "Dausa": ["dausa", "दौसा"], "Churu": ["churu", "चूरू"],
-    "Ganganagar": ["ganganagar", "गंगानगर"], "Hanumangarh": ["hanumangarh", "हनुमानगढ़"],
-    "Chittorgarh": ["chittorgarh", "चित्तौड़गढ़"], "Banswara": ["banswara", "बांसवाड़ा"],
-    "Jaisalmer": ["jaisalmer", "जैसलमेर"], "Tonk": ["tonk", "टोंक"],
-    "Sawai Madhopur": ["sawai madhopur", "सवाई माधोपुर"], "Karauli": ["karauli", "करौली"],
-    "Dholpur": ["dholpur", "धौलपुर"], "Jhalawar": ["jhalawar", "झालावाड़"],
+    "Jaipur": ["jaipur", "जयपुर", "jda"],
+    "Alwar": ["alwar", "अलवर"],
+    "Dausa": ["dausa", "दौसा"],
+    "Sikar": ["sikar", "सीकर"],
+    "Jhunjhunu": ["jhunjhunu", "झुंझुनू", "झुंझुनूं"],
+    "Kotputli-Behror": ["kotputli", "behror", "कोटपूतली", "बहरोड़"],
+    "Khairthal-Tijara": ["khairthal", "tijara", "bhiwadi", "खैरथल", "तिजारा", "भिवाड़ी"],
+    "Jodhpur": ["jodhpur", "जोधपुर"],
+    "Barmer": ["barmer", "बाड़मेर"],
+    "Jaisalmer": ["jaisalmer", "जैसलमेर"],
+    "Jalore": ["jalore", "jalor", "जालोर", "जालौर"],
+    "Pali": ["pali", "पाली"],
+    "Sirohi": ["sirohi", "mount abu", "सिरोही", "माउंट आबू"],
+    "Balotra": ["balotra", "बालोतरा"],
+    "Phalodi": ["phalodi", "फलोदी"],
+    "Udaipur": ["udaipur", "उदयपुर"],
+    "Chittorgarh": ["chittorgarh", "चित्तौड़गढ़"],
+    "Banswara": ["banswara", "बांसवाड़ा"],
+    "Dungarpur": ["dungarpur", "डूंगरपुर"],
+    "Rajsamand": ["rajsamand", "राजसमंद"],
+    "Pratapgarh": ["pratapgarh", "प्रतापगढ़"],
+    "Salumbar": ["salumbar", "सलूंबर"],
+    "Kota": ["kota", "कोटा"],
+    "Bundi": ["bundi", "बूंदी"],
+    "Baran": ["baran", "बारां"],
+    "Jhalawar": ["jhalawar", "झालावाड़"],
+    "Ajmer": ["ajmer", "अजमेर"],
+    "Bhilwara": ["bhilwara", "भीलवाड़ा"],
+    "Nagaur": ["nagaur", "नागौर"],
+    "Tonk": ["tonk", "टोंक"],
+    "Beawar": ["beawar", "ब्यावर"],
+    "Didwana-Kuchaman": ["didwana", "kuchaman", "डीडवाना", "कुचामन"],
+    "Kekri": ["kekri", "केकड़ी"],
+    "Bikaner": ["bikaner", "बीकानेर"],
+    "Churu": ["churu", "चूरू"],
+    "Ganganagar": ["ganganagar", "sri ganganagar", "गंगानगर", "श्रीगंगानगर"],
+    "Hanumangarh": ["hanumangarh", "हनुमानगढ़"],
+    "Anupgarh": ["anupgarh", "अनूपगढ़"],
+    "Bharatpur": ["bharatpur", "भरतपुर"],
+    "Dholpur": ["dholpur", "धौलपुर"],
+    "Karauli": ["karauli", "करौली"],
+    "Sawai Madhopur": ["sawai madhopur", "सवाई माधोपुर"],
+    "Deeg": ["deeg", "डीग"],
+    "Gangapur City": ["gangapur", "गंगापुर सिटी"],
+}
+
+RAJASTHAN_DIVISIONS: Dict[str, List[str]] = {
+    "Jaipur": ["Jaipur", "Alwar", "Dausa", "Sikar", "Jhunjhunu", "Kotputli-Behror", "Khairthal-Tijara"],
+    "Jodhpur": ["Jodhpur", "Barmer", "Jaisalmer", "Jalore", "Pali", "Sirohi", "Balotra", "Phalodi"],
+    "Udaipur": ["Udaipur", "Chittorgarh", "Banswara", "Dungarpur", "Rajsamand", "Pratapgarh", "Salumbar"],
+    "Kota": ["Kota", "Bundi", "Baran", "Jhalawar"],
+    "Ajmer": ["Ajmer", "Bhilwara", "Nagaur", "Tonk", "Beawar", "Didwana-Kuchaman", "Kekri"],
+    "Bikaner": ["Bikaner", "Churu", "Ganganagar", "Hanumangarh", "Anupgarh"],
+    "Bharatpur": ["Bharatpur", "Dholpur", "Karauli", "Sawai Madhopur", "Deeg", "Gangapur City"],
+}
+DIVISION_REGION_HINTS: Dict[str, List[str]] = {
+    "Jaipur": ["jaipur division", "जयपुर संभाग", "shekhawati", "शेखावाटी", "dhundhar", "ढूंढाड़"],
+    "Jodhpur": ["jodhpur division", "जोधपुर संभाग", "marwar", "मारवाड़"],
+    "Udaipur": ["udaipur division", "उदयपुर संभाग", "mewar", "मेवाड़", "vagad", "वागड़"],
+    "Kota": ["kota division", "कोटा संभाग", "hadoti", "हाड़ौती"],
+    "Ajmer": ["ajmer division", "अजमेर संभाग", "merwara", "मेरवाड़ा"],
+    "Bikaner": ["bikaner division", "बीकानेर संभाग", "jangladesh", "बीकाणा"],
+    "Bharatpur": ["bharatpur division", "भरतपुर संभाग", "braj", "मेवात", "चंबल संभाग"],
+}
+CUSTOM_DIVISIONS_DB: Dict[str, List[str]] = {}
+_DISTRICT_TO_DIVISION: Dict[str, str] = {
+    d: div for div, dlist in RAJASTHAN_DIVISIONS.items() for d in dlist
 }
 DEPARTMENTS = {
     "Politics & CMO": ["cm", "bhajanlal", "bhajan lal", "cmo", "rajcmo", "congress", "bjp", "minister", "mla", "mp", "election",
@@ -686,6 +774,74 @@ def detect_department(text: str) -> str:
     return _best(DEPT_RX, text, "General / Admin")
 
 
+def get_all_divisions() -> Dict[str, List[str]]:
+    out = {k: list(v) for k, v in RAJASTHAN_DIVISIONS.items()}
+    for k, v in CUSTOM_DIVISIONS_DB.items():
+        if k and isinstance(v, list) and v:
+            out[k] = list(v)
+    return out
+
+
+def resolve_division_name(raw: str) -> str:
+    s = clean_text(raw or "").strip()
+    if not s:
+        return ""
+    low = s.lower().replace(" division", "").strip()
+    for name in get_all_divisions().keys():
+        if name.lower() == low or name.lower() == s.lower():
+            return name
+    return ""
+
+
+def detect_division(district: str, text: str = "") -> str:
+    if district and district in _DISTRICT_TO_DIVISION:
+        return _DISTRICT_TO_DIVISION[district]
+    low = (text or "").lower()
+    for div_name, hints in DIVISION_REGION_HINTS.items():
+        if any(h in low for h in hints):
+            return div_name
+    for div_name, terms in CUSTOM_DIVISIONS_DB.items():
+        if any(t.lower() in low for t in terms if t):
+            return div_name
+    return "Statewide"
+
+
+def division_search_terms(div_name: str) -> List[str]:
+    div = resolve_division_name(div_name)
+    if not div:
+        return []
+    dists = get_all_divisions().get(div, [])
+    out: List[str] = []
+    for d in dists[:6]:
+        if d in DISTRICTS:
+            out.append(d)
+        else:
+            out.append(d)
+    return out or [div]
+
+
+def item_matches_division(obj: Dict[str, Any], div_name: str) -> bool:
+    div = resolve_division_name(div_name)
+    if not div:
+        return True
+    dists = get_all_divisions().get(div, [])
+    if obj.get("division") == div:
+        return True
+    if obj.get("district") in dists:
+        return True
+    hay = (obj.get("hay") or f"{obj.get('text', '')} {obj.get('author', '')} {obj.get('handle', '')}").lower()
+    for d in dists:
+        if d.lower() in hay:
+            return True
+        for alias in DISTRICTS.get(d, []):
+            if alias.lower() in hay:
+                return True
+    for h in DIVISION_REGION_HINTS.get(div, []):
+        if h.lower() in hay:
+            return True
+    return False
+
+
 def clean_text(raw: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(raw or ""))).strip()
 
@@ -772,7 +928,7 @@ def enrich_item(item: Dict[str, Any]) -> Dict[str, Any]:
         "confidence": res["confidence"], "sentiment_reason": res["reason"],
         "user_corrected": res["user_corrected"], "flagged_conflict": res["flagged_conflict"],
         "leaders": detect_leaders(text, item.get("author", ""), item.get("handle", "")),
-        "language": detect_language(text), "district": detect_district(text),
+        "language": detect_language(text), "district": (dist_det := detect_district(text)), "division": detect_division(dist_det, text),
         "department": detect_department(text), "hour_ist": dt_ist.hour,
         "date_ist": dt_ist.strftime("%Y-%m-%d"), "date_label": dt_ist.strftime("%d %b"),
         "date_full": dt_ist.strftime("%d %b %Y"),
@@ -968,6 +1124,7 @@ def _daily_rec(it: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "hour": it["hour_ist"], "sentiment": it["sentiment"], "source": it["source"],
         "leaders": it.get("leaders", []), "district": it.get("district", "Statewide"),
+        "division": it.get("division") or detect_division(it.get("district", "Statewide"), it.get("text", "")),
         "department": it.get("department", "General / Admin"),
         "hay": f"{it.get('text', '')[:200]} {it.get('author', '')} {it.get('handle', '')}".lower(),
     }
@@ -1606,6 +1763,8 @@ async def load_state():
             if isinstance(m.get("feedback_log"), list):
                 FEEDBACK_LOG[:] = m["feedback_log"][-100:]
             MANUAL_STORE.update(m.get("manual") or {})
+            if isinstance(m.get("custom_divisions"), dict):
+                CUSTOM_DIVISIONS_DB.update(m.get("custom_divisions") or {})
             if isinstance(m.get("keywords"), list) and m["keywords"]:
                 ACTIVE_KEYWORDS[:] = m["keywords"][:10]
         except Exception as e:
@@ -1771,6 +1930,7 @@ async def save_state(force: bool = False, include_heavy: bool = False):
             meta_raw = _json_dumps({
                 "keywords": ACTIVE_KEYWORDS, "learned": LEARNED_LEXICON,
                 "overrides": ITEM_OVERRIDES, "feedback_log": FEEDBACK_LOG[-100:], "manual": MANUAL_STORE,
+                "custom_divisions": CUSTOM_DIVISIONS_DB,
             })
             _queue_set(META_KEY, _kv_pack(meta_raw), 1209600)
 
@@ -2446,7 +2606,7 @@ async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_use
                 by_day.pop(old_d, None)
         mark_auth_dirty(urgent=False)
 
-    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING", "TOP_NEWS", "FB_CLIP", "FB_SEARCH"}
+    allowed_types = {"SEARCH", "FILTER", "TAB_VIEW", "LINK_OPEN", "EXPORT", "PAUSE_RESUME", "LEADER_VIEW", "BRIEF_COPY", "DATE_VIEW", "WATCHLIST", "TRENDING", "TOP_NEWS", "FB_CLIP", "FB_SEARCH", "AI_SEARCH", "AI_EXPLAIN", "AI_HEATMAP", "DIVISION_VIEW"}
     for ev in (req.events or [])[:25]:
         et = (ev.type or "").upper().strip()
         if et in allowed_types:
@@ -2538,6 +2698,8 @@ def _build_admin_dataset(
             "links_total": int(c_all.get("LINK_OPEN", 0)),
             "ai_marks_total": int(c_all.get("AI_FEEDBACK", 0)),
             "ai_conflicts": int(c_all.get("AI_CONFLICTS", 0)),
+            "ai_daily_limit": int(u.get("ai_daily_limit", DEFAULT_AI_DAILY_LIMIT)),
+            "ai_used_today": int((u.get("ai_usage_by_day") or {}).get(target_date, 0)),
             "exports_total": int(c_all.get("EXPORT", 0)) + int(c_all.get("BRIEF_COPY", 0)),
             "watchlist": list(u.get("watchlist") or []),
             "assigned_password": (
@@ -2863,6 +3025,8 @@ def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
             "active_mins_day": round(sec_today / 60.0, 1),
             "actions_day": sum(int(v) for v in dc.values()),
             "searches_total": int(c_all.get("SEARCH", 0)) + int(c_all.get("FILTER", 0)),
+            "ai_daily_limit": int(u.get("ai_daily_limit", DEFAULT_AI_DAILY_LIMIT)),
+            "ai_used_today": int((u.get("ai_usage_by_day") or {}).get(target_date, 0)),
             "last_device": u.get("last_device", ""),
             "last_ip": u.get("last_ip", ""),
         })
@@ -4025,6 +4189,7 @@ async def custom_graph(
     source: str = Query(default="ALL"),
     leader: str = Query(default=""),
     date: str = Query(default=""),
+    division: str = Query(default=""),
     refresh_sheet: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_user),
 ):
@@ -4046,9 +4211,12 @@ async def custom_graph(
     pos, neg, neu = {h: 0 for h in hours}, {h: 0 for h in hours}, {h: 0 for h in hours}
     q_list = [q_clean] if q_clean else []
     matched = 0
+    div_key = resolve_division_name(division)
     for rec in _day_bucket(target_date)["daily"].values():
         rsrc = rec.get("source", "")
         if (src_f == "X" and rsrc != "X") or (src_f == "MEDIA" and rsrc == "X"):
+            continue
+        if div_key and not item_matches_division(rec, div_key):
             continue
         if ld_f and ld_f not in (rec.get("leaders") or []):
             continue
@@ -4077,6 +4245,7 @@ async def api_graph_drilldown(
     source: str = Query(default="ALL"),
     q: str = Query(default=""),
     leader: str = Query(default=""),
+    division: str = Query(default=""),
     refresh_sheet: bool = Query(default=True),
     limit: int = Query(default=250, ge=20, le=1000),
     user: Dict[str, Any] = Depends(require_user),
@@ -4113,12 +4282,15 @@ async def api_graph_drilldown(
         if it.get("date_ist") == target_date and iid not in merged:
             merged[iid] = it
 
+    div_key = resolve_division_name(division)
     q_list = [q_clean] if q_clean else []
     matched: List[Dict[str, Any]] = []
     pos_c = neg_c = neu_c = 0
     for it in merged.values():
         rsrc = it.get("source", "")
         if (src_f == "X" and rsrc != "X") or (src_f == "MEDIA" and rsrc == "X"):
+            continue
+        if div_key and not item_matches_division(it, div_key):
             continue
         if ld_f and ld_f not in (it.get("leaders") or []):
             continue
@@ -4144,6 +4316,8 @@ async def api_graph_drilldown(
     mk = lambda: {h: 0 for h in hours}  # noqa: E731
     h_pos, h_neg, h_neu, hx_pos, hx_neg, hx_neu = mk(), mk(), mk(), mk(), mk(), mk()
     for rec in b["daily"].values():
+        if div_key and not item_matches_division(rec, div_key):
+            continue
         rh = rec.get("hour", 0)
         if rh not in h_pos:
             continue
@@ -4204,7 +4378,7 @@ async def get_x_filter_live(filter_kw: List[str], force: bool):
     return stored_tweets_for(filter_kw, time.time(), include_leaders=False), res["status"], res["error"]
 
 
-def _slice_feed_response(base_payload: Dict[str, Any], full_items: List[Dict[str, Any]], page: int, page_size: int, is_adm: bool, x_status: str, x_error: str) -> Dict[str, Any]:
+def _slice_feed_response(base_payload: Dict[str, Any], full_items: List[Dict[str, Any]], page: int, page_size: int, is_adm: bool, x_status: str, x_error: str, user_email: str = "") -> Dict[str, Any]:
     total_items = len(full_items)
     total_pages = max(1, (total_items + page_size - 1) // page_size)
     safe_page = min(max(1, page), total_pages)
@@ -4230,6 +4404,8 @@ def _slice_feed_response(base_payload: Dict[str, Any], full_items: List[Dict[str
     out = dict(base_payload)
     out["items"] = page_items
     out["pagination"] = pagination
+    if user_email:
+        out["ai_quota"] = _user_ai_quota_info(user_email)
     if is_adm:
         now_ts = time.time()
         out["x_status"] = x_status
@@ -4255,12 +4431,15 @@ async def api_feed(
     live_filter: bool = Query(default=False),
     force: bool = Query(default=False),
     date: str = Query(default=""),
+    division: str = Query(default=""),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=120, ge=20, le=500),
     user: Dict[str, Any] = Depends(require_user),
 ):
+    div_key = resolve_division_name(division)
+    div_terms = division_search_terms(div_key) if div_key else []
     user_kws = sanitize_keywords(keywords)
-    kw_list = user_kws if user_kws else list(DEFAULT_KEYWORDS)
+    kw_list = user_kws if user_kws else (div_terms if div_terms else list(DEFAULT_KEYWORDS))
     now_ist = datetime.now(IST)
     now_ts, today_str = now_ist.timestamp(), now_ist.strftime("%Y-%m-%d")
     date_window = validate_date(date, today_str)
@@ -4269,14 +4448,14 @@ async def api_feed(
     is_adm = bool(user.get("is_admin"))
 
     # Fast Dashboard Cache (serves 100+ concurrent users in <1ms with zero CPU recomputation!)
-    dash_key = f"{'arch' if is_archive else 'live'}:{active_date}:{'|'.join(sorted(k.lower() for k in user_kws[:8]))}"
+    dash_key = f"{'arch' if is_archive else 'live'}:{active_date}:{div_key or 'ALL'}:{'|'.join(sorted(k.lower() for k in user_kws[:8]))}"
     dash_ttl = 180.0 if is_archive else float(DASHBOARD_CACHE_TTL)
     if not force and not live_filter:
         cached_ent = FEED_PAYLOAD_CACHE.get(dash_key)
         if cached_ent and (now_ts - cached_ent["ts"] < dash_ttl) and cached_ent["ver"] == DATA_VERSION:
             return _slice_feed_response(
                 cached_ent["base"], cached_ent["items"], page, page_size, is_adm,
-                cached_ent["x_status"], cached_ent["x_error"],
+                cached_ent["x_status"], cached_ent["x_error"], user_email=user["email"],
             )
 
     # NOTE: Never overwrite global ACTIVE_KEYWORDS with an employee's personal filters!
@@ -4411,6 +4590,50 @@ async def api_feed(
         except Exception as e:
             log.warning("api_feed gsheet hydrate skip: %s", e)
 
+    # Extra live Division-specific news + X fetch when a Rajasthan Division is selected!
+    if div_key and div_terms:
+        try:
+            div_tasks: List[Awaitable[Any]] = [
+                get_news(div_terms[:5], "hi", date_window if is_archive else None, force),
+                get_news(div_terms[:5], "en", date_window if is_archive else None, force),
+            ]
+            if not is_archive and get_cookie_pool():
+                div_tasks.append(get_x_filter_live(div_terms[:5], force))
+            if GSHEET_WEBHOOK_URL:
+                div_tasks.append(gsheet_query_cached(q=div_terms[0], date=(active_date if is_archive else ""), limit=120))
+            div_res = await asyncio.gather(*div_tasks, return_exceptions=True)
+            extra_div_media: List[Dict[str, Any]] = []
+            extra_div_x: List[Dict[str, Any]] = []
+            for dr in div_res:
+                if isinstance(dr, list):
+                    for it in dr:
+                        if it.get("source") == "X":
+                            extra_div_x.append(it)
+                        else:
+                            extra_div_media.append(it)
+                elif isinstance(dr, tuple) and isinstance(dr[0], list):
+                    extra_div_x.extend(dr[0])
+            if extra_div_media:
+                ingest_items(extra_div_media)
+            for tw in extra_div_x:
+                if tw["id"] not in seen_x and (is_archive and tw.get("date_ist") == active_date or (not is_archive and tw.get("ts", 0) >= cutoff)):
+                    seen_x.add(tw["id"])
+                    deduped_x.append(tw)
+            for md in extra_div_media:
+                if (is_archive and md.get("date_ist") != active_date) or (not is_archive and md.get("ts", 0) < cutoff):
+                    continue
+                norm = re.sub(r"[^a-zA-Z0-9ऀ-ॿ]+", "", md["text"].lower())[:50]
+                k = f"{md['source']}_{norm}" if norm else md["id"]
+                if k not in seen_media:
+                    seen_media.add(k)
+                    deduped_media.append(md)
+        except Exception as e:
+            log.warning("Division extra fetch(%s) skip: %s", div_key, e)
+
+        # Strictly isolate X, Media & all Graphs/Leaders/Handles/Accounts to the selected Division!
+        deduped_x = [tw for tw in deduped_x if item_matches_division(tw, div_key)]
+        deduped_media = [md for md in deduped_media if item_matches_division(md, div_key)]
+
     # Raised from 320+220 (540 cap!) to 1500+800 (paginated at 120/page so zero perf hit)
     deduped = sorted(deduped_x[:1500] + deduped_media[:800], key=lambda x: x["ts"], reverse=True)
 
@@ -4434,6 +4657,8 @@ async def api_feed(
             day_daily[it["id"]] = _daily_rec(it)
             mark_day_dirty(active_date)
     for rec in day_daily.values():
+        if div_key and not item_matches_division(rec, div_key):
+            continue
         bump(rec.get("hour", 0), rec.get("sentiment", "neutral"), rec.get("source", ""))
 
     cnt, xcnt, by_src = {"positive": 0, "negative": 0, "neutral": 0}, {"positive": 0, "negative": 0, "neutral": 0}, {}
@@ -4539,6 +4764,8 @@ async def api_feed(
     for rec in day_daily.values():
         if rec.get("source") != "X":
             continue
+        if div_key and not item_matches_division(rec, div_key):
+            continue
         h, s = rec.get("hour", 0), rec.get("sentiment", "neutral")
         bk = "_h_pos" if s == "positive" else ("_h_neg" if s == "negative" else "_h_neu")
         for lid in rec.get("leaders") or []:
@@ -4578,6 +4805,7 @@ async def api_feed(
     base_payload = {
         "server_time": now_ts, "updated_at": now_ist.strftime("%d %b %Y, %I:%M:%S %p IST"),
         "mode": "archive" if is_archive else "live", "active_date": active_date, "today_date": today_str,
+        "active_division": div_key, "divisions": get_all_divisions(),
         "saved_days": sorted(DAY_STORES.keys(), reverse=True),
         "count": len(deduped),
         "learning": {"tokens": len(LEARNED_LEXICON), "overrides": len(ITEM_OVERRIDES)},
@@ -4608,7 +4836,7 @@ async def api_feed(
         for old_k in sorted(FEED_PAYLOAD_CACHE, key=lambda k: FEED_PAYLOAD_CACHE[k]["ts"])[:15]:
             FEED_PAYLOAD_CACHE.pop(old_k, None)
 
-    return _slice_feed_response(base_payload, deduped, page, page_size, is_adm, x_status, x_error)
+    return _slice_feed_response(base_payload, deduped, page, page_size, is_adm, x_status, x_error, user_email=user["email"])
 
 
 
@@ -6016,6 +6244,7 @@ def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str =
 @app.get("/api/top-news")
 async def api_top_news(
     date: str = Query(default=""),
+    division: str = Query(default=""),
     force: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_user),
 ):
@@ -6051,7 +6280,11 @@ async def api_top_news(
         now_ts = time.time()
         pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24)
 
+    div_key = resolve_division_name(division)
+    if div_key:
+        pool = [it for it in pool if item_matches_division(it, div_key)]
     res = compute_top10_rajasthan_news(pool, active_date=active_date, is_archive=is_archive)
+    res["division"] = div_key
     return res
 
 
@@ -6220,6 +6453,7 @@ def compute_rajasthan_hot_topics(items: List[Dict[str, Any]], active_date: str =
 @app.get("/api/hot-topics")
 async def api_hot_topics(
     date: str = Query(default=""),
+    division: str = Query(default=""),
     force: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_user),
 ):
@@ -6244,7 +6478,12 @@ async def api_hot_topics(
         now_ts = time.time()
         pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24) + [m for m in MANUAL_STORE.values() if m.get("ts", 0) >= now_ts - 86400]
 
-    return compute_rajasthan_hot_topics(pool, active_date=active_date, is_archive=is_archive)
+    div_key = resolve_division_name(division)
+    if div_key:
+        pool = [it for it in pool if item_matches_division(it, div_key)]
+    res = compute_rajasthan_hot_topics(pool, active_date=active_date, is_archive=is_archive)
+    res["division"] = div_key
+    return res
 
 
 # ============================================================================
@@ -7288,3 +7527,963 @@ async def api_fb_keyword_search(
         "errors": errors if user.get("is_admin") else [],
         "items": final_items[:80],
     }
+
+
+# ============================================================================
+# GROQ AI INTELLIGENCE + MULTI-PROVIDER FALLBACK + AI BRAIN + HEATMAP
+# + PER-USER AI LIMITS + CUSTOM DIVISIONS + SUPER ADMIN AI AUTO-FIX
+# ============================================================================
+GROQ_KEY_TURN: int = 0
+AI_CALLS_SESSION: int = 0
+
+
+def get_groq_keys() -> List[str]:
+    keys: List[str] = []
+    for suf in [""] + [f"_{i}" for i in range(2, 6)]:
+        k = os.getenv(f"GROQ_API_KEY{suf}", "").strip().strip('"').strip("'")
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
+def get_ai_providers_status() -> Dict[str, Any]:
+    g_keys = get_groq_keys()
+    return {
+        "groq_ready": bool(g_keys),
+        "groq_keys_count": len(g_keys),
+        "groq_fast_model": GROQ_MODEL_FAST,
+        "groq_smart_model": GROQ_MODEL_SMART,
+        "gemini_ready": bool(GEMINI_API_KEY),
+        "openrouter_ready": bool(OPENROUTER_API_KEY),
+        "any_ready": bool(g_keys or GEMINI_API_KEY or OPENROUTER_API_KEY),
+        "calls_session": AI_CALLS_SESSION,
+        "default_daily_limit": DEFAULT_AI_DAILY_LIMIT,
+        "github_autopush_ready": bool(GITHUB_TOKEN and GITHUB_REPO),
+    }
+
+
+def _user_ai_quota_info(em: str) -> Dict[str, Any]:
+    eml = (em or "").strip().lower()
+    u = USERS_DB.get(eml) or {}
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    limit = int(u.get("ai_daily_limit", DEFAULT_AI_DAILY_LIMIT))
+    usage_map = u.get("ai_usage_by_day") or {}
+    used = int(usage_map.get(today, 0))
+    any_ai = bool(get_groq_keys() or GEMINI_API_KEY or OPENROUTER_API_KEY)
+    if is_super_admin_email(eml):
+        return {"limit": 9999, "used": used, "remaining": 9999, "is_unlimited": True, "ai_ready": any_ai}
+    return {"limit": limit, "used": used, "remaining": max(0, limit - used), "is_unlimited": False, "ai_ready": any_ai}
+
+
+def _consume_ai_quota(em: str) -> Dict[str, Any]:
+    eml = (em or "").strip().lower()
+    q = _user_ai_quota_info(eml)
+    if not q["is_unlimited"] and q["limit"] <= 0:
+        raise HTTPException(403, "AI access aapke account ke liye disabled hai. Admin se AI Limit enable karwayein.")
+    if not q["is_unlimited"] and q["used"] >= q["limit"]:
+        raise HTTPException(429, f"Aapki aaj ki AI limit ({q['limit']} calls/day) poori ho chuki hai. Admin se limit badhwane ke liye sampark karein.")
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    u = USERS_DB.get(eml)
+    if u is not None:
+        um = u.setdefault("ai_usage_by_day", {})
+        um[today] = int(um.get(today, 0)) + 1
+        if len(um) > 10:
+            for old_d in sorted(um.keys())[:len(um) - 10]:
+                um.pop(old_d, None)
+        mark_auth_dirty(urgent=False)
+    return _user_ai_quota_info(eml)
+
+
+def _build_ai_brain_context(max_tokens_n: int = 24, max_fb: int = 8) -> str:
+    """Feeds CIU Watch AI Brain (LEARNED_LEXICON + recent team overrides) directly into Groq AI prompts."""
+    lines: List[str] = []
+    if LEARNED_LEXICON:
+        ranked = sorted(
+            [(k, v) for k, v in LEARNED_LEXICON.items() if int(v.get("samples", 0)) > 0],
+            key=lambda kv: (int(kv[1].get("samples", 0)), float(kv[1].get("positive", 0)) + float(kv[1].get("negative", 0))),
+            reverse=True,
+        )[:max_tokens_n]
+        if ranked:
+            tok_str = ", ".join(
+                f"{k} (+{v.get('positive',0)}/-{v.get('negative',0)}/o{v.get('neutral',0)})"
+                for k, v in ranked
+            )
+            lines.append("Learned AI Brain Keyword Weights: " + tok_str)
+    if FEEDBACK_LOG:
+        recent_fb = [
+            f"[{f.get('from','')}->{f.get('to','')}] {f.get('snippet','')[:90]}"
+            for f in reversed(FEEDBACK_LOG[-max_fb:])
+            if not f.get("flagged")
+        ]
+        if recent_fb:
+            lines.append("Recent Confirmed Team Corrections:\n" + "\n".join("- " + x for x in recent_fb))
+    return "\n".join(lines) if lines else "No custom AI Brain overrides yet."
+
+
+async def _call_ai(
+    system_prompt: str,
+    user_prompt: str,
+    tier: str = "smart",
+    max_tokens: int = 550,
+    json_mode: bool = False,
+) -> Tuple[str, str]:
+    """
+    Multi-provider Free AI Router:
+      1) Groq AI (Primary — rotates GROQ_API_KEY.._5; fast=llama-3.1-8b-instant, smart=llama-3.3-70b-versatile)
+      2) Google Gemini API (Backup #1 if GEMINI_API_KEY set)
+      3) OpenRouter Free (Backup #2 if OPENROUTER_API_KEY set)
+    Returns (text_response, provider_label).
+    """
+    global GROQ_KEY_TURN, AI_CALLS_SESSION
+    errors: List[str] = []
+
+    # 1. Primary: Groq AI
+    g_keys = get_groq_keys()
+    if g_keys:
+        model = GROQ_MODEL_FAST if tier == "fast" else GROQ_MODEL_SMART
+        n = len(g_keys)
+        for step in range(n):
+            idx = (GROQ_KEY_TURN + step) % n
+            api_key = g_keys[idx]
+            payload: Dict[str, Any] = {
+                "model": model,
+                "temperature": 0.15 if json_mode else 0.25,
+                "max_tokens": max_tokens,
+                "messages": [
+                    {"role": "system", "content": system_prompt[:3500]},
+                    {"role": "user", "content": user_prompt[:9000]},
+                ],
+            }
+            if json_mode:
+                payload["response_format"] = {"type": "json_object"}
+            try:
+                r = await _sem_post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    kind="http",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=24,
+                )
+                if r.status_code == 200:
+                    data = _json_loads(r.content)
+                    txt = (data["choices"][0]["message"]["content"] or "").strip()
+                    GROQ_KEY_TURN = (idx + 1) % n
+                    AI_CALLS_SESSION += 1
+                    health_ok("Groq AI", AI_CALLS_SESSION)
+                    return txt, f"Groq ({model})"
+                err_s = f"Groq HTTP {r.status_code}: {r.text[:140]}"
+                errors.append(err_s)
+                log.warning("Groq key #%d fail: %s", idx + 1, err_s)
+                if r.status_code not in (401, 402, 403, 429, 500, 502, 503):
+                    break
+            except Exception as e:
+                errors.append(f"Groq err: {str(e)[:120]}")
+        if errors:
+            health_fail("Groq AI", errors[-1])
+
+    # 2. Backup #1: Google Gemini API (Free tier)
+    if GEMINI_API_KEY:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={urllib.parse.quote(GEMINI_API_KEY)}"
+            gen_cfg: Dict[str, Any] = {"temperature": 0.15 if json_mode else 0.25, "maxOutputTokens": max_tokens}
+            if json_mode:
+                gen_cfg["responseMimeType"] = "application/json"
+            r = await _sem_post(
+                url,
+                kind="http",
+                headers={"Content-Type": "application/json"},
+                json={
+                    "systemInstruction": {"parts": [{"text": system_prompt[:3500]}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_prompt[:9000]}]}],
+                    "generationConfig": gen_cfg,
+                },
+                timeout=24,
+            )
+            if r.status_code == 200:
+                data = _json_loads(r.content)
+                cands = data.get("candidates") or []
+                parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                txt = "".join(str(p.get("text") or "") for p in parts).strip()
+                if txt:
+                    AI_CALLS_SESSION += 1
+                    health_ok("Gemini AI Backup", AI_CALLS_SESSION)
+                    return txt, f"Gemini ({GEMINI_MODEL})"
+            errors.append(f"Gemini HTTP {r.status_code}: {r.text[:120]}")
+        except Exception as e:
+            errors.append(f"Gemini err: {str(e)[:120]}")
+
+    # 3. Backup #2: OpenRouter Free Models
+    if OPENROUTER_API_KEY:
+        try:
+            r = await _sem_post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                kind="http",
+                headers={
+                    "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://ciuwatch.onrender.com",
+                    "X-Title": "CIU Watch",
+                },
+                json={
+                    "model": OPENROUTER_MODEL,
+                    "temperature": 0.2,
+                    "max_tokens": max_tokens,
+                    "messages": [
+                        {"role": "system", "content": system_prompt[:3500]},
+                        {"role": "user", "content": user_prompt[:8000]},
+                    ],
+                },
+                timeout=26,
+            )
+            if r.status_code == 200:
+                data = _json_loads(r.content)
+                txt = (data["choices"][0]["message"]["content"] or "").strip()
+                if txt:
+                    AI_CALLS_SESSION += 1
+                    health_ok("OpenRouter AI Backup", AI_CALLS_SESSION)
+                    return txt, f"OpenRouter ({OPENROUTER_MODEL})"
+            errors.append(f"OpenRouter HTTP {r.status_code}: {r.text[:120]}")
+        except Exception as e:
+            errors.append(f"OpenRouter err: {str(e)[:120]}")
+
+    if not errors:
+        raise HTTPException(503, "AI configured nahi hai. Render Environment mein GROQ_API_KEY (ya backup GEMINI_API_KEY) add karein.")
+    raise HTTPException(502, "AI providers unavailable: " + " | ".join(errors[:2]))
+
+
+def _parse_ai_json(raw: str) -> Dict[str, Any]:
+    s = (raw or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.S).strip()
+    try:
+        obj = _json_loads(s)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", s, re.S)
+    if m:
+        try:
+            obj = _json_loads(m.group(0))
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return {}
+
+
+# ---- Divisions Management Endpoints ----
+class AddDivisionReq(BaseModel):
+    name: str
+    districts: List[str] = []
+
+
+@app.get("/api/divisions")
+async def api_list_divisions(user: Dict[str, Any] = Depends(require_user)):
+    return {
+        "ok": True,
+        "official": RAJASTHAN_DIVISIONS,
+        "custom": CUSTOM_DIVISIONS_DB,
+        "all": get_all_divisions(),
+    }
+
+
+@app.post("/api/divisions")
+async def api_add_division(req: AddDivisionReq, admin: Dict[str, Any] = Depends(require_admin)):
+    name = clean_text(req.name)[:40].strip()
+    if len(name) < 2:
+        raise HTTPException(400, "Division name must be at least 2 characters.")
+    if name in RAJASTHAN_DIVISIONS:
+        raise HTTPException(400, f"'{name}' is already an official Rajasthan Division.")
+    terms = [clean_text(x)[:40] for x in (req.districts or []) if clean_text(x)]
+    if not terms:
+        terms = [name]
+    CUSTOM_DIVISIONS_DB[name] = terms[:15]
+    reevaluate_all_stores()
+    mark_meta_dirty()
+    schedule_save(2.0)
+    record_user_event(admin["email"], "DIVISION_VIEW", f"Added custom division: {name} ({', '.join(terms[:5])})", ip=admin["ip"], device=admin["device"], actor_name=admin["name"])
+    return {"ok": True, "name": name, "all": get_all_divisions()}
+
+
+@app.delete("/api/divisions/{name}")
+async def api_delete_division(name: str, admin: Dict[str, Any] = Depends(require_admin)):
+    key = clean_text(name).strip()
+    if key in RAJASTHAN_DIVISIONS:
+        raise HTTPException(400, "Official Rajasthan Divisions cannot be deleted.")
+    CUSTOM_DIVISIONS_DB.pop(key, None)
+    reevaluate_all_stores()
+    mark_meta_dirty()
+    schedule_save(2.0)
+    return {"ok": True, "all": get_all_divisions()}
+
+
+# ---- Per-User AI Quota & Admin Limit Allotment ----
+class SetAiLimitReq(BaseModel):
+    email: str
+    daily_limit: int
+
+
+@app.get("/api/ai/quota")
+async def api_ai_quota(user: Dict[str, Any] = Depends(require_user)):
+    return {"ok": True, "providers": get_ai_providers_status() if user.get("is_admin") else {"any_ready": get_ai_providers_status()["any_ready"]}, **_user_ai_quota_info(user["email"])}
+
+
+@app.post("/api/admin/ai-limit")
+async def admin_set_ai_limit(req: SetAiLimitReq, admin: Dict[str, Any] = Depends(require_admin)):
+    em = (req.email or "").strip().lower()
+    if em not in USERS_DB:
+        raise HTTPException(404, "User ya Department ID nahi mila.")
+    lim = max(0, min(500, int(req.daily_limit)))
+    USERS_DB[em]["ai_daily_limit"] = lim
+    record_user_event(admin["email"], "ADMIN_GRANT", f"Set AI daily limit for {em} -> {lim}/day", ip=admin["ip"], device=admin["device"], actor_name=admin["name"])
+    mark_auth_dirty(urgent=True)
+    schedule_save(1.0)
+    return {"ok": True, "email": em, "ai_daily_limit": lim}
+
+
+# ---- Universal Groq AI Search (Live + Upstash + Google Sheet Old News/Tweets + Division) ----
+class AiSearchReq(BaseModel):
+    q: str
+    date: str = ""
+    division: str = ""
+    include_archive: bool = True
+    verify_sentiment: bool = True
+
+
+@app.post("/api/ai/search")
+async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require_user)):
+    q_clean = clean_text(req.q)[:100]
+    div_key = resolve_division_name(req.division)
+    if len(q_clean) < 2 and not div_key:
+        raise HTTPException(400, "Search ke liye kam se kam 2 characters ya koi Division select karein.")
+    quota = _consume_ai_quota(user["email"])
+
+    now_ts = time.time()
+    # 1. Gather from Live Memory across all stored days + Manual Store
+    pool_map: Dict[str, Dict[str, Any]] = {}
+    for b in DAY_STORES.values():
+        for sub in ("tweets", "media"):
+            for iid, it in b[sub].items():
+                pool_map[iid] = it
+    for iid, it in MANUAL_STORE.items():
+        pool_map[iid] = it
+
+    # 2. Fetch from Google Sheet Permanent Archive (purani news + purane tweets dono!) + Fresh Live News
+    sheet_hits_count = 0
+    fetch_tasks: List[Awaitable[Any]] = []
+    search_seed = q_clean or (div_key + " Rajasthan")
+    if req.include_archive and GSHEET_WEBHOOK_URL:
+        fetch_tasks.append(gsheet_query_cached(q=q_clean if q_clean else (division_search_terms(div_key)[0] if div_key else ""), date=req.date.strip(), limit=150))
+    if q_clean:
+        fetch_tasks.append(get_news([q_clean] + (division_search_terms(div_key)[:2] if div_key else []), "hi", None, False))
+        fetch_tasks.append(get_news([q_clean] + (division_search_terms(div_key)[:2] if div_key else []), "en", None, False))
+
+    if fetch_tasks:
+        res_f = await asyncio.gather(*fetch_tasks, return_exceptions=True)
+        for idx_f, rf in enumerate(res_f):
+            if isinstance(rf, list):
+                if req.include_archive and GSHEET_WEBHOOK_URL and idx_f == 0:
+                    sheet_hits_count = len(rf)
+                for it in rf:
+                    if it.get("id") and it["id"] not in pool_map:
+                        pool_map[it["id"]] = it
+
+    # 3. Filter strictly by Query + Division + Date
+    target_date = req.date.strip()
+    matched: List[Dict[str, Any]] = []
+    for it in sorted(pool_map.values(), key=lambda x: x.get("ts", 0), reverse=True):
+        if target_date and it.get("date_ist") != target_date:
+            continue
+        if div_key and not item_matches_division(it, div_key):
+            continue
+        if q_clean and not matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')} {it.get('handle', '')} {it.get('district', '')}", [q_clean]):
+            continue
+        matched.append(it)
+        if len(matched) >= 60:
+            break
+
+    pos = sum(1 for x in matched if x.get("sentiment") == "positive")
+    neg = sum(1 for x in matched if x.get("sentiment") == "negative")
+    neu = sum(1 for x in matched if x.get("sentiment") == "neutral")
+    x_cnt = sum(1 for x in matched if x.get("source") == "X")
+    arch_cnt = sum(1 for x in matched if x.get("_from_archive"))
+
+    brain_ctx = _build_ai_brain_context(max_tokens_n=18, max_fb=6)
+    lines_ctx = "\n".join(
+        f"[{i+1}] id={it['id']} | {it.get('source')} | {it.get('date_ist')} {it.get('time_str')} | {it.get('district')} | cur={it.get('sentiment','neutral').upper()} | {it.get('author')}: {it.get('text','')[:200]}"
+        for i, it in enumerate(matched[:24])
+    ) or "No stored posts matched directly."
+
+    sys_p = (
+        "You are CIU Watch Rajasthan Political & Media Intelligence AI. "
+        "Analyze news/tweets strictly from Rajasthan Government / BJP governance perspective: "
+        "Govt welfare, inauguration, strict action against crime/corruption = POSITIVE; "
+        "Criticism of govt, protest, paper leak, failure, opposition attack on govt = NEGATIVE; "
+        "Routine events, opposition self-praise without govt attack, general incidents = NEUTRAL. "
+        "Respect the team's AI Brain rules below.\n" + brain_ctx
+    )
+    usr_p = (
+        f"Search Query: {q_clean or 'Division Overview'}\n"
+        f"Division Scope: {div_key or 'All Rajasthan'}\n"
+        f"Date Scope: {target_date or 'Live + Google Sheet Archive'}\n"
+        f"Total Matched: {len(matched)} (X: {x_cnt}, Archive: {arch_cnt}, +{pos} Pos / -{neg} Neg / {neu} Neu)\n\n"
+        f"Items:\n{lines_ctx}\n\n"
+        "Return strict JSON with keys:\n"
+        '{"summary": "3-4 crisp sentences summarizing what is happening", '
+        '"key_points": ["bullet 1", "bullet 2", "bullet 3", "bullet 4"], '
+        '"positive_highlights": ["..."], "negative_risks": ["..."], '
+        '"action_advice": "1-2 lines suggested response", '
+        '"sentiment_fixes": [{"id": "item_id", "sentiment": "positive|negative|neutral", "reason": "short reason"}]} '
+        "(Only include sentiment_fixes for items above whose cur= label is clearly wrong; max 8 fixes.)"
+    )
+    raw_txt, provider = await _call_ai(sys_p, usr_p, tier="smart", max_tokens=750, json_mode=True)
+    parsed = _parse_ai_json(raw_txt)
+
+    # Apply AI sentiment corrections cleanly to matched results (and persist high-confidence ones if requested)
+    ai_fixes = parsed.get("sentiment_fixes") if isinstance(parsed.get("sentiment_fixes"), list) else []
+    applied_fixes = 0
+    if req.verify_sentiment and ai_fixes:
+        fix_map = {str(f.get("id")): str(f.get("sentiment", "")).lower() for f in ai_fixes if isinstance(f, dict) and str(f.get("sentiment", "")).lower() in ("positive", "negative", "neutral")}
+        for it in matched:
+            ns = fix_map.get(it["id"])
+            if ns and ns != it.get("sentiment") and it["id"] not in ITEM_OVERRIDES:
+                it["ai_suggested_sentiment"] = ns
+                applied_fixes += 1
+
+    record_user_event(
+        user["email"], "AI_SEARCH",
+        f'q="{q_clean or div_key}" div={div_key or "ALL"} -> {len(matched)} hits ({provider})',
+        ip=user["ip"], device=user["device"], actor_name=user["name"],
+    )
+    return {
+        "ok": True,
+        "provider": provider,
+        "query": q_clean,
+        "division": div_key,
+        "matched_count": len(matched),
+        "sheet_hits": sheet_hits_count,
+        "counts": {"positive": pos, "negative": neg, "neutral": neu, "x": x_cnt, "archive": arch_cnt},
+        "summary": parsed.get("summary") or raw_txt[:600],
+        "key_points": parsed.get("key_points") or [],
+        "positive_highlights": parsed.get("positive_highlights") or [],
+        "negative_risks": parsed.get("negative_risks") or [],
+        "action_advice": parsed.get("action_advice") or "",
+        "sentiment_fixes": ai_fixes[:8],
+        "applied_fixes": applied_fixes,
+        "items": matched[:40],
+        "quota": quota,
+    }
+
+
+# ---- Per-Card Ask AI + Deep Gather + Follow-Up Question ----
+class AiExplainReq(BaseModel):
+    item_id: str
+    text: str = ""
+    author: str = ""
+    source: str = ""
+    district: str = ""
+    question: str = ""
+
+
+@app.post("/api/ai/explain")
+async def api_ai_explain(req: AiExplainReq, user: Dict[str, Any] = Depends(require_user)):
+    quota = _consume_ai_quota(user["email"])
+    it = _find_item(req.item_id)
+    text = clean_text(it["text"] if it else req.text)[:700]
+    author = (it.get("author") if it else req.author) or "Unknown"
+    src = (it.get("source") if it else req.source) or "NEWS"
+    dist = (it.get("district") if it else req.district) or "Rajasthan"
+    cur_sent = (it.get("sentiment") if it else "neutral") or "neutral"
+    if not text:
+        raise HTTPException(404, "Post nahi mila.")
+
+    # Gather deeper background from Live Memory + Google Sheet Archive!
+    toks = extract_learning_tokens(text)
+    kw_probe = " ".join(toks[:2]) if toks else dist
+    related: List[Dict[str, Any]] = []
+    seen_r: Set[str] = {req.item_id}
+    if kw_probe:
+        for b in DAY_STORES.values():
+            for sub in ("tweets", "media"):
+                for r_it in b[sub].values():
+                    if r_it["id"] not in seen_r and matches_any_keyword(r_it.get("text", ""), [kw_probe]):
+                        seen_r.add(r_it["id"])
+                        related.append(r_it)
+                        if len(related) >= 8:
+                            break
+        if GSHEET_WEBHOOK_URL and len(related) < 10:
+            gs_bg = await gsheet_query_cached(q=kw_probe, limit=20)
+            for r_it in gs_bg:
+                if r_it["id"] not in seen_r:
+                    seen_r.add(r_it["id"])
+                    related.append(r_it)
+                    if len(related) >= 12:
+                        break
+    related.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    bg_ctx = "\n".join(
+        f"- [{r.get('source')}|{r.get('date_ist')}|{r.get('sentiment','').upper()}] {r.get('author')}: {r.get('text','')[:160]}"
+        for r in related[:8]
+    ) or "No earlier archive items found on this exact topic."
+
+    brain_ctx = _build_ai_brain_context(max_tokens_n=15, max_fb=5)
+    sys_p = (
+        "You are CIU Watch Rajasthan Political & Media Intelligence AI. "
+        "Classify sentiment from Rajasthan Govt/BJP perspective (POSITIVE / NEGATIVE / NEUTRAL) respecting AI Brain rules, "
+        "and provide deeper context & risk assessment.\n" + brain_ctx
+    )
+    extra_q = f"\nUser Follow-up Question: {clean_text(req.question)[:200]}" if req.question.strip() else ""
+    usr_p = (
+        f"Source: {src} | Author: {author} | District: {dist} | Current Label: {cur_sent.upper()}\n"
+        f"Post Text: {text}\n\n"
+        f"Related Live & Google Sheet Archive Posts ({len(related)}):\n{bg_ctx}{extra_q}\n\n"
+        'Return strict JSON: {"verified_sentiment": "positive|negative|neutral", '
+        '"sentiment_reason": "1 concise sentence", '
+        '"deep_summary": "3-4 lines explaining background, impact & what people are saying", '
+        '"key_facts": ["fact 1", "fact 2", "fact 3"], '
+        '"recommended_action": "1-2 lines suggestion"}'
+    )
+    raw_txt, provider = await _call_ai(sys_p, usr_p, tier="fast", max_tokens=450, json_mode=True)
+    parsed = _parse_ai_json(raw_txt)
+    ver_sent = str(parsed.get("verified_sentiment") or cur_sent).strip().lower()
+    if ver_sent not in ("positive", "negative", "neutral"):
+        ver_sent = cur_sent
+
+    record_user_event(user["email"], "AI_EXPLAIN", f"[{src}] {author}: {text[:80]} -> {ver_sent.upper()}", ip=user["ip"], device=user["device"], actor_name=user["name"])
+    return {
+        "ok": True,
+        "provider": provider,
+        "item_id": req.item_id,
+        "current_sentiment": cur_sent,
+        "verified_sentiment": ver_sent,
+        "sentiment_changed": ver_sent != cur_sent,
+        "sentiment_reason": parsed.get("sentiment_reason") or "",
+        "deep_summary": parsed.get("deep_summary") or raw_txt[:500],
+        "key_facts": parsed.get("key_facts") or [],
+        "recommended_action": parsed.get("recommended_action") or "",
+        "related_count": len(related),
+        "related_items": [
+            {"id": r["id"], "source": r.get("source"), "author": r.get("author"), "date_ist": r.get("date_ist"), "time_str": r.get("time_str"), "sentiment": r.get("sentiment"), "text": r.get("text", "")[:180], "url": r.get("url", "")}
+            for r in related[:8]
+        ],
+        "quota": quota,
+    }
+
+
+class AiApplySentimentReq(BaseModel):
+    item_id: str
+    sentiment: str
+    text: str = ""
+    teach_brain: bool = True
+
+
+@app.post("/api/ai/apply-sentiment")
+async def api_ai_apply_sentiment(req: AiApplySentimentReq, user: Dict[str, Any] = Depends(require_user)):
+    target = (req.sentiment or "").strip().lower()
+    if target not in ("positive", "negative", "neutral"):
+        raise HTTPException(400, "Invalid sentiment")
+    it = _find_item(req.item_id)
+    text = clean_text(it["text"] if it else req.text)
+    if not text:
+        raise HTTPException(404, "Post not found")
+    ITEM_OVERRIDES[req.item_id] = {"sentiment": target, "by_user": f"AI+{user['email']}", "flagged": False, "ts": time.time()}
+    if req.teach_brain:
+        for tok in extract_learning_tokens(text)[:8]:
+            rec = LEARNED_LEXICON.setdefault(tok, {"positive": 0.0, "negative": 0.0, "neutral": 0.0, "samples": 0, "quarantined": 0})
+            rec[target] = round(float(rec.get(target, 0.0)) + 0.85, 2)
+            rec["samples"] = int(rec.get("samples", 0)) + 1
+    FEEDBACK_LOG.append({"ts": time.time(), "item_id": req.item_id, "by": f"AI:{user['email']}", "snippet": text[:100], "from": (it.get("sentiment") if it else ""), "to": target, "flagged": False, "tokens": extract_learning_tokens(text)[:3]})
+    reevaluate_all_stores()
+    if GSHEET_WEBHOOK_URL and it:
+        GSHEET_SYNCED_IDS.discard(req.item_id)
+        GSHEET_PENDING[req.item_id] = it
+    mark_meta_dirty()
+    schedule_save(2.0)
+    return {"ok": True, "item_id": req.item_id, "sentiment": target, "message": f"Sentiment updated to {target.upper()} & saved to AI Brain!"}
+
+
+# ---- Main Page Social Media & News Buzz Heatmap (Instant + Groq AI Deep Analysis) ----
+def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: str) -> Dict[str, Any]:
+    ht = compute_rajasthan_hot_topics(pool, active_date=active_date, is_archive=False)
+    topics = ht.get("topics") or []
+    max_buzz = max((float(t.get("buzz_score", 1.0)) for t in topics), default=1.0)
+    tiles = []
+    for t in topics[:12]:
+        heat = int(max(18, min(100, round((float(t.get("buzz_score", 0)) / max_buzz) * 100))))
+        tiles.append({
+            "topic": t["topic"],
+            "kind": t.get("kind", "Topic"),
+            "heat": heat,
+            "sentiment": t.get("sentiment", "neutral"),
+            "mentions": t.get("total_mentions", 0),
+            "positive": t.get("positive", 0),
+            "negative": t.get("negative", 0),
+            "neutral": t.get("neutral", 0),
+            "recent_3h": t.get("recent_3h", 0),
+            "is_surging": bool(t.get("is_surging")),
+            "platforms": t.get("platforms", []),
+            "search_query": t.get("search_query", t["topic"]),
+            "why_hot": f"{t.get('total_mentions', 0)} posts ({t.get('unique_voices', 0)} voices) across {', '.join(t.get('platforms', []) or ['Social'])}",
+        })
+    # Also compute Division-level heat strip when viewing All Rajasthan
+    div_heat = []
+    if not div_key:
+        dmap: Dict[str, Dict[str, int]] = {d: {"total": 0, "neg": 0, "pos": 0} for d in RAJASTHAN_DIVISIONS}
+        for it in pool:
+            dv = it.get("division") or detect_division(it.get("district", "Statewide"), it.get("text", ""))
+            if dv in dmap:
+                dmap[dv]["total"] += 1
+                if it.get("sentiment") == "negative":
+                    dmap[dv]["neg"] += 1
+                elif it.get("sentiment") == "positive":
+                    dmap[dv]["pos"] += 1
+        div_heat = sorted([{"division": k, **v} for k, v in dmap.items()], key=lambda x: (x["total"], x["neg"]), reverse=True)
+
+    return {
+        "ok": True,
+        "date": active_date,
+        "division": div_key,
+        "ai_enhanced": False,
+        "ai_headline": "",
+        "scanned": len(pool),
+        "updated_at": datetime.now(IST).strftime("%I:%M %p IST"),
+        "tiles": tiles,
+        "division_heat": div_heat,
+    }
+
+
+@app.get("/api/ai/heatmap")
+async def api_ai_heatmap(
+    date: str = Query(default=""),
+    division: str = Query(default=""),
+    use_ai: bool = Query(default=False),
+    force: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%Y-%m-%d")
+    dw = validate_date(date, today_str)
+    is_archive = dw is not None and dw[0] != today_str
+    active_date = dw[0] if is_archive else today_str
+    div_key = resolve_division_name(division)
+
+    if is_archive:
+        await ensure_day_loaded(active_date)
+        b = _day_bucket(active_date)
+        pool = list(b["tweets"].values()) + list(b["media"].values()) + [m for m in MANUAL_STORE.values() if m.get("date_ist") == active_date]
+    else:
+        now_ts = time.time()
+        pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24) + [m for m in MANUAL_STORE.values() if m.get("ts", 0) >= now_ts - 86400]
+
+    if div_key:
+        pool = [it for it in pool if item_matches_division(it, div_key)]
+
+    base_hm = _build_quant_heatmap(pool, active_date, div_key)
+    cache_key = f"ai_hm:{active_date}:{div_key or 'ALL'}"
+    cached_ai = CACHE.get(cache_key)
+
+    # Return cached AI heatmap for FREE if fresh (< 15 mins) and not forced!
+    if cached_ai and not force and (time.time() - cached_ai["ts"] < 900):
+        out = dict(cached_ai["val"])
+        out["division_heat"] = base_hm["division_heat"]
+        out["quota"] = _user_ai_quota_info(user["email"])
+        return out
+
+    if not use_ai:
+        base_hm["quota"] = _user_ai_quota_info(user["email"])
+        return base_hm
+
+    quota = _consume_ai_quota(user["email"])
+    sample_lines = "\n".join(
+        f"- [{it.get('source')}|{it.get('district')}|{it.get('sentiment','').upper()}] {it.get('text','')[:160]}"
+        for it in sorted(pool, key=lambda x: (x.get("likes", 0) + x.get("retweets", 0), x.get("ts", 0)), reverse=True)[:40]
+    ) or "Very few posts available right now."
+
+    brain_ctx = _build_ai_brain_context(max_tokens_n=12, max_fb=4)
+    sys_p = (
+        "You are CIU Watch Rajasthan Social Media Heatmap Analyst. "
+        "Identify what people are discussing MOST on social media & news right now and assign heat intensity (1-100) and sentiment.\n" + brain_ctx
+    )
+    usr_p = (
+        f"Scope: {div_key + ' Division' if div_key else 'All Rajasthan'} | Date: {active_date} | Scanned Posts: {len(pool)}\n"
+        f"Quantitative Top Topics: {', '.join(t['topic'] + '(' + str(t['mentions']) + ')' for t in base_hm['tiles'][:10])}\n\n"
+        f"Top Social & News Posts:\n{sample_lines}\n\n"
+        'Return strict JSON: {"ai_headline": "2 crisp sentences on what Rajasthan social media is buzzing about most today", '
+        '"tiles": [{"topic": "Short crisp issue title (2-4 words)", "heat": 85, "sentiment": "negative|positive|neutral", '
+        '"why_hot": "1 short line explaining why people are talking about this", "search_query": "best 1-2 word keyword to filter feed"}]} '
+        "(Return 6 to 10 distinct tiles sorted by heat descending.)"
+    )
+    raw_txt, provider = await _call_ai(sys_p, usr_p, tier="smart", max_tokens=700, json_mode=True)
+    parsed = _parse_ai_json(raw_txt)
+    ai_tiles_raw = parsed.get("tiles") if isinstance(parsed.get("tiles"), list) else []
+
+    merged_tiles = []
+    for t in ai_tiles_raw[:10]:
+        if not isinstance(t, dict) or not t.get("topic"):
+            continue
+        sq = clean_text(str(t.get("search_query") or t.get("topic")))[:40]
+        # Count actual matching posts for this AI tile!
+        hits = [x for x in pool if matches_any_keyword(f"{x.get('text','')} {x.get('district','')} {x.get('author','')}", [sq])]
+        p_c = sum(1 for x in hits if x.get("sentiment") == "positive")
+        n_c = sum(1 for x in hits if x.get("sentiment") == "negative")
+        u_c = sum(1 for x in hits if x.get("sentiment") == "neutral")
+        sent = str(t.get("sentiment") or "neutral").strip().lower()
+        if sent not in ("positive", "negative", "neutral"):
+            sent = "negative" if n_c > max(p_c, u_c) else ("positive" if p_c > max(n_c, u_c) else "neutral")
+        merged_tiles.append({
+            "topic": clean_text(str(t["topic"]))[:50],
+            "kind": "AI Buzz",
+            "heat": max(15, min(100, int(t.get("heat") or 60))),
+            "sentiment": sent,
+            "mentions": len(hits),
+            "positive": p_c, "negative": n_c, "neutral": u_c,
+            "is_surging": int(t.get("heat") or 0) >= 75,
+            "platforms": sorted({_platform_bucket(x.get("source", "")) for x in hits}),
+            "search_query": sq,
+            "why_hot": clean_text(str(t.get("why_hot") or ""))[:140],
+        })
+
+    result = {
+        "ok": True,
+        "date": active_date,
+        "division": div_key,
+        "ai_enhanced": True,
+        "provider": provider,
+        "ai_headline": clean_text(str(parsed.get("ai_headline") or ""))[:320],
+        "scanned": len(pool),
+        "updated_at": datetime.now(IST).strftime("%I:%M %p IST"),
+        "tiles": merged_tiles or base_hm["tiles"],
+        "division_heat": base_hm["division_heat"],
+    }
+    _put(cache_key, result)
+    record_user_event(user["email"], "AI_HEATMAP", f"AI Heatmap ({div_key or 'All RJ'}) via {provider}", ip=user["ip"], device=user["device"], actor_name=user["name"])
+    return {**result, "quota": quota}
+
+
+# ---- SUPER ADMIN ONLY: AI DIAGNOSTICS, RUNTIME SELF-HEAL, AI BRAIN TRAINER & CODE PATCHER ----
+@app.get("/api/admin/ai-health")
+async def admin_ai_health(super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    failing_sources = [
+        {"name": n, "error": h.get("error", ""), "age_s": int(time.time() - h.get("ts", 0))}
+        for n, h in sorted(SOURCE_HEALTH.items()) if not h.get("ok")
+    ]
+    return {
+        "ok": True,
+        "providers": get_ai_providers_status(),
+        "failing_sources": failing_sources,
+        "recent_errors": list(reversed(SERVER_ERROR_LOG[-20:])),
+        "ai_brain": {"learned_tokens": len(LEARNED_LEXICON), "overrides": len(ITEM_OVERRIDES), "recent_feedback": len(FEEDBACK_LOG)},
+        "x_pool": get_x_pool_report(),
+        "gsheet": get_gsheet_status_local(),
+    }
+
+
+def _extract_code_context(instruction: str, filename: str = "main.py") -> str:
+    """Locates the most relevant code window in main.py or index.html based on keywords in the Super Admin's request."""
+    safe_f = "index.html" if "index" in (filename or "").lower() or "html" in (filename or "").lower() else "main.py"
+    p = Path(__file__).parent / safe_f
+    if not p.exists():
+        return ""
+    lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+    kws = [w.lower() for w in re.findall(r"[a-zA-Z_]{3,}", instruction or "") if w.lower() not in {"the", "and", "for", "fix", "error", "bug", "code", "please", "karo", "thik", "hai", "mein", "kar", "rahi", "raha", "nahi"}]
+    best_line = 0
+    best_score = 0
+    for i, ln in enumerate(lines):
+        low = ln.lower()
+        sc = sum(2 if f"def {k}" in low or f"function {k}" in low else (1 if k in low else 0) for k in kws[:8])
+        if sc > best_score:
+            best_score = sc
+            best_line = i
+    if best_score == 0:
+        return ""
+    lo = max(0, best_line - 25)
+    hi = min(len(lines), best_line + 55)
+    return f"--- {safe_f} (L{lo+1}-L{hi}) ---\n" + "\n".join(f"{j+1}: {lines[j]}" for j in range(lo, hi))
+
+
+class AdminAiDiagnoseReq(BaseModel):
+    instruction: str
+    target_file: str = "auto"  # auto | main.py | index.html
+
+
+@app.post("/api/admin/ai-diagnose")
+async def admin_ai_diagnose(req: AdminAiDiagnoseReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    inst = clean_text(req.instruction)[:600]
+    if len(inst) < 3:
+        raise HTTPException(400, "Please describe the error or instruction for AI.")
+
+    failing = [f"- {n}: {h.get('error','')}" for n, h in SOURCE_HEALTH.items() if not h.get("ok")]
+    errs = [f"- {e.get('msg','')}" for e in SERVER_ERROR_LOG[-12:]]
+    brain_ctx = _build_ai_brain_context(max_tokens_n=20, max_fb=6)
+    tf = req.target_file if req.target_file in ("main.py", "index.html") else ("index.html" if any(w in inst.lower() for w in ("ui", "button", "html", "css", "frontend", "popup", "color", "chart", "modal")) else "main.py")
+    code_ctx = _extract_code_context(inst + " " + " ".join(failing[:3]), tf)
+
+    sys_p = (
+        "You are CIU Watch Super Admin AI Engineer & Auto-Fix Agent. "
+        "You can diagnose live server errors, suggest safe instant runtime fixes, teach new sentiment rules to AI Brain, "
+        "AND propose exact, minimal, syntax-valid find/replace patches for main.py or index.html.\n"
+        "Allowed runtime_actions items:\n"
+        '  {"action": "reset_x_cooldowns"}\n'
+        '  {"action": "clear_cache"}\n'
+        '  {"action": "sync_gsheet"}\n'
+        '  {"action": "reevaluate_sentiments"}\n'
+        '  {"action": "teach_ai_brain", "token": "word or phrase", "sentiment": "positive|negative|neutral", "weight": 2.0}\n'
+        '  {"action": "delete_brain_token", "token": "word"}\n'
+        "Return strict JSON ONLY."
+    )
+    usr_p = (
+        f"Super Admin Instruction: {inst}\n\n"
+        f"Current Failing Sources:\n{chr(10).join(failing) or 'None'}\n\n"
+        f"Recent Server Error Logs:\n{chr(10).join(errs) or 'None'}\n\n"
+        f"AI Brain Memory:\n{brain_ctx}\n\n"
+        f"Relevant Code Snippet:\n{code_ctx or 'No specific snippet matched'}\n\n"
+        'Return strict JSON:\n'
+        '{"diagnosis": "Clear root cause explanation in simple Hinglish/English", '
+        '"severity": "low|medium|high", '
+        '"runtime_actions": [], '
+        '"code_patch": {"needed": false, "file": "main.py", "summary": "", "find": "exact substring from snippet", "replace": "fixed replacement"}}'
+    )
+    raw_txt, provider = await _call_ai(sys_p, usr_p, tier="smart", max_tokens=1100, json_mode=True)
+    parsed = _parse_ai_json(raw_txt)
+    record_user_event(super_admin["email"], "AI_AUTOFIX", f"Diagnosed: {inst[:90]} ({provider})", ip=super_admin["ip"], device=super_admin["device"])
+    return {
+        "ok": True,
+        "provider": provider,
+        "diagnosis": parsed.get("diagnosis") or raw_txt[:800],
+        "severity": parsed.get("severity") or "medium",
+        "runtime_actions": parsed.get("runtime_actions") if isinstance(parsed.get("runtime_actions"), list) else [],
+        "code_patch": parsed.get("code_patch") if isinstance(parsed.get("code_patch"), dict) else {"needed": False},
+        "github_autopush_ready": bool(GITHUB_TOKEN and GITHUB_REPO),
+    }
+
+
+async def _push_file_to_github(filename: str, content_str: str, commit_msg: str) -> Tuple[bool, str]:
+    if not GITHUB_TOKEN or not GITHUB_REPO:
+        return False, "GITHUB_TOKEN / GITHUB_REPO not set"
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{filename}"
+    hdrs = {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
+    try:
+        r_get = await _sem_get(url, kind="http", headers=hdrs, params={"ref": GITHUB_BRANCH}, timeout=12)
+        sha = r_get.json().get("sha") if r_get.status_code == 200 else None
+        payload: Dict[str, Any] = {
+            "message": commit_msg[:120],
+            "content": base64.b64encode(content_str.encode("utf-8")).decode("ascii"),
+            "branch": GITHUB_BRANCH,
+        }
+        if sha:
+            payload["sha"] = sha
+        r_put = await HTTP.put(url, headers=hdrs, json=payload, timeout=18)
+        if r_put.status_code in (200, 201):
+            return True, r_put.json().get("commit", {}).get("html_url", "Committed to GitHub")
+        return False, f"GitHub HTTP {r_put.status_code}: {r_put.text[:140]}"
+    except Exception as e:
+        return False, str(e)[:140]
+
+
+class AdminAiApplyFixReq(BaseModel):
+    runtime_actions: List[Dict[str, Any]] = []
+    apply_code_patch: bool = False
+    code_patch: Optional[Dict[str, Any]] = None
+    push_github: bool = False
+
+
+@app.post("/api/admin/ai-apply-fix")
+async def admin_ai_apply_fix(req: AdminAiApplyFixReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    global X_CF_PAUSE_UNTIL
+    results: List[str] = []
+    need_reeval = False
+
+    for act in (req.runtime_actions or [])[:15]:
+        if not isinstance(act, dict):
+            continue
+        kind = str(act.get("action") or "").strip().lower()
+        if kind == "reset_x_cooldowns":
+            X_CF_PAUSE_UNTIL = 0.0
+            X_COOLDOWN.clear()
+            X_CLIENTS.clear()
+            for st in X_POOL_STATS.values():
+                st["cooldown_until"] = 0.0
+                if st.get("status") in ("COOLDOWN", "CF_WAIT", "ERROR", "DEAD"):
+                    st["status"] = "IDLE"
+            results.append("Reset all X API cookie cooldowns.")
+        elif kind == "clear_cache":
+            CACHE.clear()
+            FEED_PAYLOAD_CACHE.clear()
+            _bump_data_version()
+            results.append("Cleared all dashboard & API caches.")
+        elif kind == "sync_gsheet":
+            if GSHEET_WEBHOOK_URL:
+                await flush_gsheet_queue(batch_size=100)
+                results.append("Flushed pending items to Google Sheet.")
+        elif kind == "teach_ai_brain":
+            tok = clean_text(str(act.get("token") or "")).lower()[:40]
+            sent = str(act.get("sentiment") or "").strip().lower()
+            wt = max(0.5, min(5.0, float(act.get("weight") or 2.0)))
+            if tok and sent in ("positive", "negative", "neutral"):
+                rec = LEARNED_LEXICON.setdefault(tok, {"positive": 0.0, "negative": 0.0, "neutral": 0.0, "samples": 0, "quarantined": 0})
+                rec[sent] = round(float(rec.get(sent, 0.0)) + wt, 2)
+                rec["samples"] = int(rec.get("samples", 0)) + 2
+                need_reeval = True
+                mark_meta_dirty()
+                results.append(f"AI Brain learned '{tok}' -> {sent.upper()} (+{wt}).")
+        elif kind == "delete_brain_token":
+            tok = clean_text(str(act.get("token") or "")).lower()
+            if tok in LEARNED_LEXICON:
+                LEARNED_LEXICON.pop(tok, None)
+                need_reeval = True
+                mark_meta_dirty()
+                results.append(f"Removed '{tok}' from AI Brain.")
+        elif kind == "reevaluate_sentiments":
+            need_reeval = True
+
+    if need_reeval:
+        reevaluate_all_stores()
+        schedule_save(1.5)
+        results.append("Re-evaluated all stored posts with updated AI Brain.")
+
+    patch_status: Dict[str, Any] = {"applied": False}
+    if req.apply_code_patch and isinstance(req.code_patch, dict):
+        fname = str(req.code_patch.get("file") or "").strip()
+        find_s = str(req.code_patch.get("find") or "")
+        repl_s = str(req.code_patch.get("replace") or "")
+        if fname not in ("main.py", "index.html"):
+            raise HTTPException(400, "Only main.py or index.html can be patched.")
+        if not find_s or find_s == repl_s:
+            raise HTTPException(400, "Invalid find/replace patch.")
+        fpath = Path(__file__).parent / fname
+        orig = fpath.read_text(encoding="utf-8")
+        if find_s not in orig:
+            raise HTTPException(409, f"Exact match for patch not found in {fname}. Re-run AI Diagnose.")
+        patched = orig.replace(find_s, repl_s, 1)
+        if fname == "main.py":
+            import ast as _ast_chk
+            try:
+                _ast_chk.parse(patched)
+            except SyntaxError as se:
+                raise HTTPException(400, f"Safety AST check blocked broken Python patch: {se}")
+        (Path(__file__).parent / (fname + ".bak")).write_text(orig, encoding="utf-8")
+        fpath.write_text(patched, encoding="utf-8")
+        patch_status = {"applied": True, "file": fname, "download_url": f"/api/admin/ai-download-patched/{fname}"}
+        results.append(f"Verified & applied safe code patch to {fname} (backup saved).")
+        if req.push_github:
+            gh_ok, gh_msg = await _push_file_to_github(fname, patched, f"AI Auto-Fix ({fname}): {clean_text(str(req.code_patch.get('summary') or 'patch'))[:70]}")
+            patch_status["github_pushed"] = gh_ok
+            patch_status["github_msg"] = gh_msg
+            results.append(f"GitHub Push: {gh_msg}")
+
+    record_user_event(super_admin["email"], "AI_AUTOFIX", "Applied: " + "; ".join(results)[:200], ip=super_admin["ip"], device=super_admin["device"])
+    return {"ok": True, "results": results, "patch_status": patch_status}
+
+
+@app.get("/api/admin/ai-download-patched/{filename}")
+async def admin_ai_download_patched(filename: str, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    if filename not in ("main.py", "index.html"):
+        raise HTTPException(400, "Invalid filename")
+    fpath = Path(__file__).parent / filename
+    if not fpath.exists():
+        raise HTTPException(404, "File not found")
+    return Response(
+        content=fpath.read_bytes(),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
