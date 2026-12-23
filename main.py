@@ -108,11 +108,11 @@ SCRAPECREATORS_API_KEY = os.getenv("SCRAPECREATORS_API_KEY", "").strip()
 META_AD_TOKEN = os.getenv("META_AD_TOKEN", "").strip()
 META_GRAPH_VERSION = os.getenv("META_GRAPH_VERSION", "v27.0").strip() or "v27.0"
 META_AD_TTL = max(900, int(os.getenv("META_AD_TTL_SECONDS", "3600")))
-GROQ_MODEL_FAST = os.getenv("GROQ_MODEL_FAST", "openai/gpt-oss-20b").strip() or "openai/gpt-oss-20b"
-GROQ_MODEL_SMART = os.getenv("GROQ_MODEL_SMART", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+GROQ_MODEL_FAST = os.getenv("GROQ_MODEL_FAST", "llama-3.1-8b-instant").strip() or "llama-3.1-8b-instant"
+GROQ_MODEL_SMART = os.getenv("GROQ_MODEL_SMART", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip() or "gemini-3.5-flash"
-GEMINI_MODEL_FAST = os.getenv("GEMINI_MODEL_FAST", "gemini-3.1-flash-lite").strip() or "gemini-3.1-flash-lite"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+GEMINI_MODEL_FAST = os.getenv("GEMINI_MODEL_FAST", "gemini-2.5-flash-lite").strip() or "gemini-2.5-flash-lite"
 CLOUDFLARE_ACCOUNT_ID = (os.getenv("CLOUDFLARE_ACCOUNT_ID", "") or os.getenv("CF_ACCOUNT_ID", "")).strip().strip('"').strip("'")
 CLOUDFLARE_API_TOKEN = (os.getenv("CLOUDFLARE_API_TOKEN", "") or os.getenv("CF_API_TOKEN", "")).strip().strip('"').strip("'")
 CLOUDFLARE_GLOBAL_API_KEY = (os.getenv("CLOUDFLARE_GLOBAL_API_KEY", "") or os.getenv("CLOUDFLARE_API_KEY", "") or os.getenv("CF_GLOBAL_API_KEY", "")).strip().strip('"').strip("'")
@@ -126,7 +126,7 @@ NVIDIA_FALLBACK_MODELS = [m.strip() for m in os.getenv("NVIDIA_FALLBACK_MODELS",
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip().strip('"').strip("'")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip() or "openrouter/free"
 OPENROUTER_FALLBACK_MODELS = [m.strip() for m in os.getenv("OPENROUTER_FALLBACK_MODELS", "").split(",") if m.strip()]
-AI_SMART_MODE = os.getenv("AI_SMART_MODE", "failover").strip().lower()  # failover | balanced
+AI_SMART_MODE = os.getenv("AI_SMART_MODE", "balanced").strip().lower()  # balanced (all 5 AIs) | failover
 AI_PROVIDER_ORDER = [
     p.strip().lower() for p in os.getenv("AI_PROVIDER_ORDER", "").split(",")
     if p.strip().lower() in ("groq", "gemini", "cloudflare", "nvidia", "openrouter")
@@ -931,13 +931,76 @@ def division_search_terms(div_name: str) -> List[str]:
     if not div:
         return []
     dists = get_all_divisions().get(div, [])
-    out: List[str] = []
-    for d in dists[:6]:
-        if d in DISTRICTS:
-            out.append(d)
+    return list(dists) if dists else [div]
+
+
+def division_district_aliases(div_name: str) -> Tuple[List[str], List[str]]:
+    """Returns (english_terms, hindi_terms) covering ALL districts & region hints of a Rajasthan Division."""
+    div = resolve_division_name(div_name)
+    if not div:
+        return [], []
+    dists = get_all_divisions().get(div, [])
+    en_terms: List[str] = []
+    hi_terms: List[str] = []
+    seen_en: Set[str] = set()
+    seen_hi: Set[str] = set()
+
+    def _add_en(t: str):
+        t = (t or "").strip()
+        if t and t.lower() not in seen_en:
+            seen_en.add(t.lower())
+            en_terms.append(t)
+
+    def _add_hi(t: str):
+        t = (t or "").strip()
+        if t and t not in seen_hi:
+            seen_hi.add(t)
+            hi_terms.append(t)
+
+    for d in dists:
+        if not DEVANAGARI.search(d):
+            _add_en(d.split("-")[0].strip())
+        aliases = DISTRICTS.get(d, [])
+        hi_added = False
+        for a in aliases:
+            if DEVANAGARI.search(a):
+                if not hi_added:
+                    _add_hi(a)
+                    hi_added = True
+            elif len(a) >= 4 and a.lower() not in ("jda",):
+                _add_en(a)
+        if not hi_added:
+            _add_hi(d.split("-")[0].strip())
+
+    for h in DIVISION_REGION_HINTS.get(div, []):
+        if DEVANAGARI.search(h):
+            _add_hi(h)
         else:
-            out.append(d)
-    return out or [div]
+            _add_en(h)
+
+    if not en_terms:
+        _add_en(div)
+    if not hi_terms:
+        _add_hi(div)
+    return en_terms, hi_terms
+
+
+def _tag_division_items(items: List[Dict[str, Any]], div_key: str) -> List[Dict[str, Any]]:
+    """Tags items explicitly fetched for div_key with division=div_key unless text clearly belongs to another division."""
+    if not div_key or not items:
+        return items
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        cur_div = it.get("division") or "Statewide"
+        if cur_div == div_key or item_matches_division(it, div_key):
+            it["division"] = div_key
+            out.append(it)
+        elif cur_div in ("", "Statewide"):
+            it["division"] = div_key
+            out.append(it)
+    return out
 
 
 def item_matches_division(obj: Dict[str, Any], div_name: str) -> bool:
@@ -1131,6 +1194,7 @@ cookie_turn = 0
 # Auth & Silent Telemetry Stores
 AUTH_SETTINGS: Dict[str, Any] = {
     "otp_login_enabled": os.getenv("OTP_LOGIN_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on"),
+    "ai_smart_mode": AI_SMART_MODE if AI_SMART_MODE in ("balanced", "failover") else "balanced",
 }
 USERS_DB: Dict[str, Dict[str, Any]] = {}        # email/id -> profile + counters
 DYNAMIC_ADMINS_DB: Dict[str, Dict[str, Any]] = {}  # email -> {email, name, added_by, added_at, pwd_salt, pwd_hash}
@@ -1902,8 +1966,11 @@ async def load_state():
             USERS_DB.update(a.get("users") or {})
             DEPT_ACCOUNTS_DB.update(a.get("dept_accounts") or {})
             DYNAMIC_ADMINS_DB.update(a.get("dynamic_admins") or {})
-            if isinstance(a.get("auth_settings"), dict) and "otp_login_enabled" in a["auth_settings"]:
-                AUTH_SETTINGS["otp_login_enabled"] = bool(a["auth_settings"]["otp_login_enabled"])
+            if isinstance(a.get("auth_settings"), dict):
+                if "otp_login_enabled" in a["auth_settings"]:
+                    AUTH_SETTINGS["otp_login_enabled"] = bool(a["auth_settings"]["otp_login_enabled"])
+                if a["auth_settings"].get("ai_smart_mode") in ("balanced", "failover"):
+                    AUTH_SETTINGS["ai_smart_mode"] = a["auth_settings"]["ai_smart_mode"]
             now = time.time()
             for tok, s in (a.get("sessions") or {}).items():
                 if isinstance(s, dict) and s.get("expires_at", 0) > now:
@@ -2017,19 +2084,47 @@ def _hash_payload(val: str) -> str:
     return hashlib.md5(val.encode("utf-8")).hexdigest()
 
 
-async def save_state(force: bool = False, include_heavy: bool = False):
+_LAST_DIV_PERSIST_TS: float = 0.0
+
+
+def _schedule_division_persist():
+    """Persists newly searched division Web/Paper/YouTube/FB/X items to Upstash + Google Sheet in the background."""
+    global _LAST_DIV_PERSIST_TS
+    now = time.time()
+    if (now - _LAST_DIV_PERSIST_TS) < 45.0:
+        return
+    _LAST_DIV_PERSIST_TS = now
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _runner():
+        try:
+            await save_state(include_heavy=True, force_days=True)
+            if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
+                await flush_gsheet_queue(batch_size=100)
+        except Exception as e:
+            log.warning("division persist bg: %s", e)
+
+    t = loop.create_task(_runner())
+    BG_TASKS.add(t)
+    t.add_done_callback(BG_TASKS.discard)
+
+
+async def save_state(force: bool = False, include_heavy: bool = False, force_days: bool = False):
     """
     Two-tier bandwidth-saving Upstash persistence:
       - Light/Urgent keys (individual sessions, urgent auth/dept/admin changes, meta) flush immediately.
       - Heavy blobs (day stores, audit logs, passive heartbeat telemetry) compress with zlib (4-6x smaller)
-        and flush at most once every HEAVY_FLUSH_INTERVAL (10 min) or on shutdown (force=True).
+        and flush at most once every HEAVY_FLUSH_INTERVAL (10 min), on force_days (division search save), or on shutdown.
       - Content-hash dedup skips writing any key whose value hasn't changed since last save.
     """
     global _dirty_meta, _dirty_auth, _dirty_auth_urgent, UPSTASH_LAST_HEAVY_FLUSH
     lock = LOCKS.setdefault("save_state_lock", asyncio.Lock())
     async with lock:
         now = time.time()
-        heavy_due = force or (include_heavy and (UPSTASH_LAST_HEAVY_FLUSH == 0.0 or (now - UPSTASH_LAST_HEAVY_FLUSH) >= HEAVY_FLUSH_INTERVAL))
+        heavy_due = force or force_days or (include_heavy and (UPSTASH_LAST_HEAVY_FLUSH == 0.0 or (now - UPSTASH_LAST_HEAVY_FLUSH) >= HEAVY_FLUSH_INTERVAL))
 
         days_to_save = (set(DAY_STORES.keys()) if force else set(_dirty_days)) if heavy_due else set()
         audits_to_save = (set(AUDIT_LOGS.keys()) if force else set(_dirty_audits)) if heavy_due else set()
@@ -2670,6 +2765,7 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
         now = time.time()
         out["online_count"] = sum(1 for u in USERS_DB.values() if not u.get("blocked") and now - u.get("last_active", 0) <= 150)
         out["x_pool"] = get_x_pool_report()
+        out["ai_status"] = get_ai_providers_status()
     return out
 
 
@@ -2744,6 +2840,7 @@ async def sync_ui_state(req: SyncReq, user: Dict[str, Any] = Depends(require_use
     if user["is_admin"]:
         out["online_count"] = sum(1 for usr in USERS_DB.values() if not usr.get("blocked") and now - usr.get("last_active", 0) <= 150)
         out["x_pool"] = get_x_pool_report()
+        out["ai_status"] = get_ai_providers_status()
     return out
 
 
@@ -2897,6 +2994,7 @@ def _build_admin_dataset(
         "top_searches": top_searches,
         "top_links": top_links,
         "x_pool": get_x_pool_report(),
+        "ai_status": get_ai_providers_status(),
         "gsheet": get_gsheet_status_local(),
         "departments": _list_dept_accounts(target_date),
         "admins": _list_admins(viewer_email=viewer_email, viewer_is_super=viewer_is_super),
@@ -3939,6 +4037,40 @@ async def get_x_archive(kw: List[str], force: bool, date_window: Tuple[str, str]
 
 
 # ---- News / Papers / YouTube / Live TV ----
+async def _fetch_gn_rss_items(q: str, lang: str, source: str = "NEWS", author_override: str = "", limit: int = 35) -> List[Dict[str, Any]]:
+    hl = "hi&gl=IN&ceid=IN:hi" if lang == "hi" else "en-IN&gl=IN&ceid=IN:en"
+    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl={hl}"
+    r = await _sem_get(url, kind="news", headers=HEADERS, timeout=9)
+    r.raise_for_status()
+    parsed = await asyncio.to_thread(feedparser.parse, r.content)
+    items: List[Dict[str, Any]] = []
+    for e in parsed.entries[:limit]:
+        title, link = clean_text(e.get("title", "")), e.get("link", "")
+        if not title:
+            continue
+        src = e.get("source", {}).get("title", "") if isinstance(e.get("source"), dict) else ""
+        if " - " in title:
+            t_head, t_tail = [p.strip() for p in title.rsplit(" - ", 1)]
+            if not src or author_override:
+                title = t_head
+                if not src:
+                    src = t_tail
+        final_author = author_override or src or "Rajasthan News"
+        prefix = "gn" if source == "NEWS" else source.lower()
+        vid = ""
+        if source == "YOUTUBE":
+            m_v = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", link or "")
+            vid = m_v.group(1) if m_v else ""
+            prefix = "yt"
+        it_id = f"yt_{vid}" if (source == "YOUTUBE" and vid) else f"{prefix}_{hid(link or title)}"
+        items.append(build_item(
+            id_=it_id, source=source, author=final_author, text=title, url=link,
+            ts=parse_timestamp(e.get("published") or e.get("updated") or ""), video_id=vid,
+        ))
+    items.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    return items
+
+
 async def get_news(kw: List[str], lang: str, date_window: Optional[Tuple[str, str]], force: bool = False):
     top = kw[:5] or ["Rajasthan government", "Bhajanlal Sharma", "Jaipur"]
     expanded: List[str] = []
@@ -3949,31 +4081,22 @@ async def get_news(kw: List[str], lang: str, date_window: Optional[Tuple[str, st
             if vl not in seen_gn:
                 seen_gn.add(vl)
                 expanded.append(_fmt_x_term(v))
-    kw_part = "(" + " OR ".join(expanded[:10]) + ") Rajasthan"
+    geo_suf = "राजस्थान" if lang == "hi" else "Rajasthan"
+    kw_part = "(" + " OR ".join(expanded[:10]) + f") {geo_suf}"
     q = f"{kw_part} after:{date_window[0]} before:{date_window[1]}" if date_window else f"{kw_part} when:1d"
-    hl = "hi&gl=IN&ceid=IN:hi" if lang == "hi" else "en-IN&gl=IN&ceid=IN:en"
-    url, key, name = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl={hl}", f"gn:{lang}:{q}", f"Google News {lang.upper()}"
+    key, name = f"gn:{lang}:{q}", f"Google News {lang.upper()}"
 
     async def factory():
         prev = (CACHE.get(key) or {}).get("val", [])
         try:
-            r = await _sem_get(url, kind="news", headers=HEADERS, timeout=8)
-            r.raise_for_status()
-            parsed = await asyncio.to_thread(feedparser.parse, r.content)
-            items = []
-            for e in parsed.entries[:20]:
-                title, link = clean_text(e.get("title", "")), e.get("link", "")
-                src = e.get("source", {}).get("title", "") if isinstance(e.get("source"), dict) else ""
-                if not src and " - " in title:
-                    title, src = [p.strip() for p in title.rsplit(" - ", 1)]
-                items.append(build_item(id_=f"gn_{hid(link or title)}", source="NEWS", author=src or "Rajasthan News", text=title, url=link, ts=parse_timestamp(e.get("published", ""))))
+            items = await _fetch_gn_rss_items(q, lang=lang, source="NEWS", limit=35)
             health_ok(name, len(items))
             return items
         except Exception as e:
             health_fail(name, e)
             return prev
 
-    return await swr(key, 900 if date_window else 180, factory, force=force, min_gap=25)
+    return await swr(key, 900 if date_window else 180, factory, force=force, min_gap=20)
 
 
 async def _read_rss(name: str, url: str, source: str, limit: int = 12) -> List[Dict[str, Any]]:
@@ -4033,7 +4156,7 @@ async def get_youtube(force: bool):
                 r.raise_for_status()
                 parsed = await asyncio.to_thread(feedparser.parse, r.content)
                 out = []
-                for e in parsed.entries[:8]:
+                for e in parsed.entries[:15]:
                     vid, link = str(e.get("yt_videoid", "") or ""), e.get("link", "")
                     yt_ts = parse_timestamp(e.get("published") or e.get("updated"))
                     if yt_ts is not None and (time.time() - yt_ts) > (RETENTION_DAYS * 86400):
@@ -4046,6 +4169,253 @@ async def get_youtube(force: bool):
                 return [i for i in prev if i["author"] == name]
         return [i for b in await asyncio.gather(*(one(n, c) for n, c in YOUTUBE_CHANNELS)) for i in b]
     return await swr("yt", 360, factory, force=force, min_gap=45)
+
+
+def _extract_yt_search_videos(html_text: str, max_items: int = 16) -> List[Dict[str, Any]]:
+    """Extracts live videoRenderer items from YouTube search HTML (ytInitialData)."""
+    m = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", html_text or "", re.S)
+    if not m:
+        m = re.search(r'ytInitialData"\s*\]\s*=\s*(\{.*?\});', html_text or "", re.S)
+    if not m:
+        return []
+    try:
+        data = _json_loads(m.group(1))
+    except Exception:
+        return []
+
+    found: List[Dict[str, Any]] = []
+    seen_vids: Set[str] = set()
+
+    def _walk(node: Any):
+        if len(found) >= max_items:
+            return
+        if isinstance(node, dict):
+            vr = node.get("videoRenderer")
+            if isinstance(vr, dict):
+                vid = str(vr.get("videoId") or "").strip()
+                if len(vid) == 11 and vid not in seen_vids:
+                    title_runs = ((vr.get("title") or {}).get("runs") or [])
+                    title = clean_text(" ".join(str(r.get("text") or "") for r in title_runs if isinstance(r, dict)))
+                    owner_runs = ((vr.get("ownerText") or vr.get("longBylineText") or {}).get("runs") or [])
+                    author = clean_text(" ".join(str(r.get("text") or "") for r in owner_runs if isinstance(r, dict))) or "YouTube News"
+                    pub_txt = str(((vr.get("publishedTimeText") or {}).get("simpleText")) or "").strip()
+                    ts_val = _parse_relative_date(pub_txt) if pub_txt else None
+                    if title and (ts_val is None or (time.time() - ts_val) <= 4 * 86400):
+                        seen_vids.add(vid)
+                        found.append(build_item(
+                            id_=f"yt_{vid}",
+                            source="YOUTUBE",
+                            author=author[:80],
+                            text=title[:400],
+                            url=f"https://www.youtube.com/watch?v={vid}",
+                            ts=ts_val,
+                            video_id=vid,
+                        ))
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    _walk(v)
+        elif isinstance(node, list):
+            for x in node:
+                if isinstance(x, (dict, list)):
+                    _walk(x)
+
+    _walk(data)
+    found.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    return found
+
+
+async def get_division_web_news(div_key: str, date_window: Optional[Tuple[str, str]], force: bool = False) -> List[Dict[str, Any]]:
+    """On-demand latest Hindi & English Web News across ALL districts of the selected Division."""
+    en_terms, hi_terms = division_district_aliases(div_key)
+    if not en_terms and not hi_terms:
+        return []
+    win_tag = f"{date_window[0]}:{date_window[1]}" if date_window else "live"
+    cache_key = f"div_web:{div_key}:{win_tag}"
+
+    async def factory():
+        prev = (CACHE.get(cache_key) or {}).get("val", [])
+        time_q = f"after:{date_window[0]} before:{date_window[1]}" if date_window else "when:1d"
+        queries: List[Tuple[str, str]] = []
+        for i in range(0, min(len(hi_terms), 8), 4):
+            chunk = [_fmt_x_term(t) for t in hi_terms[i:i + 4]]
+            queries.append(("hi", f"({' OR '.join(chunk)}) राजस्थान {time_q}"))
+        for i in range(0, min(len(en_terms), 8), 4):
+            chunk = [_fmt_x_term(t) for t in en_terms[i:i + 4]]
+            queries.append(("en", f"({' OR '.join(chunk)}) Rajasthan {time_q}"))
+
+        results = await asyncio.gather(
+            *(_fetch_gn_rss_items(q, lang=lng, source="NEWS", limit=30) for lng, q in queries),
+            return_exceptions=True,
+        )
+        items: List[Dict[str, Any]] = []
+        for res in results:
+            if isinstance(res, list):
+                items.extend(res)
+
+        if not date_window and len(items) < 6 and hi_terms:
+            fb_q = f"({' OR '.join(_fmt_x_term(t) for t in hi_terms[:4])}) राजस्थान when:2d"
+            try:
+                items.extend(await _fetch_gn_rss_items(fb_q, lang="hi", source="NEWS", limit=25))
+            except Exception:
+                pass
+
+        tagged = _tag_division_items(items, div_key)
+        if tagged:
+            health_ok(f"Div Web ({div_key})", len(tagged))
+            return tagged
+        return prev
+
+    return await swr(cache_key, 900 if date_window else 180, factory, force=force, min_gap=12)
+
+
+async def get_division_papers(div_key: str, date_window: Optional[Tuple[str, str]], force: bool = False) -> List[Dict[str, Any]]:
+    """On-demand Division Newspaper search across Dainik Bhaskar, Rajasthan Patrika & Zee News Rajasthan."""
+    en_terms, hi_terms = division_district_aliases(div_key)
+    if not hi_terms and not en_terms:
+        return []
+    win_tag = f"{date_window[0]}:{date_window[1]}" if date_window else "live"
+    cache_key = f"div_paper:{div_key}:{win_tag}"
+
+    async def factory():
+        prev = (CACHE.get(cache_key) or {}).get("val", [])
+        time_q = f"after:{date_window[0]} before:{date_window[1]}" if date_window else "when:1d"
+        hi_part = " OR ".join(_fmt_x_term(t) for t in (hi_terms[:6] or en_terms[:5]))
+        paper_targets = [
+            ("Dainik Bhaskar", "bhaskar.com"),
+            ("Rajasthan Patrika", "patrika.com"),
+            ("Zee News Rajasthan", "zeenews.india.com"),
+        ]
+
+        async def _one_paper(pname: str, dom: str) -> List[Dict[str, Any]]:
+            q1 = f"site:{dom} ({hi_part}) {time_q}"
+            rows = await _fetch_gn_rss_items(q1, lang="hi", source="NEWSPAPER", author_override=pname, limit=20)
+            if not date_window and len(rows) < 3:
+                q2 = f"site:{dom} ({hi_part}) when:2d"
+                rows = await _fetch_gn_rss_items(q2, lang="hi", source="NEWSPAPER", author_override=pname, limit=20)
+            return rows
+
+        results = await asyncio.gather(*(_one_paper(n, d) for n, d in paper_targets), return_exceptions=True)
+        items: List[Dict[str, Any]] = []
+        for res in results:
+            if isinstance(res, list):
+                items.extend(res)
+        tagged = _tag_division_items(items, div_key)
+        if tagged:
+            health_ok(f"Div Papers ({div_key})", len(tagged))
+            return tagged
+        return prev
+
+    return await swr(cache_key, 900 if date_window else 240, factory, force=force, min_gap=15)
+
+
+async def get_division_youtube(div_key: str, date_window: Optional[Tuple[str, str]], force: bool = False) -> List[Dict[str, Any]]:
+    """On-demand Division YouTube videos via direct YouTube Today search + site:youtube.com RSS + Rajasthan channels."""
+    en_terms, hi_terms = division_district_aliases(div_key)
+    if not en_terms and not hi_terms:
+        return []
+    win_tag = f"{date_window[0]}:{date_window[1]}" if date_window else "live"
+    cache_key = f"div_yt:{div_key}:{win_tag}"
+
+    async def factory():
+        prev = (CACHE.get(cache_key) or {}).get("val", [])
+        items: List[Dict[str, Any]] = []
+
+        async def _yt_direct_search(query_str: str, sp_code: str) -> List[Dict[str, Any]]:
+            try:
+                url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query_str)}&sp={sp_code}"
+                r = await _sem_get(url, kind="yt", headers=YT_LIVE_HEADERS, timeout=9)
+                if r.status_code == 200:
+                    return _extract_yt_search_videos(r.text, max_items=12)
+            except Exception as e:
+                log.debug("YT direct div search(%s) skip: %s", div_key, e)
+            return []
+
+        async def _yt_rss_search() -> List[Dict[str, Any]]:
+            time_q = f"after:{date_window[0]} before:{date_window[1]}" if date_window else "when:2d"
+            terms_mix = list(dict.fromkeys((hi_terms[:3] or []) + (en_terms[:3] or [])))
+            q_yt = f"site:youtube.com ({' OR '.join(_fmt_x_term(t) for t in terms_mix)}) news {time_q}"
+            try:
+                return await _fetch_gn_rss_items(q_yt, lang="hi", source="YOUTUBE", limit=18)
+            except Exception:
+                return []
+
+        tasks: List[Awaitable[Any]] = [_yt_rss_search()]
+        if not date_window:
+            tasks.append(_yt_direct_search(f"{div_key} news Rajasthan", "EgIIAg%3D%3D"))
+            if hi_terms:
+                tasks.append(_yt_direct_search(f"{hi_terms[0]} ताजा खबर राजस्थान", "EgIIAg%3D%3D"))
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for res in results:
+            if isinstance(res, list):
+                items.extend(res)
+
+        if not date_window and len(items) < 3:
+            items.extend(await _yt_direct_search(f"{div_key} news Rajasthan", "EgIIAw%3D%3D"))
+
+        seen_v: Set[str] = set()
+        dedup_yt: List[Dict[str, Any]] = []
+        for it in sorted(items, key=lambda x: x.get("ts", 0), reverse=True):
+            if it["id"] not in seen_v:
+                seen_v.add(it["id"])
+                dedup_yt.append(it)
+
+        tagged = _tag_division_items(dedup_yt, div_key)
+        if tagged:
+            health_ok(f"Div YT ({div_key})", len(tagged))
+            return tagged
+        return prev
+
+    return await swr(cache_key, 900 if date_window else 300, factory, force=force, min_gap=20)
+
+
+async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, Any]]:
+    """On-demand Division Facebook search via Serper (EN+HI 24h -> 7d fallback) + ScrapeCreators Reels."""
+    en_terms, hi_terms = division_district_aliases(div_key)
+    if not en_terms and not hi_terms:
+        return []
+    cache_key = f"div_fb:{div_key}"
+
+    async def factory():
+        prev = (CACHE.get(cache_key) or {}).get("val", [])
+        items: List[Dict[str, Any]] = []
+        if get_serper_keys():
+            q_en = " OR ".join(en_terms[:4])
+            q_hi = " OR ".join(hi_terms[:4])
+            res_en, res_hi = await asyncio.gather(
+                _fb_search_serper_direct(q_en, scope="all", window="24h", rajasthan_only=True, force=force, page_num=1, hl_lang="en"),
+                _fb_search_serper_direct(q_hi, scope="all", window="24h", rajasthan_only=True, force=force, page_num=1, hl_lang="hi"),
+                return_exceptions=True,
+            )
+            for r in (res_en, res_hi):
+                if isinstance(r, tuple) and r[0]:
+                    items.extend(r[0])
+            if len(items) < 3:
+                try:
+                    r7, _, _ = await _fb_search_serper_direct(q_en, scope="all", window="7d", rajasthan_only=True, force=force, page_num=1, hl_lang="en")
+                    items.extend(r7)
+                except Exception:
+                    pass
+        if SCRAPECREATORS_API_KEY:
+            try:
+                rsc, _, _ = await _fb_search_scrapecreators_videos(f"{div_key} Rajasthan", window="7d", rajasthan_only=True, force=force)
+                items.extend(rsc)
+            except Exception:
+                pass
+
+        seen_fb: Set[str] = set()
+        dedup_fb: List[Dict[str, Any]] = []
+        for it in sorted(items, key=lambda x: x.get("ts", 0), reverse=True):
+            if it["id"] not in seen_fb:
+                seen_fb.add(it["id"])
+                dedup_fb.append(it)
+        tagged = _tag_division_items(dedup_fb, div_key)
+        if tagged:
+            health_ok(f"Div FB ({div_key})", len(tagged))
+            return tagged
+        return prev
+
+    return await swr(cache_key, 900, factory, force=force, min_gap=60)
 
 
 async def get_tv(force: bool):
@@ -4544,6 +4914,7 @@ def _slice_feed_response(base_payload: Dict[str, Any], full_items: List[Dict[str
             for n, h in sorted(SOURCE_HEALTH.items())
         ]
         out["x_pool"] = get_x_pool_report()
+        out["ai_status"] = get_ai_providers_status()
         out["gsheet"] = get_gsheet_status_local()
         out["fb_sources"] = get_fb_sources_status()
     else:
@@ -4654,7 +5025,8 @@ async def api_feed(
             ingest_items(baseline_media)
         media_pool = all_recent_media(now_ts, hours_back=24) + sheet_extra_media + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
     else:
-        # Regular dashboard sync: baseline feed + user's own personal filters (if any) without burst!
+        # Regular dashboard sync: when a Division is selected, keep global baseline cached so Division Web/Paper/YT/FB/X runs fast!
+        base_force = False if div_key else force
         if user_kws:
             x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv, fb_serp, fb_ads = await asyncio.gather(
                 get_x_filter_live(user_kws, force), get_x_leaders_live(False),
@@ -4666,9 +5038,9 @@ async def api_feed(
             x_res = (x_res[0] + base_x, x_res[1], x_res[2])
         else:
             x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv, fb_serp, fb_ads = await asyncio.gather(
-                get_x_live(DEFAULT_KEYWORDS, force), get_x_leaders_live(False),
-                get_news(DEFAULT_KEYWORDS, "en", None, force), get_news(DEFAULT_KEYWORDS, "hi", None, force),
-                get_papers(force), get_youtube(force), get_extra(force), get_tv(force),
+                get_x_live(DEFAULT_KEYWORDS, base_force), get_x_leaders_live(False),
+                get_news(DEFAULT_KEYWORDS, "en", None, base_force), get_news(DEFAULT_KEYWORDS, "hi", None, base_force),
+                get_papers(base_force), get_youtube(base_force), get_extra(base_force), get_tv(base_force),
                 get_fb_serper(DEFAULT_KEYWORDS, False), get_meta_political_ads(False),
             )
         x_ld_items = x_ld_res[0] if isinstance(x_ld_res, tuple) else []
@@ -4732,16 +5104,20 @@ async def api_feed(
     }
     if div_key and div_terms:
         try:
+            dw_arg = date_window if is_archive else None
             div_tasks: List[Awaitable[Any]] = [
-                get_news(div_terms[:5], "hi", date_window if is_archive else None, force),
-                get_news(div_terms[:5], "en", date_window if is_archive else None, force),
+                get_division_web_news(div_key, dw_arg, force=force),
+                get_division_papers(div_key, dw_arg, force=force),
+                get_division_youtube(div_key, dw_arg, force=force),
             ]
-            if not is_archive and get_cookie_pool():
-                if div_leader_handles:
-                    div_tasks.append(fetch_watchlist_handles(sorted(div_leader_handles)[:12], force=force))
-                div_tasks.append(get_x_filter_live(div_terms[:5], force))
+            if not is_archive:
+                div_tasks.append(get_division_fb(div_key, force=force))
+                if get_cookie_pool():
+                    if div_leader_handles:
+                        div_tasks.append(fetch_watchlist_handles(sorted(div_leader_handles)[:12], force=force))
+                    div_tasks.append(get_x_filter_live(div_terms[:6], force))
             if GSHEET_WEBHOOK_URL:
-                div_tasks.append(gsheet_query_cached(q=div_terms[0], date=(active_date if is_archive else ""), limit=120))
+                div_tasks.append(gsheet_query_cached(q=div_terms[0], date=(active_date if is_archive else ""), limit=150))
             div_res = await asyncio.gather(*div_tasks, return_exceptions=True)
             extra_div_media: List[Dict[str, Any]] = []
             extra_div_x: List[Dict[str, Any]] = []
@@ -4754,20 +5130,40 @@ async def api_feed(
                             extra_div_media.append(it)
                 elif isinstance(dr, tuple) and isinstance(dr[0], list):
                     extra_div_x.extend(dr[0])
+
+            # Save all newly searched Division Web, Paper, YouTube, FB & X items to DAY_STORES + Upstash + Google Sheet!
+            newly_ingested = 0
             if extra_div_media:
+                before_m = sum(len(b["media"]) for b in DAY_STORES.values())
                 ingest_items(extra_div_media)
+                newly_ingested += max(0, sum(len(b["media"]) for b in DAY_STORES.values()) - before_m)
+            if extra_div_x:
+                before_x = sum(len(b["tweets"]) for b in DAY_STORES.values())
+                ingest_items(extra_div_x)
+                newly_ingested += max(0, sum(len(b["tweets"]) for b in DAY_STORES.values()) - before_x)
+            if newly_ingested > 0 or extra_div_media:
+                _schedule_division_persist()
+
+            # Allow up to 48h for Division Papers/YouTube/FB when live so fresh results aren't dropped
+            div_media_cutoff = now_ts - 48 * 3600
             for tw in extra_div_x:
                 if tw["id"] not in seen_x and (is_archive and tw.get("date_ist") == active_date or (not is_archive and tw.get("ts", 0) >= cutoff)):
                     seen_x.add(tw["id"])
                     deduped_x.append(tw)
             for md in extra_div_media:
-                if (is_archive and md.get("date_ist") != active_date) or (not is_archive and md.get("ts", 0) < cutoff):
+                if is_archive and md.get("date_ist") != active_date:
                     continue
-                norm = re.sub(r"[^a-zA-Z0-9ऀ-ॿ]+", "", md["text"].lower())[:50]
+                if not is_archive:
+                    min_ts = div_media_cutoff if md.get("source") in ("YOUTUBE", "FACEBOOK", "INSTAGRAM", "NEWSPAPER") else cutoff
+                    if md.get("ts", 0) < min_ts:
+                        continue
+                norm = re.sub(r"[^a-zA-Z0-9\u0900-\u097F]+", "", md["text"].lower())[:50]
                 k = f"{md['source']}_{norm}" if norm else md["id"]
                 if k not in seen_media:
                     seen_media.add(k)
                     deduped_media.append(md)
+            deduped_x.sort(key=lambda x: x["ts"], reverse=True)
+            deduped_media.sort(key=lambda x: x["ts"], reverse=True)
         except Exception as e:
             log.warning("Division extra fetch(%s) skip: %s", div_key, e)
 
@@ -4823,7 +5219,63 @@ async def api_feed(
             })
 
     # Raised from 320+220 (540 cap!) to 1500+800 (paginated at 120/page so zero perf hit)
-    deduped = sorted(deduped_x[:1500] + deduped_media[:800], key=lambda x: x["ts"], reverse=True)
+    # When a Division is active, balance Page 1 so latest X NEVER crowds out Web News, Papers, YouTube & FB!
+    div_media_counts = {
+        "x": len(deduped_x),
+        "web": sum(1 for m in deduped_media if m.get("source") == "NEWS"),
+        "paper": sum(1 for m in deduped_media if m.get("source") == "NEWSPAPER"),
+        "youtube": sum(1 for m in deduped_media if m.get("source") == "YOUTUBE"),
+        "fb": sum(1 for m in deduped_media if m.get("source") in ("FACEBOOK", "INSTAGRAM")),
+    }
+    if div_key:
+        x_lim = deduped_x[:1500]
+        m_lim = deduped_media[:800]
+        half = max(40, page_size // 2)
+        p1_x = x_lim[:half]
+        p1_media: List[Dict[str, Any]] = []
+        p1_m_ids: Set[str] = set()
+        for src_grp, quota in (
+            (("NEWS",), max(16, half // 3)),
+            (("NEWSPAPER",), max(14, half // 4)),
+            (("YOUTUBE",), max(10, half // 5)),
+            (("FACEBOOK", "INSTAGRAM"), max(10, half // 5)),
+        ):
+            taken = 0
+            for m in m_lim:
+                if m.get("source") in src_grp and m["id"] not in p1_m_ids:
+                    p1_media.append(m)
+                    p1_m_ids.add(m["id"])
+                    taken += 1
+                    if taken >= quota:
+                        break
+        for m in m_lim:
+            if len(p1_media) >= half:
+                break
+            if m["id"] not in p1_m_ids:
+                p1_media.append(m)
+                p1_m_ids.add(m["id"])
+        if len(p1_media) < half:
+            extra_x = page_size - len(p1_media) - len(p1_x)
+            if extra_x > 0:
+                p1_x = x_lim[:len(p1_x) + extra_x]
+        elif len(p1_x) < half:
+            extra_m = page_size - len(p1_x) - len(p1_media)
+            for m in m_lim:
+                if extra_m <= 0:
+                    break
+                if m["id"] not in p1_m_ids:
+                    p1_media.append(m)
+                    p1_m_ids.add(m["id"])
+                    extra_m -= 1
+        p1_x_ids = {x["id"] for x in p1_x}
+        page1_combined = sorted(p1_x + p1_media, key=lambda x: x["ts"], reverse=True)
+        rest_combined = sorted(
+            [x for x in x_lim if x["id"] not in p1_x_ids] + [m for m in m_lim if m["id"] not in p1_m_ids],
+            key=lambda x: x["ts"], reverse=True,
+        )
+        deduped = page1_combined + rest_combined
+    else:
+        deduped = sorted(deduped_x[:1500] + deduped_media[:800], key=lambda x: x["ts"], reverse=True)
 
     hours = list(range(24)) if is_archive else list(range(now_ist.hour + 1))
     mk = lambda: {h: 0 for h in hours}  # noqa: E731
@@ -4993,7 +5445,7 @@ async def api_feed(
     base_payload = {
         "server_time": now_ts, "updated_at": now_ist.strftime("%d %b %Y, %I:%M:%S %p IST"),
         "mode": "archive" if is_archive else "live", "active_date": active_date, "today_date": today_str,
-        "active_division": div_key, "divisions": get_all_divisions(), "division_leaders": div_leaders_summary,
+        "active_division": div_key, "divisions": get_all_divisions(), "division_leaders": div_leaders_summary, "division_media_counts": div_media_counts,
         "saved_days": sorted(DAY_STORES.keys(), reverse=True),
         "count": len(deduped),
         "learning": {"tokens": len(LEARNED_LEXICON), "overrides": len(ITEM_OVERRIDES)},
@@ -7737,8 +8189,16 @@ AI_RR_TURN: Dict[str, int] = {"fast": 0, "smart": 0}
 AI_KEY_TURN: Dict[str, int] = {"groq": 0, "gemini": 0, "cloudflare": 0, "nvidia": 0, "openrouter": 0}
 AI_KEY_COOLDOWN: Dict[str, float] = {}  # "{provider}:{key_idx}" -> epoch ts
 AI_PROVIDER_STATS: Dict[str, Dict[str, Any]] = {}
+_WORKING_AI_MODELS: Dict[str, str] = {}  # "{provider}:{tier}" -> last known working model
+AI_LAST_ACTIVE: Dict[str, Any] = {"provider": "", "label": "", "model": "", "latency_ms": 0, "ts": 0.0, "feature": ""}
+AI_RECENT_TRACES: List[Dict[str, Any]] = []  # last 30 calls with full provider failover trace
 _CF_ACCOUNT_ID_CACHE: str = ""
 _CF_ACCOUNT_FAIL_UNTIL: float = 0.0
+
+
+def _effective_ai_mode() -> str:
+    m = str(AUTH_SETTINGS.get("ai_smart_mode") or AI_SMART_MODE or "balanced").strip().lower()
+    return m if m in ("balanced", "failover") else "balanced"
 
 
 def _load_key_pool(base_env: str, max_n: int = 6) -> List[str]:
@@ -7885,7 +8345,7 @@ def _classify_ai_cooldown(status_code: int, err_text: str, resp: Any = None) -> 
     return 60, "Temporary error / timeout", False
 
 
-def _mark_ai_ok(prov: str, model: str, latency_ms: int, key_idx: Optional[int] = None):
+def _mark_ai_ok(prov: str, model: str, latency_ms: int, key_idx: Optional[int] = None, tier: str = ""):
     now = time.time()
     st = _provider_stat(prov)
     st["status"] = "ACTIVE"
@@ -7900,6 +8360,15 @@ def _mark_ai_ok(prov: str, model: str, latency_ms: int, key_idx: Optional[int] =
     st["avg_latency_ms"] = latency_ms if prev_lat == 0 else int(round(prev_lat * 0.7 + latency_ms * 0.3))
     if key_idx is not None:
         AI_KEY_COOLDOWN.pop(f"{prov}:{key_idx}", None)
+    if tier and model:
+        _WORKING_AI_MODELS[f"{prov}:{tier}"] = model
+    AI_LAST_ACTIVE.update({
+        "provider": prov,
+        "label": AI_PROVIDER_LABELS.get(prov, prov.title()),
+        "model": model,
+        "latency_ms": latency_ms,
+        "ts": now,
+    })
 
 
 def _mark_ai_key_fail(prov: str, key_idx: int, cd_s: int):
@@ -7924,6 +8393,7 @@ def reset_all_ai_cooldowns():
     global _CF_ACCOUNT_FAIL_UNTIL
     _CF_ACCOUNT_FAIL_UNTIL = 0.0
     _DISCOVERED_MODELS.clear()
+    _WORKING_AI_MODELS.clear()
     AI_KEY_COOLDOWN.clear()
     for st in AI_PROVIDER_STATS.values():
         st["cooldown_until"] = 0.0
@@ -7960,13 +8430,13 @@ def _get_ai_route_order(tier: str) -> List[str]:
         [p for p in configured if p not in healthy],
         key=lambda p: float(_provider_stat(p).get("cooldown_until", 0.0)),
     )
-    if AI_SMART_MODE == "balanced" and len(healthy) > 1:
+    if _effective_ai_mode() == "balanced" and len(healthy) > 1:
         tkey = "fast" if tier == "fast" else "smart"
         start = AI_RR_TURN.get(tkey, 0) % len(healthy)
         AI_RR_TURN[tkey] = start + 1
         healthy = healthy[start:] + healthy[:start]
-    # Try healthy providers first; if all are in cooldown, try the one expiring earliest as last resort
-    return healthy if healthy else cooling[:1]
+    # Try ALL healthy providers first; if all healthy fail or are in cooldown, also try cooling providers (earliest expiry first)
+    return healthy + cooling
 
 
 def get_ai_providers_status() -> Dict[str, Any]:
@@ -8053,10 +8523,19 @@ def get_ai_providers_status() -> Dict[str, Any]:
         "openrouter_ready": bool(or_keys),
         "openrouter_keys_count": len(or_keys),
         "any_ready": bool(g_keys or gem_keys or cf_auths or nv_keys or or_keys),
-        "smart_mode": AI_SMART_MODE if AI_SMART_MODE in ("failover", "balanced") else "failover",
+        "configured_count": sum(1 for r in health_rows if r["configured"]),
+        "ready_count": sum(1 for r in health_rows if r["status"] in ("ACTIVE", "READY")),
+        "failed_count": sum(1 for r in health_rows if r["status"] == "COOLDOWN"),
+        "active_provider": AI_LAST_ACTIVE.get("provider", ""),
+        "active_label": AI_LAST_ACTIVE.get("label", ""),
+        "active_model": AI_LAST_ACTIVE.get("model", ""),
+        "active_latency_ms": int(AI_LAST_ACTIVE.get("latency_ms", 0)),
+        "active_at_ist": _fmt_ist(AI_LAST_ACTIVE.get("ts", 0)),
+        "smart_mode": _effective_ai_mode(),
         "provider_order_fast": order_fast,
         "provider_order_smart": order_smart,
         "providers_health": health_rows,
+        "recent_traces": list(reversed(AI_RECENT_TRACES[-18:])),
         "calls_session": AI_CALLS_SESSION,
         "default_daily_limit": DEFAULT_AI_DAILY_LIMIT,
         "github_autopush_ready": bool(GITHUB_TOKEN and GITHUB_REPO),
@@ -8220,10 +8699,11 @@ async def _try_groq(system_prompt: str, user_prompt: str, tier: str, max_tokens:
     g_keys = get_groq_keys()
     if not g_keys:
         return None, "", "GROQ_API_KEY not set"
+    sticky = _WORKING_AI_MODELS.get(f"groq:{tier}", "")
     base_models = (
-        [GROQ_MODEL_FAST, "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]
+        [sticky, GROQ_MODEL_FAST, "llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "qwen/qwen3-32b"]
         if tier == "fast"
-        else [GROQ_MODEL_SMART, "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
+        else [sticky, GROQ_MODEL_SMART, "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai/gpt-oss-120b", "qwen/qwen3-32b"]
     )
     models = _dedup_models(base_models)
     n = len(g_keys)
@@ -8262,7 +8742,7 @@ async def _try_groq(system_prompt: str, user_prompt: str, tier: str, max_tokens:
                     kind="http",
                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                     json=payload,
-                    timeout=22,
+                    timeout=20,
                 )
                 if r.status_code == 400 and json_mode:
                     payload.pop("response_format", None)
@@ -8271,29 +8751,39 @@ async def _try_groq(system_prompt: str, user_prompt: str, tier: str, max_tokens:
                         kind="http",
                         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                         json=payload,
-                        timeout=22,
+                        timeout=20,
                     )
                 if r.status_code == 200:
                     data = _json_loads(r.content)
-                    txt = (data["choices"][0]["message"]["content"] or "").strip()
+                    msg = ((data.get("choices") or [{}])[0].get("message") or {})
+                    txt = str(msg.get("content") or "").strip()
+                    if "<think>" in txt and "</think>" in txt:
+                        txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S).strip()
                     if txt:
                         lat = int((time.monotonic() - t0) * 1000)
                         GROQ_KEY_TURN = (idx + 1) % n
                         AI_KEY_TURN["groq"] = (idx + 1) % n
-                        _mark_ai_ok("groq", model, lat, key_idx=idx)
+                        _mark_ai_ok("groq", model, lat, key_idx=idx, tier=tier)
                         health_ok("Groq AI", int(AI_PROVIDER_STATS["groq"]["calls_ok"]))
                         return txt, f"Groq ({model})", ""
+                    last_err, last_cd, last_reason, last_rl = f"Groq ({model}) returned empty content", 45, "Empty model reply", False
+                    if m_i < len(m_list):
+                        continue
+                    break
                 err_s = f"Groq ({model}) HTTP {r.status_code}: {r.text[:140]}"
                 cd_s, reason, is_rl = _classify_ai_cooldown(r.status_code, r.text, r)
                 last_err, last_cd, last_reason, last_rl = err_s, cd_s, reason, is_rl
                 log.warning("Groq key #%d fail: %s", idx + 1, err_s)
-                if r.status_code == 404 or "model_not_found" in r.text.lower() or "does not exist" in r.text.lower():
+                low_t = r.text.lower()
+                if r.status_code in (404, 410) or "model_not_found" in low_t or "does not exist" in low_t or "decommissioned" in low_t:
                     if not discovered_done:
                         discovered_done = True
                         for dm in await _discover_groq_models(api_key):
                             if dm not in m_list:
                                 m_list.append(dm)
-                    continue  # Try next model on Groq before moving to next key/provider
+                    continue
+                if r.status_code in (429, 500, 502, 503) and m_i < len(m_list):
+                    continue
                 _mark_ai_key_fail("groq", idx, cd_s)
                 break
             except Exception as e:
@@ -8305,14 +8795,15 @@ async def _try_groq(system_prompt: str, user_prompt: str, tier: str, max_tokens:
     return None, "", last_err or "All Groq keys cooling down"
 
 
-async def _try_gemini(system_prompt: str, user_prompt: str, tier: str, max_tokens: int, json_mode: bool) -> Tuple[Optional[str], str, str]:
+async def _try_gemini(system_prompt: str, user_prompt: str, tier: str, max_tokens: int, json_mode: bool, enable_grounding: bool = False) -> Tuple[Optional[str], str, str]:
     keys = get_gemini_keys()
     if not keys:
         return None, "", "GEMINI_API_KEY not set"
+    sticky = _WORKING_AI_MODELS.get(f"gemini:{tier}", "")
     base_models = (
-        [GEMINI_MODEL_FAST, "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+        [sticky, GEMINI_MODEL_FAST, "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
         if tier == "fast"
-        else [GEMINI_MODEL, "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+        else [sticky, GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
     )
     models = _dedup_models(base_models)
     n = len(keys)
@@ -8335,17 +8826,20 @@ async def _try_gemini(system_prompt: str, user_prompt: str, tier: str, max_token
             m_i += 1
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
             gen_cfg: Dict[str, Any] = {"temperature": 0.15 if json_mode else 0.25, "maxOutputTokens": max_tokens}
-            if json_mode:
+            if json_mode and not enable_grounding:
                 gen_cfg["responseMimeType"] = "application/json"
-            body = {
+            body: Dict[str, Any] = {
                 "systemInstruction": {"parts": [{"text": system_prompt[:3500]}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt[:9000]}]}],
                 "generationConfig": gen_cfg,
             }
+            if enable_grounding:
+                body["tools"] = [{"google_search": {}}]
             t0 = time.monotonic()
             try:
                 r = await _sem_post(url, kind="http", headers={"Content-Type": "application/json"}, json=body, timeout=24)
-                if r.status_code == 400 and json_mode:
+                if r.status_code == 400 and (json_mode or enable_grounding):
+                    body.pop("tools", None)
                     gen_cfg.pop("responseMimeType", None)
                     r = await _sem_post(url, kind="http", headers={"Content-Type": "application/json"}, json=body, timeout=24)
                 if r.status_code == 200:
@@ -8356,21 +8850,21 @@ async def _try_gemini(system_prompt: str, user_prompt: str, tier: str, max_token
                     if txt:
                         lat = int((time.monotonic() - t0) * 1000)
                         AI_KEY_TURN["gemini"] = (idx + 1) % n
-                        _mark_ai_ok("gemini", model, lat, key_idx=idx)
+                        _mark_ai_ok("gemini", model, lat, key_idx=idx, tier=tier)
                         health_ok("Google Gemini", int(AI_PROVIDER_STATS["gemini"]["calls_ok"]))
                         return txt, f"Gemini ({model})", ""
                 err_s = f"Gemini ({model}) HTTP {r.status_code}: {r.text[:140]}"
                 cd_s, reason, is_rl = _classify_ai_cooldown(r.status_code, r.text, r)
                 last_err, last_cd, last_reason, last_rl = err_s, cd_s, reason, is_rl
                 log.warning("Gemini key #%d fail: %s", idx + 1, err_s)
-                if r.status_code == 404 or "no longer available" in r.text.lower() or "not found" in r.text.lower():
+                if r.status_code in (404, 410) or "no longer available" in r.text.lower() or "not found" in r.text.lower():
                     if not discovered_done:
                         discovered_done = True
                         for dm in await _discover_gemini_models(api_key):
                             if dm not in m_list:
                                 m_list.append(dm)
                     continue
-                if r.status_code == 503 and m_i < len(m_list):
+                if r.status_code in (429, 500, 502, 503) and m_i < len(m_list):
                     continue
                 _mark_ai_key_fail("gemini", idx, cd_s)
                 break
@@ -8443,7 +8937,7 @@ async def _try_cloudflare(system_prompt: str, user_prompt: str, tier: str, max_t
                     if txt:
                         lat = int((time.monotonic() - t0) * 1000)
                         AI_KEY_TURN["cloudflare"] = (idx + 1) % n
-                        _mark_ai_ok("cloudflare", model, lat, key_idx=idx)
+                        _mark_ai_ok("cloudflare", model, lat, key_idx=idx, tier=tier)
                         health_ok("Cloudflare Workers AI", int(AI_PROVIDER_STATS["cloudflare"]["calls_ok"]))
                         return txt, f"Cloudflare {auth['label']} ({model})", ""
                 err_s = f"Cloudflare ({auth['label']}) HTTP {r.status_code}: {r.text[:140]}"
@@ -8593,7 +9087,7 @@ async def _try_nvidia(system_prompt: str, user_prompt: str, tier: str, max_token
                     if txt:
                         lat = int((time.monotonic() - t0) * 1000)
                         AI_KEY_TURN["nvidia"] = (idx + 1) % n
-                        _mark_ai_ok("nvidia", model, lat, key_idx=idx)
+                        _mark_ai_ok("nvidia", model, lat, key_idx=idx, tier=tier)
                         health_ok("NVIDIA NIM", int(AI_PROVIDER_STATS["nvidia"]["calls_ok"]))
                         return txt, f"NVIDIA ({model})", ""
                 err_s = f"NVIDIA ({model}) HTTP {r.status_code}: {r.text[:140]}"
@@ -8693,7 +9187,7 @@ async def _try_openrouter(system_prompt: str, user_prompt: str, tier: str, max_t
                         lat = int((time.monotonic() - t0) * 1000)
                         used_m = str(data.get("model") or model)
                         AI_KEY_TURN["openrouter"] = (idx + 1) % n
-                        _mark_ai_ok("openrouter", used_m, lat, key_idx=idx)
+                        _mark_ai_ok("openrouter", used_m, lat, key_idx=idx, tier=tier)
                         health_ok("OpenRouter", int(AI_PROVIDER_STATS["openrouter"]["calls_ok"]))
                         return txt, f"OpenRouter ({used_m})", ""
                 err_s = f"OpenRouter ({model}) HTTP {r.status_code}: {r.text[:140]}"
@@ -8712,6 +9206,148 @@ async def _try_openrouter(system_prompt: str, user_prompt: str, tier: str, max_t
     return None, "", last_err or "All OpenRouter keys cooling down"
 
 
+_WEAK_AI_REFUSAL_RX = re.compile(
+    r"(?:"
+    r"no\s+(?:matching\s+)?(?:news|records|results|posts|information|data|updates|articles)\s+(?:were\s+)?(?:found|available)|"
+    r"nothing\s+found|not\s+found\s+in\s+(?:the\s+)?(?:archive|data|records|database)|"
+    r"(?:i\s+)?(?:cannot|can't|do\s+not|don't)\s+(?:browse|access|search)\s+(?:the\s+)?(?:web|internet|real[- ]?time|live)|"
+    r"as\s+an\s+ai.{0,40}(?:real[- ]?time|browse|internet|access)|"
+    r"कोई\s+(?:खबर|समाचार|जानकारी|पोस्ट|रिकॉर्ड)\s+नहीं\s+मिल[ीा]|"
+    r"डेटा\s+उपलब्ध\s+नहीं|जानकारी\s+उपलब्ध\s+नहीं"
+    r")",
+    re.I,
+)
+
+
+def _is_weak_ai_answer(txt: str, json_mode: bool) -> Tuple[bool, str]:
+    """Detects empty/refusal/'not found' AI replies so the router transfers automatically to the next AI."""
+    raw = (txt or "").strip()
+    if len(raw) < 12:
+        return True, "Too short / empty"
+    check_text = raw
+    if json_mode:
+        obj = _parse_ai_json(raw)
+        if not obj:
+            return True, "Invalid JSON"
+        body = str(obj.get("summary") or obj.get("deep_summary") or obj.get("ai_headline") or obj.get("diagnosis") or "").strip()
+        if not body and not obj.get("tiles"):
+            return True, "Empty summary JSON"
+        check_text = body
+    if len(check_text) < 220 and _WEAK_AI_REFUSAL_RX.search(check_text):
+        return True, "Weak / Not-Found refusal"
+    return False, ""
+
+
+async def _call_ai_with_trace(
+    system_prompt: str,
+    user_prompt: str,
+    tier: str = "smart",
+    max_tokens: int = 550,
+    json_mode: bool = False,
+    feature: str = "AI",
+    enable_grounding: bool = False,
+    web_hits: int = 0,
+) -> Tuple[str, str, Dict[str, Any]]:
+    """
+    Smart 5-Provider AI Router (Groq + Google Gemini + NVIDIA NIM + Cloudflare Workers AI + OpenRouter):
+      - Balanced across ALL 5 configured healthy AIs by default (never stuck on 1 AI).
+      - Automatically transfers to the next AI on HTTP errors, 429, timeout, bad JSON, OR 'not found' refusal!
+      - Records full live call trace so Admins always see which AI ran and which AI failed.
+    """
+    global AI_CALLS_SESSION
+    route = _get_ai_route_order(tier)
+    if not route:
+        raise HTTPException(503, "AI_NOT_CONFIGURED")
+
+    attempts: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    fallback_txt, fallback_label, fallback_prov = "", "", ""
+    t_all = time.monotonic()
+
+    for prov in route:
+        t0 = time.monotonic()
+        if prov == "groq":
+            txt, label, err = await _try_groq(system_prompt, user_prompt, tier, max_tokens, json_mode)
+        elif prov == "gemini":
+            txt, label, err = await _try_gemini(system_prompt, user_prompt, tier, max_tokens, json_mode, enable_grounding=enable_grounding)
+        elif prov == "cloudflare":
+            txt, label, err = await _try_cloudflare(system_prompt, user_prompt, tier, max_tokens, json_mode)
+        elif prov == "nvidia":
+            txt, label, err = await _try_nvidia(system_prompt, user_prompt, tier, max_tokens, json_mode)
+        elif prov == "openrouter":
+            txt, label, err = await _try_openrouter(system_prompt, user_prompt, tier, max_tokens, json_mode)
+        else:
+            continue
+        lat_ms = int((time.monotonic() - t0) * 1000)
+
+        if txt:
+            is_weak, weak_why = _is_weak_ai_answer(txt, json_mode)
+            if is_weak:
+                log.warning("AI provider %s gave weak reply (%s); transferring to next AI.", label, weak_why)
+                attempts.append({"provider": prov, "label": label or AI_PROVIDER_LABELS.get(prov, prov), "ok": False, "latency_ms": lat_ms, "reason": f"{weak_why} -> transferred"})
+                errors.append(f"{prov}: {weak_why}")
+                if not fallback_txt:
+                    fallback_txt, fallback_label, fallback_prov = txt, label, prov
+                continue
+            AI_CALLS_SESSION += 1
+            attempts.append({"provider": prov, "label": label, "ok": True, "latency_ms": lat_ms, "reason": "OK"})
+            AI_LAST_ACTIVE["feature"] = feature
+            trace = {
+                "ts": time.time(),
+                "time_ist": datetime.now(IST).strftime("%I:%M:%S %p"),
+                "feature": feature,
+                "mode": _effective_ai_mode(),
+                "winner": label,
+                "winner_provider": prov,
+                "web_hits": int(web_hits),
+                "total_ms": int((time.monotonic() - t_all) * 1000),
+                "attempts": attempts,
+            }
+            AI_RECENT_TRACES.append(trace)
+            if len(AI_RECENT_TRACES) > 30:
+                del AI_RECENT_TRACES[:-30]
+            return txt, label, trace
+
+        reason_short = (err or "Unavailable")[:110]
+        attempts.append({"provider": prov, "label": AI_PROVIDER_LABELS.get(prov, prov), "ok": False, "latency_ms": lat_ms, "reason": reason_short})
+        if err:
+            errors.append(err)
+
+    if fallback_txt:
+        AI_CALLS_SESSION += 1
+        trace = {
+            "ts": time.time(),
+            "time_ist": datetime.now(IST).strftime("%I:%M:%S %p"),
+            "feature": feature,
+            "mode": _effective_ai_mode(),
+            "winner": fallback_label,
+            "winner_provider": fallback_prov,
+            "web_hits": int(web_hits),
+            "total_ms": int((time.monotonic() - t_all) * 1000),
+            "attempts": attempts,
+        }
+        AI_RECENT_TRACES.append(trace)
+        if len(AI_RECENT_TRACES) > 30:
+            del AI_RECENT_TRACES[:-30]
+        return fallback_txt, fallback_label, trace
+
+    trace_fail = {
+        "ts": time.time(),
+        "time_ist": datetime.now(IST).strftime("%I:%M:%S %p"),
+        "feature": feature,
+        "mode": _effective_ai_mode(),
+        "winner": "FALLBACK (All AIs failed)",
+        "winner_provider": "none",
+        "web_hits": int(web_hits),
+        "total_ms": int((time.monotonic() - t_all) * 1000),
+        "attempts": attempts,
+    }
+    AI_RECENT_TRACES.append(trace_fail)
+    if len(AI_RECENT_TRACES) > 30:
+        del AI_RECENT_TRACES[:-30]
+    raise HTTPException(502, "AI providers unavailable: " + " | ".join(errors[:5]))
+
+
 async def _call_ai(
     system_prompt: str,
     user_prompt: str,
@@ -8719,48 +9355,260 @@ async def _call_ai(
     max_tokens: int = 550,
     json_mode: bool = False,
 ) -> Tuple[str, str]:
-    """
-    Smart 5-Provider AI Router (Groq + Google Gemini + Cloudflare Workers AI + NVIDIA NIM + OpenRouter):
-      - Auto-discovers working models on 404 so deprecated model slugs never break production!
-      - Task-aware priority + circuit-breaker cooldown + optional balanced round-robin mode.
-    """
-    global AI_CALLS_SESSION
-    route = _get_ai_route_order(tier)
-    if not route:
-        raise HTTPException(503, "AI_NOT_CONFIGURED")
+    txt, label, _ = await _call_ai_with_trace(system_prompt, user_prompt, tier=tier, max_tokens=max_tokens, json_mode=json_mode)
+    return txt, label
 
-    dispatch = {
-        "groq": _try_groq,
-        "gemini": _try_gemini,
-        "cloudflare": _try_cloudflare,
-        "nvidia": _try_nvidia,
-        "openrouter": _try_openrouter,
-    }
-    errors: List[str] = []
-    fallback_txt, fallback_label = "", ""
 
-    for prov in route:
-        fn = dispatch.get(prov)
-        if not fn:
-            continue
-        txt, label, err = await fn(system_prompt, user_prompt, tier, max_tokens, json_mode)
-        if txt:
-            if json_mode and not _parse_ai_json(txt):
-                log.warning("AI provider %s returned non-JSON for json_mode; trying next backup.", label)
-                errors.append(f"{prov}: invalid JSON")
-                if not fallback_txt:
-                    fallback_txt, fallback_label = txt, label
+# ---- Universal Live Web Search Engine for ALL 5 AIs (Google News + Serper Web/News + Free DDG + Wikipedia) ----
+_QUERY_FILLER_WORDS = {
+    "kya", "hai", "hain", "batao", "bataye", "bataiye", "bata", "latest", "news", "update", "updates",
+    "breaking", "about", "tell", "me", "what", "is", "are", "the", "of", "in", "on", "for", "please",
+    "ka", "ki", "ke", "ko", "se", "me", "mein", "par", "pe", "aaj", "kal", "abhi", "chal", "raha", "rahi",
+    "huyi", "hua", "hui", "kaise", "kab", "kahan", "kyu", "kyon", "details", "detail", "info", "information",
+    "summary", "report", "search", "find", "give", "show", "recent", "today", "current",
+    "क्या", "है", "हैं", "बताओ", "बताएं", "ताजा", "खबर", "खबरें", "समाचार", "अपडेट", "का", "की", "के",
+    "को", "से", "में", "पर", "आज", "कल", "अभी", "कैसे", "कब", "कहां", "क्यों", "बारे",
+}
+
+
+def _extract_clean_web_query(raw_q: str) -> str:
+    s = clean_text(raw_q or "")
+    if not s:
+        return ""
+    raw_words = re.findall(r"[A-Za-z0-9#@-]{2,}|[\u0900-\u097F]{2,}", s)
+    core = [w for w in raw_words if w.lower() not in _QUERY_FILLER_WORDS]
+    if len(core) >= 1:
+        return " ".join(core[:8])
+    return s[:80]
+
+
+def _matches_smart_query(hay: str, raw_q: str) -> bool:
+    """Matches exact phrase OR all/most core tokens from a natural-language question."""
+    if not raw_q:
+        return True
+    if matches_any_keyword(hay, [raw_q]):
+        return True
+    cleaned = _extract_clean_web_query(raw_q)
+    if not cleaned:
+        return False
+    if matches_any_keyword(hay, [cleaned]):
+        return True
+    toks = [t for t in cleaned.split() if len(t) >= 2]
+    if len(toks) <= 1:
+        return False
+    hits = sum(1 for t in toks if matches_any_keyword(hay, [t]))
+    need = 2 if len(toks) >= 2 else 1
+    return hits >= min(need, len(toks))
+
+
+async def _web_search_ddg_html(query: str, max_items: int = 8) -> List[Dict[str, Any]]:
+    """100% Free live DuckDuckGo HTML web search (zero API key needed) so ALL 5 AIs can search the live web."""
+    q = clean_text(query)[:120]
+    if not q:
+        return []
+    try:
+        r = await _sem_post(
+            "https://html.duckduckgo.com/html/",
+            kind="http",
+            headers={
+                "User-Agent": HEADERS["User-Agent"],
+                "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            data={"q": q, "kl": "in-en"},
+            timeout=10,
+        )
+        if r.status_code != 200 or not r.text:
+            return []
+        body = r.text
+        blocks = re.findall(r'<div[^>]*class="[^"]*result__body[^"]*"[^>]*>(.*?)</div>\s*</div>', body, re.S | re.I)
+        if not blocks:
+            links_raw = re.findall(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', body, re.S | re.I)
+            out_simple: List[Dict[str, Any]] = []
+            for href, ttl in links_raw[:max_items]:
+                link = href
+                m_u = re.search(r"uddg=([^&]+)", href)
+                if m_u:
+                    link = urllib.parse.unquote(m_u.group(1))
+                link = safe_url(link)
+                title = clean_text(ttl)
+                if title and link:
+                    dom = urllib.parse.urlparse(link).netloc.replace("www.", "") or "Web"
+                    it = build_item(id_=f"web_{hid(link)}", source="WEB", author=dom[:50], text=title[:400], url=link, ts=time.time())
+                    it["_from_web_search"] = True
+                    out_simple.append(it)
+            return out_simple
+
+        out: List[Dict[str, Any]] = []
+        seen_u: Set[str] = set()
+        for blk in blocks:
+            am = re.search(r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S | re.I)
+            if not am:
                 continue
-            AI_CALLS_SESSION += 1
-            return txt, label
-        if err:
-            errors.append(err)
+            href = html.unescape(am.group(1))
+            m_u = re.search(r"uddg=([^&]+)", href)
+            link = safe_url(urllib.parse.unquote(m_u.group(1)) if m_u else href)
+            if not link or link in seen_u:
+                continue
+            seen_u.add(link)
+            title = clean_text(am.group(2))
+            sm = re.search(r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>', blk, re.S | re.I)
+            snip = clean_text(sm.group(1)) if sm else ""
+            txt = f"{title} — {snip}" if (title and snip) else (title or snip)
+            if len(txt) < 12:
+                continue
+            dom = urllib.parse.urlparse(link).netloc.replace("www.", "") or "Web"
+            it = build_item(id_=f"web_{hid(link)}", source="WEB", author=dom[:50], text=txt[:500], url=link, ts=time.time())
+            it["_from_web_search"] = True
+            out.append(it)
+            if len(out) >= max_items:
+                break
+        return out
+    except Exception as e:
+        log.debug("DDG HTML web search skip: %s", e)
+        return []
 
-    if fallback_txt:
-        AI_CALLS_SESSION += 1
-        return fallback_txt, fallback_label
 
-    raise HTTPException(502, "AI providers unavailable: " + " | ".join(errors[:3]))
+async def _web_search_wiki_fallback(query: str) -> List[Dict[str, Any]]:
+    """Free Wikipedia search fallback for factual / scheme / leader / place queries when news is scarce."""
+    q = clean_text(query)[:80]
+    if not q:
+        return []
+    lang = "hi" if DEVANAGARI.search(q) else "en"
+    try:
+        r = await _sem_get(
+            f"https://{lang}.wikipedia.org/w/api.php",
+            kind="http",
+            headers=HEADERS,
+            params={"action": "query", "list": "search", "srsearch": q, "srlimit": 3, "format": "json", "utf8": 1},
+            timeout=7,
+        )
+        if r.status_code != 200:
+            return []
+        rows = (((_json_loads(r.content) or {}).get("query") or {}).get("search") or [])
+        out: List[Dict[str, Any]] = []
+        for row in rows[:3]:
+            title = clean_text(str(row.get("title") or ""))
+            snip = clean_text(str(row.get("snippet") or ""))
+            if not title:
+                continue
+            link = f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
+            it = build_item(
+                id_=f"web_{hid(link)}", source="WEB", author=f"Wikipedia ({lang.upper()})",
+                text=f"{title} — {snip}"[:450], url=link, ts=time.time(),
+            )
+            it["_from_web_search"] = True
+            out.append(it)
+        return out
+    except Exception:
+        return []
+
+
+async def _web_search_serper_general(query: str, max_items: int = 8) -> List[Dict[str, Any]]:
+    """Uses configured SERPER_API_KEY for live Google Web + News search results across the open web."""
+    if not get_serper_keys():
+        return []
+    q = clean_text(query)[:140]
+    if not q:
+        return []
+    data, err = await _serper_request({"q": q, "gl": "in", "hl": "en", "num": 10}, fallback_q=q[:80])
+    if not data:
+        return []
+    out: List[Dict[str, Any]] = []
+    seen_u: Set[str] = set()
+    ab = data.get("answerBox")
+    if isinstance(ab, dict):
+        ab_txt = clean_text(str(ab.get("answer") or ab.get("snippet") or ""))
+        ab_ttl = clean_text(str(ab.get("title") or q))
+        ab_lnk = safe_url(str(ab.get("link") or ""))
+        if ab_txt:
+            it = build_item(id_=f"web_{hid('ab', ab_ttl, ab_txt[:60])}", source="WEB", author="Google Answer", text=f"{ab_ttl} — {ab_txt}"[:500], url=ab_lnk, ts=time.time())
+            it["_from_web_search"] = True
+            out.append(it)
+    for row in (data.get("organic") or [])[:max_items]:
+        link = safe_url(str(row.get("link") or ""))
+        if not link or link in seen_u:
+            continue
+        seen_u.add(link)
+        title = clean_text(str(row.get("title") or ""))
+        snip = clean_text(str(row.get("snippet") or ""))
+        ts_val = _parse_relative_date(str(row.get("date") or "")) if row.get("date") else time.time()
+        dom = urllib.parse.urlparse(link).netloc.replace("www.", "") or "Web"
+        txt = f"{title} — {snip}" if (title and snip) else (title or snip)
+        if len(txt) < 12:
+            continue
+        it = build_item(id_=f"web_{hid(link)}", source="WEB", author=dom[:50], text=txt[:500], url=link, ts=ts_val)
+        it["_from_web_search"] = True
+        out.append(it)
+    return out
+
+
+async def _live_web_search_for_ai(raw_query: str, div_key: str = "") -> Tuple[List[Dict[str, Any]], List[str]]:
+    """
+    Universal Live Web Search pipeline shared by ALL 5 AI providers (Groq, Gemini, NVIDIA, Cloudflare, OpenRouter).
+    Runs Google News RSS (HI + EN, Regional + Open Web), Serper Web (if set), DuckDuckGo HTML (free), and Wikipedia fallback.
+    """
+    core_q = _extract_clean_web_query(raw_query) or (f"{div_key} Rajasthan news" if div_key else "Rajasthan latest news")
+    cache_key = f"ai_web_v1:{div_key or 'ALL'}:{core_q.lower()[:80]}"
+
+    async def factory():
+        engines: List[str] = []
+        items: List[Dict[str, Any]] = []
+        scope_prefix = f"{div_key} " if (div_key and div_key.lower() not in core_q.lower()) else ""
+        q_scoped = f"{scope_prefix}{core_q}".strip()
+
+        tasks: List[Tuple[str, Awaitable[Any]]] = [
+            ("Google News HI", _fetch_gn_rss_items(f"{q_scoped} when:7d", lang="hi", source="NEWS", limit=12)),
+            ("Google News EN", _fetch_gn_rss_items(f"{q_scoped} when:7d", lang="en", source="NEWS", limit=12)),
+            ("DuckDuckGo Web", _web_search_ddg_html(q_scoped, max_items=8)),
+        ]
+        if get_serper_keys():
+            tasks.append(("Google Web (Serper)", _web_search_serper_general(q_scoped, max_items=8)))
+
+        res_list = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
+        for (ename, _), res in zip(tasks, res_list):
+            if isinstance(res, list) and res:
+                engines.append(ename)
+                for it in res:
+                    it["_from_web_search"] = True
+                    items.append(it)
+
+        if len(items) < 4:
+            broad_tasks: List[Tuple[str, Awaitable[Any]]] = [
+                ("Google News Broad", _fetch_gn_rss_items(core_q, lang="en", source="NEWS", limit=10)),
+                ("Google News Broad HI", _fetch_gn_rss_items(core_q, lang="hi", source="NEWS", limit=10)),
+                ("Wikipedia", _web_search_wiki_fallback(core_q)),
+            ]
+            b_res = await asyncio.gather(*(t[1] for t in broad_tasks), return_exceptions=True)
+            for (ename, _), res in zip(broad_tasks, b_res):
+                if isinstance(res, list) and res:
+                    if ename not in engines:
+                        engines.append(ename)
+                    for it in res:
+                        it["_from_web_search"] = True
+                        items.append(it)
+
+        seen_u: Set[str] = set()
+        seen_t: Set[str] = set()
+        dedup: List[Dict[str, Any]] = []
+        for it in sorted(items, key=lambda x: x.get("ts", 0), reverse=True):
+            u = (it.get("url") or "").split("?")[0].lower()
+            tn = compact_text(it.get("text", ""))[:45]
+            if (u and u in seen_u) or (tn and tn in seen_t):
+                continue
+            if u:
+                seen_u.add(u)
+            if tn:
+                seen_t.add(tn)
+            dedup.append(it)
+            if len(dedup) >= 24:
+                break
+        if dedup:
+            health_ok("AI Live Web Search", len(dedup))
+        return {"items": dedup, "engines": engines}
+
+    res = await swr(cache_key, 300, factory, force=False, min_gap=20)
+    return list(res.get("items") or []), list(res.get("engines") or [])
 
 
 def _parse_ai_json(raw: str) -> Dict[str, Any]:
@@ -9058,36 +9906,54 @@ async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require
         if iid not in HIDDEN_ITEM_IDS:
             pool_map[iid] = it
 
-    # 2. Fetch from Historical Archive (purani news + purane tweets dono!) + Fresh Live News via CODE
+    # 2. Fetch Historical Archive + Universal Live Web Search (so ALL 5 AIs ALWAYS have live web context!)
+    core_q = _extract_clean_web_query(q_clean) if q_clean else ""
     sheet_hits_count = 0
-    fetch_tasks: List[Awaitable[Any]] = []
-    if req.include_archive and GSHEET_WEBHOOK_URL:
-        fetch_tasks.append(gsheet_query_cached(q=q_clean if q_clean else (division_search_terms(div_key)[0] if div_key else ""), date=req.date.strip(), limit=200))
-    if q_clean:
-        fetch_tasks.append(get_news([q_clean] + (division_search_terms(div_key)[:2] if div_key else []), "hi", None, False))
-        fetch_tasks.append(get_news([q_clean] + (division_search_terms(div_key)[:2] if div_key else []), "en", None, False))
+    web_items: List[Dict[str, Any]] = []
+    web_engines: List[str] = []
+    gs_task = (
+        gsheet_query_cached(q=core_q or q_clean or (division_search_terms(div_key)[0] if div_key else ""), date=req.date.strip(), limit=200)
+        if (req.include_archive and GSHEET_WEBHOOK_URL) else asyncio.sleep(0, result=[])
+    )
+    web_task = _live_web_search_for_ai(q_clean or (f"{div_key} Division Rajasthan news" if div_key else "Rajasthan latest news"), div_key=div_key)
+    gs_res, web_res = await asyncio.gather(gs_task, web_task, return_exceptions=True)
 
-    if fetch_tasks:
-        res_f = await asyncio.gather(*fetch_tasks, return_exceptions=True)
-        for idx_f, rf in enumerate(res_f):
-            if isinstance(rf, list):
-                if req.include_archive and GSHEET_WEBHOOK_URL and idx_f == 0:
-                    sheet_hits_count = len(rf)
-                for it in rf:
-                    if it.get("id") and it["id"] not in pool_map and it["id"] not in HIDDEN_ITEM_IDS:
-                        pool_map[it["id"]] = it
+    if isinstance(gs_res, list):
+        sheet_hits_count = len(gs_res)
+        for it in gs_res:
+            if it.get("id") and it["id"] not in pool_map and it["id"] not in HIDDEN_ITEM_IDS:
+                pool_map[it["id"]] = it
+    if isinstance(web_res, tuple):
+        web_items, web_engines = web_res[0], web_res[1]
 
-    # 3. Filter strictly by Query + Division + Date
+    # 3. Filter internal Live + Archive items using SMART natural-language matching (never misses conversational queries!)
     target_date = req.date.strip()
-    matched: List[Dict[str, Any]] = []
+    internal_matched: List[Dict[str, Any]] = []
+    seen_m: Set[str] = set()
     for it in sorted(pool_map.values(), key=lambda x: x.get("ts", 0), reverse=True):
         if target_date and it.get("date_ist") != target_date:
             continue
         if div_key and not item_matches_division(it, div_key):
             continue
-        if q_clean and not matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')} {it.get('handle', '')} {it.get('district', '')}", [q_clean]):
+        hay = f"{it.get('text', '')} {it.get('author', '')} {it.get('handle', '')} {it.get('district', '')}"
+        if q_clean and not _matches_smart_query(hay, q_clean):
             continue
-        matched.append(it)
+        internal_matched.append(it)
+        seen_m.add(it["id"])
+        if len(internal_matched) >= 40:
+            break
+
+    # Always merge Live Web Search results so even when internal website data has 0 hits, AI & user get live web results!
+    matched: List[Dict[str, Any]] = list(internal_matched)
+    seen_urls: Set[str] = {(x.get("url") or "").split("?")[0].lower() for x in matched if x.get("url")}
+    for wit in web_items:
+        wu = (wit.get("url") or "").split("?")[0].lower()
+        if wit["id"] in seen_m or (wu and wu in seen_urls):
+            continue
+        seen_m.add(wit["id"])
+        if wu:
+            seen_urls.add(wu)
+        matched.append(wit)
         if len(matched) >= 60:
             break
 
@@ -9096,54 +9962,72 @@ async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require
     neu = sum(1 for x in matched if x.get("sentiment") == "neutral")
     x_cnt = sum(1 for x in matched if x.get("source") == "X")
     arch_cnt = sum(1 for x in matched if x.get("_from_archive"))
+    web_cnt = sum(1 for x in matched if x.get("_from_web_search"))
 
-    # 4. Run AI Synthesis — with Automatic Zero-Downtime Code Fallback if AI fails or code_only=True!
+    # 4. Run Multi-AI Router (All 5 AIs + Auto-Transfer on Error or 'Not Found' + Grounding Backup)
     ai_fallback_mode = bool(req.code_only)
     admin_ai_note = ""
+    ai_trace: Dict[str, Any] = {}
     raw_txt = ""
-    provider = "Archive Code Engine"
+    provider = "Archive + Web Code Engine"
     parsed: Dict[str, Any] = {}
 
     if not req.code_only:
         brain_ctx = _build_ai_brain_context(max_tokens_n=18, max_fb=6)
-        lines_ctx = "\n".join(
+        internal_ctx = "\n".join(
             f"[{i+1}] id={it['id']} | {it.get('source')} | {it.get('date_ist')} {it.get('time_str')} | {it.get('district')} | cur={it.get('sentiment','neutral').upper()} | {it.get('author')}: {it.get('text','')[:200]}"
-            for i, it in enumerate(matched[:24])
-        ) or "No stored posts matched directly."
+            for i, it in enumerate(internal_matched[:14])
+        )
+        web_ctx = "\n".join(
+            f"[W{i+1}] id={it['id']} | LIVE WEB ({it.get('author')}) | {it.get('date_ist')} | {it.get('text','')[:220]}"
+            for i, it in enumerate([x for x in matched if x.get("_from_web_search")][:14])
+        )
+        combined_ctx = ""
+        if internal_ctx:
+            combined_ctx += f"INTERNAL DASHBOARD & ARCHIVE RECORDS ({len(internal_matched)}):\n{internal_ctx}\n\n"
+        if web_ctx:
+            combined_ctx += f"LIVE WEB SEARCH RESULTS ({web_cnt} fresh results from {', '.join(web_engines) or 'Web'}):\n{web_ctx}\n"
+        if not combined_ctx:
+            combined_ctx = "Internal archive had no exact match; answer directly and helpfully using your latest verified knowledge on this topic."
 
         sys_p = (
-            "You are CIU Watch Rajasthan Political & Media Intelligence AI. "
-            "Analyze news/tweets strictly from Rajasthan Government / BJP governance perspective: "
-            "Govt welfare, inauguration, strict action against crime/corruption = POSITIVE; "
-            "Criticism of govt, protest, paper leak, failure, opposition attack on govt = NEGATIVE; "
-            "Routine events, opposition self-praise without govt attack, general incidents = NEUTRAL. "
+            "You are CIU Watch Intelligence AI with Live Web Search access. "
+            "ALWAYS give a clear, factual, informative answer using the Live Web Search results and Internal Dashboard records provided below. "
+            "NEVER reply 'not found', 'no news found', 'no matching records', or 'I do not have real-time access'. "
+            "If internal dashboard records are empty, answer thoroughly from the Live Web Search results (and your knowledge if needed) and clearly mention what is happening. "
+            "For Rajasthan governance/political topics, evaluate sentiment from Rajasthan Govt / BJP governance perspective "
+            "(Govt welfare, inauguration, strict action = POSITIVE; criticism/protest/paper leak/failure = NEGATIVE; routine/neutral = NEUTRAL). "
             "Respect the team's AI Brain rules below.\n" + brain_ctx
         )
         usr_p = (
-            f"Search Query: {q_clean or 'Division Overview'}\n"
-            f"Division Scope: {div_key or 'All Rajasthan'}\n"
-            f"Date Scope: {target_date or 'Live + Historical Archive'}\n"
-            f"Total Matched: {len(matched)} (X: {x_cnt}, Archive: {arch_cnt}, +{pos} Pos / -{neg} Neg / {neu} Neu)\n\n"
-            f"Items:\n{lines_ctx}\n\n"
+            f"User Query: {q_clean or 'Division Overview'}\n"
+            f"Division Scope: {div_key or 'All Rajasthan / Open Web'}\n"
+            f"Date Scope: {target_date or 'Live Web + Historical Archive'}\n"
+            f"Total Context Items: {len(matched)} (Internal: {len(internal_matched)}, Live Web: {web_cnt}, X: {x_cnt}, Archive: {arch_cnt})\n\n"
+            f"{combined_ctx}\n"
             "Return strict JSON with keys:\n"
-            '{"summary": "3-4 crisp sentences summarizing what is happening", '
-            '"key_points": ["bullet 1", "bullet 2", "bullet 3", "bullet 4"], '
+            '{"summary": "3-5 crisp, direct, informative sentences answering the query from Live Web Search & Archive (NEVER say not found)", '
+            '"key_points": ["concrete fact/update 1", "concrete fact/update 2", "concrete fact/update 3", "concrete fact/update 4"], '
             '"positive_highlights": ["..."], "negative_risks": ["..."], '
-            '"action_advice": "1-2 lines suggested response", '
+            '"action_advice": "1-2 lines practical takeaway or suggested action", '
             '"sentiment_fixes": [{"id": "item_id", "sentiment": "positive|negative|neutral", "reason": "short reason"}]} '
-            "(Only include sentiment_fixes for items above whose cur= label is clearly wrong; max 8 fixes.)"
+            "(Only include sentiment_fixes for internal items whose cur= label is clearly wrong; max 8 fixes.)"
         )
         try:
-            raw_txt, provider = await _call_ai(sys_p, usr_p, tier="smart", max_tokens=750, json_mode=True)
+            raw_txt, provider, ai_trace = await _call_ai_with_trace(
+                sys_p, usr_p, tier="smart", max_tokens=800, json_mode=True,
+                feature=f"AI Search ({(q_clean or div_key)[:26]})",
+                enable_grounding=(web_cnt < 3),
+                web_hits=web_cnt,
+            )
             parsed = _parse_ai_json(raw_txt)
             if not parsed and not raw_txt:
                 raise HTTPException(502, "Empty AI response")
         except HTTPException as ai_exc:
-            # Refund quota & gracefully serve code-based summary + all historical & live posts!
             quota = _refund_ai_quota(user["email"])
             ai_fallback_mode = True
-            provider = "Code Fallback Engine"
-            admin_ai_note = str(ai_exc.detail or "")[:220]
+            provider = "Live Web + Archive Fallback"
+            admin_ai_note = str(ai_exc.detail or "")[:240]
             log.warning("AI search fallback activated: %s", admin_ai_note)
 
     if ai_fallback_mode:
@@ -9161,7 +10045,7 @@ async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require
 
     record_user_event(
         user["email"], "AI_SEARCH",
-        f'q="{q_clean or div_key}" div={div_key or "ALL"} -> {len(matched)} hits ({provider})',
+        f'q="{q_clean or div_key}" div={div_key or "ALL"} -> {len(matched)} hits (web={web_cnt}, {provider})',
         ip=user["ip"], device=user["device"], actor_name=user["name"],
     )
     return {
@@ -9169,11 +10053,15 @@ async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require
         "provider": _public_provider_label(provider, is_adm, fallback=ai_fallback_mode),
         "ai_fallback": ai_fallback_mode,
         "admin_note": admin_ai_note if is_adm else "",
+        "ai_trace": ai_trace if is_adm else {},
+        "ai_status": get_ai_providers_status() if is_adm else {},
         "query": q_clean,
         "division": div_key,
         "matched_count": len(matched),
+        "web_hits": web_cnt,
+        "web_engines": web_engines if is_adm else [],
         "sheet_hits": sheet_hits_count if is_adm else 0,
-        "counts": {"positive": pos, "negative": neg, "neutral": neu, "x": x_cnt, "archive": arch_cnt},
+        "counts": {"positive": pos, "negative": neg, "neutral": neu, "x": x_cnt, "archive": arch_cnt, "web": web_cnt},
         "summary": parsed.get("summary") or raw_txt[:600],
         "key_points": parsed.get("key_points") or [],
         "positive_highlights": parsed.get("positive_highlights") or [],
@@ -9181,7 +10069,7 @@ async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require
         "action_advice": parsed.get("action_advice") or "",
         "sentiment_fixes": ai_fixes[:8],
         "applied_fixes": applied_fixes,
-        "items": matched[:45],
+        "items": matched[:50],
         "quota": quota,
     }
 
@@ -9231,34 +10119,51 @@ async def api_ai_explain(req: AiExplainReq, user: Dict[str, Any] = Depends(requi
                     related.append(r_it)
                     if len(related) >= 12:
                         break
+    # Always enrich Ask-AI with Live Web Search when related archive is sparse or user asks a follow-up question!
+    web_hits_exp = 0
+    if len(related) < 4 or req.question.strip():
+        web_q = f"{clean_text(req.question)[:70]} {kw_probe}".strip() if req.question.strip() else f"{kw_probe} {dist}".strip()
+        try:
+            w_items, _ = await _live_web_search_for_ai(web_q)
+            for wit in w_items[:8]:
+                if wit["id"] not in seen_r:
+                    seen_r.add(wit["id"])
+                    related.append(wit)
+                    web_hits_exp += 1
+        except Exception:
+            pass
     related.sort(key=lambda x: x.get("ts", 0), reverse=True)
     bg_ctx = "\n".join(
-        f"- [{r.get('source')}|{r.get('date_ist')}|{r.get('sentiment','').upper()}] {r.get('author')}: {r.get('text','')[:160]}"
-        for r in related[:8]
-    ) or "No earlier archive items found on this exact topic."
+        f"- [{'LIVE WEB' if r.get('_from_web_search') else r.get('source')}|{r.get('date_ist')}|{r.get('sentiment','').upper()}] {r.get('author')}: {r.get('text','')[:180]}"
+        for r in related[:10]
+    ) or "Use the post text and your broader factual knowledge to provide clear background."
 
     brain_ctx = _build_ai_brain_context(max_tokens_n=15, max_fb=5)
     sys_p = (
-        "You are CIU Watch Rajasthan Political & Media Intelligence AI. "
-        "Classify sentiment from Rajasthan Govt/BJP perspective (POSITIVE / NEGATIVE / NEUTRAL) respecting AI Brain rules, "
-        "and provide deeper context & risk assessment.\n" + brain_ctx
+        "You are CIU Watch Rajasthan Political & Media Intelligence AI with Live Web Search context. "
+        "NEVER reply 'not found' or 'I cannot access real-time data'. Always explain clearly using the post, live web results, and archive context. "
+        "Classify sentiment from Rajasthan Govt/BJP perspective (POSITIVE / NEGATIVE / NEUTRAL) respecting AI Brain rules.\n" + brain_ctx
     )
     extra_q = f"\nUser Follow-up Question: {clean_text(req.question)[:200]}" if req.question.strip() else ""
     usr_p = (
         f"Source: {src} | Author: {author} | District: {dist} | Current Label: {cur_sent.upper()}\n"
         f"Post Text: {text}\n\n"
-        f"Related Live & Archive Posts ({len(related)}):\n{bg_ctx}{extra_q}\n\n"
+        f"Related Live Web & Archive Context ({len(related)} items, {web_hits_exp} live web):\n{bg_ctx}{extra_q}\n\n"
         'Return strict JSON: {"verified_sentiment": "positive|negative|neutral", '
         '"sentiment_reason": "1 concise sentence", '
-        '"deep_summary": "3-4 lines explaining background, impact & what people are saying", '
+        '"deep_summary": "3-4 lines explaining background, latest web context, impact & what people are saying", '
         '"key_facts": ["fact 1", "fact 2", "fact 3"], '
         '"recommended_action": "1-2 lines suggestion"}'
     )
     ai_fallback = False
     raw_txt = ""
     admin_note = ""
+    ai_trace: Dict[str, Any] = {}
     try:
-        raw_txt, provider = await _call_ai(sys_p, usr_p, tier="fast", max_tokens=450, json_mode=True)
+        raw_txt, provider, ai_trace = await _call_ai_with_trace(
+            sys_p, usr_p, tier="fast", max_tokens=500, json_mode=True,
+            feature="Ask AI", enable_grounding=(web_hits_exp < 2), web_hits=web_hits_exp,
+        )
         parsed = _parse_ai_json(raw_txt)
     except HTTPException as ai_exc:
         quota = _refund_ai_quota(user["email"])
@@ -9271,12 +10176,15 @@ async def api_ai_explain(req: AiExplainReq, user: Dict[str, Any] = Depends(requi
     if ver_sent not in ("positive", "negative", "neutral"):
         ver_sent = cur_sent
 
-    record_user_event(user["email"], "AI_EXPLAIN", f"[{src}] {author}: {text[:80]} -> {ver_sent.upper()}", ip=user["ip"], device=user["device"], actor_name=user["name"])
+    record_user_event(user["email"], "AI_EXPLAIN", f"[{src}] {author}: {text[:80]} -> {ver_sent.upper()} ({provider})", ip=user["ip"], device=user["device"], actor_name=user["name"])
     return {
         "ok": True,
         "provider": _public_provider_label(provider, is_adm, fallback=ai_fallback),
         "ai_fallback": ai_fallback,
         "admin_note": admin_note if is_adm else "",
+        "ai_trace": ai_trace if is_adm else {},
+        "ai_status": get_ai_providers_status() if is_adm else {},
+        "web_hits": web_hits_exp,
         "item_id": req.item_id,
         "current_sentiment": cur_sent,
         "verified_sentiment": ver_sent,
@@ -9440,7 +10348,7 @@ async def api_ai_heatmap(
         "(Return 6 to 10 distinct tiles sorted by heat descending.)"
     )
     try:
-        raw_txt, provider = await _call_ai(sys_p, usr_p, tier="smart", max_tokens=700, json_mode=True)
+        raw_txt, provider, _ = await _call_ai_with_trace(sys_p, usr_p, tier="smart", max_tokens=700, json_mode=True, feature="AI Heatmap")
         parsed = _parse_ai_json(raw_txt)
     except HTTPException as ai_exc:
         quota = _refund_ai_quota(user["email"])
@@ -9497,15 +10405,16 @@ async def api_ai_heatmap(
     return {**out_res, "quota": quota}
 
 
-# ---- SUPER ADMIN ONLY: AI DIAGNOSTICS, RUNTIME SELF-HEAL, AI BRAIN TRAINER & CODE PATCHER ----
+# ---- ADMIN AI ROUTER MONITOR (ALL ADMINS) + SUPER ADMIN CODE PATCHER ----
 @app.get("/api/admin/ai-health")
-async def admin_ai_health(super_admin: Dict[str, Any] = Depends(require_super_admin)):
+async def admin_ai_health(admin: Dict[str, Any] = Depends(require_admin)):
     failing_sources = [
         {"name": n, "error": h.get("error", ""), "age_s": int(time.time() - h.get("ts", 0))}
         for n, h in sorted(SOURCE_HEALTH.items()) if not h.get("ok")
     ]
     return {
         "ok": True,
+        "is_super_admin": bool(admin.get("is_super_admin")),
         "providers": get_ai_providers_status(),
         "failing_sources": failing_sources,
         "recent_errors": list(reversed(SERVER_ERROR_LOG[-20:])),
@@ -9516,10 +10425,60 @@ async def admin_ai_health(super_admin: Dict[str, Any] = Depends(require_super_ad
 
 
 @app.post("/api/admin/ai-reset-cooldowns")
-async def admin_ai_reset_cooldowns(super_admin: Dict[str, Any] = Depends(require_super_admin)):
+async def admin_ai_reset_cooldowns(admin: Dict[str, Any] = Depends(require_admin)):
     reset_all_ai_cooldowns()
-    record_user_event(super_admin["email"], "AI_AUTOFIX", "Reset all AI provider cooldowns", ip=super_admin["ip"], device=super_admin["device"])
+    record_user_event(admin["email"], "AI_AUTOFIX", "Reset all AI provider cooldowns", ip=admin["ip"], device=admin["device"])
     return {"ok": True, "providers": get_ai_providers_status()}
+
+
+class AdminAiModeReq(BaseModel):
+    mode: str  # balanced | failover
+
+
+@app.post("/api/admin/ai-mode")
+async def admin_set_ai_mode(req: AdminAiModeReq, admin: Dict[str, Any] = Depends(require_admin)):
+    m = (req.mode or "").strip().lower()
+    if m not in ("balanced", "failover"):
+        raise HTTPException(400, "Mode must be 'balanced' or 'failover'.")
+    AUTH_SETTINGS["ai_smart_mode"] = m
+    record_user_event(admin["email"], "AI_AUTOFIX", f"Switched AI Router mode -> {m}", ip=admin["ip"], device=admin["device"])
+    mark_auth_dirty(urgent=True)
+    schedule_save(1.0)
+    return {"ok": True, "mode": m, "providers": get_ai_providers_status()}
+
+
+@app.post("/api/admin/ai-test-all")
+async def admin_test_all_ai(admin: Dict[str, Any] = Depends(require_admin)):
+    """Tests ALL configured AI providers (Groq, Gemini, NVIDIA, Cloudflare, OpenRouter) in parallel right now."""
+    reset_all_ai_cooldowns()
+    sys_p = "Reply with OK in JSON."
+    usr_p = 'Return {"status":"OK"}'
+    fn_map = {
+        "groq": lambda: _try_groq(sys_p, usr_p, "fast", 25, True),
+        "gemini": lambda: _try_gemini(sys_p, usr_p, "fast", 25, True, False),
+        "nvidia": lambda: _try_nvidia(sys_p, usr_p, "fast", 25, True),
+        "cloudflare": lambda: _try_cloudflare(sys_p, usr_p, "fast", 25, True),
+        "openrouter": lambda: _try_openrouter(sys_p, usr_p, "fast", 25, True),
+    }
+    configured = [p for p in AI_PROVIDERS_ALL if _provider_configured(p)]
+    results_map: Dict[str, Dict[str, Any]] = {}
+    if configured:
+        raw_res = await asyncio.gather(*(fn_map[p]() for p in configured), return_exceptions=True)
+        for p, r in zip(configured, raw_res):
+            if isinstance(r, tuple) and r[0]:
+                results_map[p] = {"ok": True, "label": r[1], "error": ""}
+            elif isinstance(r, tuple):
+                results_map[p] = {"ok": False, "label": AI_PROVIDER_LABELS[p], "error": r[2]}
+            else:
+                results_map[p] = {"ok": False, "label": AI_PROVIDER_LABELS[p], "error": str(r)[:120]}
+    ok_cnt = sum(1 for v in results_map.values() if v["ok"])
+    return {
+        "ok": ok_cnt > 0,
+        "tested": len(configured),
+        "working": ok_cnt,
+        "results": results_map,
+        "providers": get_ai_providers_status(),
+    }
 
 
 def _extract_code_context(instruction: str, filename: str = "main.py") -> str:

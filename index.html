@@ -219,6 +219,7 @@
 
         <button id="pauseBtn" onclick="togglePause()" class="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold">⏸ Pause</button>
         <button id="xBadge" onclick="openAdminXPool()" title="Admin Only: Live Twitter API Pool & Cooldown Timer" class="hidden px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-bold cursor-pointer hover:brightness-110">🔑 X API</button>
+        <button id="aiLiveBadge" onclick="openAdminAiRouter()" title="Admin Only: Live 5-AI Router Status (Active & Failed AIs)" class="hidden px-2.5 py-1 rounded-full bg-violet-950/70 text-violet-200 border border-violet-500/50 font-bold cursor-pointer hover:brightness-110">🤖 AI Router</button>
         <span id="crisisBadge" class="px-2.5 py-1 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-600/40 font-bold">Crisis: 0/100</span>
 
         <button id="brainBtn" onclick="openBrainModal()" class="px-2.5 py-1.5 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/50 font-semibold">🧠 AI Brain (0)</button>
@@ -349,6 +350,7 @@
                 <button id="divViewAllBtn" type="button" onclick="setDivisionLayout('combined')" class="px-2 py-1 rounded-md text-slate-300 font-semibold">☰ Combined</button>
               </div>
               <button id="divKeyLeadersToggleBtn" type="button" onclick="toggleDivisionKeyLeadersOnly()" title="Show tweets only from Key Division Leaders or all quality Division tweets" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 border border-emerald-400/55 text-emerald-200 text-[10px] font-bold">👑 Key Leaders X: ON</button>
+              <button type="button" onclick="refreshActiveDivision()" title="Search fresh Web News, Papers, YouTube, FB &amp; X for this Division" class="px-2.5 py-1 rounded-lg bg-sky-600/30 hover:bg-sky-600/45 border border-sky-400/55 text-sky-200 text-[10px] font-bold">↻ Refresh Division</button>
               <button onclick="runDivisionAiBrief()" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[10px] font-bold">✨ Division Report</button>
               <button onclick="selectDivision('')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 text-[10px] font-bold">All RJ ✕</button>
             </div>
@@ -665,12 +667,21 @@
             <div id="divSplitXList" class="space-y-2.5"></div>
           </div>
           <div class="space-y-2.5">
-            <div class="glass-accent rounded-xl px-3 py-2 border-emerald-500/45 flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5">
-                <span class="text-xs font-extrabold text-emerald-300">📰 Division News, Papers &amp; Media</span>
-                <span id="divSplitNewsCount" class="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[10px] font-bold">0</span>
+            <div class="glass-accent rounded-xl px-3 py-2 border-emerald-500/45 space-y-1.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-xs font-extrabold text-emerald-300">📰 Division News, Papers, YouTube &amp; FB</span>
+                  <span id="divSplitNewsCount" class="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[10px] font-bold">0</span>
+                </div>
+                <span id="divSplitMediaStatus" class="text-[10px] text-slate-400">Live Web · Papers · YT · FB</span>
               </div>
-              <span class="text-[10px] text-slate-400">Papers · Web News · YT · Social</span>
+              <div id="divMediaPills" class="flex flex-wrap items-center gap-1 text-[10px]">
+                <button type="button" id="divMedALL" onclick="setDivisionMediaSub('ALL')" class="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-bold">All (0)</button>
+                <button type="button" id="divMedNEWS" onclick="setDivisionMediaSub('NEWS')" class="px-2 py-0.5 rounded-md bg-slate-800 text-emerald-200 font-semibold">🌐 Web (0)</button>
+                <button type="button" id="divMedNEWSPAPER" onclick="setDivisionMediaSub('NEWSPAPER')" class="px-2 py-0.5 rounded-md bg-slate-800 text-purple-200 font-semibold">🗞 Papers (0)</button>
+                <button type="button" id="divMedYOUTUBE" onclick="setDivisionMediaSub('YOUTUBE')" class="px-2 py-0.5 rounded-md bg-slate-800 text-red-200 font-semibold">▶ YouTube (0)</button>
+                <button type="button" id="divMedSOCIAL" onclick="setDivisionMediaSub('SOCIAL')" class="px-2 py-0.5 rounded-md bg-slate-800 text-fuchsia-200 font-semibold">📘 FB/IG (0)</button>
+              </div>
             </div>
             <div id="divSplitNewsList" class="space-y-2.5"></div>
           </div>
@@ -845,7 +856,7 @@
           <button id="admTabXPool" onclick="setAdminTab('xpool')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-amber-300 font-semibold">3. 🔑 Twitter API Pool (<span id="admXPoolPill">0/0</span>)</button>
           <button id="admTabSheet" onclick="setAdminTab('sheet')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-emerald-300 font-semibold">4. 📊 Sheet Archive (<span id="admSheetPill">0</span>)</button>
           <button id="admTabDept" onclick="setAdminTab('dept')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-cyan-300 font-semibold">5. 🏢 Dept Access (<span id="admDeptPill">0</span>)</button>
-          <button id="admTabAiFix" onclick="setAdminTab('aifix')" class="hidden px-3 py-1.5 rounded-lg bg-slate-800 text-violet-300 font-semibold">6. 🛠 AI Auto-Fix (Super Admin)</button>
+          <button id="admTabAiFix" onclick="setAdminTab('aifix')" class="px-3 py-1.5 rounded-lg bg-slate-800 text-violet-300 font-semibold">6. 🤖 AI Router (<span id="admAiPill">0/5</span>)</button>
         </div>
         <div id="admLogFilters" class="hidden flex flex-wrap items-center gap-1.5">
           <select id="admLogScope" onchange="loadAdminReport()" class="bg-slate-900 border border-amber-500/45 rounded-lg px-2 py-1 text-xs text-amber-200 font-semibold">
@@ -1169,18 +1180,41 @@
           <div class="bg-violet-950/25 border border-violet-500/45 rounded-xl p-3.5 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h4 class="text-xs font-extrabold text-violet-300 uppercase tracking-wide">🛠 Super Admin AI Engineer — Live Error Diagnostics, AI Brain Trainer &amp; Safe Code Patcher</h4>
-                <p class="text-[11px] text-slate-400">Tell AI any live error, sentiment rule for AI Brain, or bug in <code class="text-sky-300">main.py</code> / <code class="text-sky-300">index.html</code>. AI checks live server logs, verifies Python AST safety, and applies approved fixes.</p>
+                <h4 class="text-xs font-extrabold text-violet-300 uppercase tracking-wide">🤖 Live 5-AI Multi-Provider Router &amp; Live Web Search Monitor</h4>
+                <p class="text-[11px] text-slate-400">All 5 AIs (Groq, Gemini, NVIDIA, Cloudflare, OpenRouter) run with Live Web Search + automatic transfer whenever any AI fails or returns an empty/not-found reply.</p>
               </div>
               <span id="aiFixProvBadge" class="px-2.5 py-0.5 rounded-full bg-slate-900 border border-violet-500/40 text-violet-200 text-[10px] font-bold">Checking AI...</span>
             </div>
 
+            <!-- Live Active AI & Mode Strip -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-[11px]">
+              <div class="bg-slate-950/90 border border-emerald-500/40 rounded-xl p-2">
+                <div class="text-[9px] text-emerald-300 uppercase font-bold">Currently Active / Last AI</div>
+                <div id="aiActiveNowVal" class="text-xs font-extrabold text-white mt-0.5 truncate">—</div>
+                <div id="aiActiveNowSub" class="text-[9px] text-slate-400 truncate">Waiting for first call</div>
+              </div>
+              <div class="bg-slate-950/90 border border-sky-500/40 rounded-xl p-2">
+                <div class="text-[9px] text-sky-300 uppercase font-bold">Healthy / Ready AIs</div>
+                <div id="aiReadyCountVal" class="text-base font-extrabold text-sky-300">0 / 5</div>
+              </div>
+              <div class="bg-slate-950/90 border border-amber-500/40 rounded-xl p-2">
+                <div class="text-[9px] text-amber-300 uppercase font-bold">Failed / Cooldown</div>
+                <div id="aiFailedCountVal" class="text-base font-extrabold text-amber-300">0</div>
+              </div>
+              <div class="bg-slate-950/90 border border-violet-500/40 rounded-xl p-2">
+                <div class="text-[9px] text-violet-300 uppercase font-bold">Routing Mode</div>
+                <div id="aiModeCardVal" class="text-xs font-extrabold text-violet-200 mt-0.5">BALANCED (ALL 5)</div>
+              </div>
+            </div>
+
             <div class="bg-slate-950/90 border border-violet-500/35 rounded-xl p-2.5 space-y-2">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="font-bold text-violet-300 uppercase text-[10px]">🤖 Smart Multi-AI Router Health (Auto-Failover Circuit Breaker)</div>
-                <div class="flex items-center gap-1.5">
-                  <span id="aiRouterModeTag" class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-sky-300 text-[9px] font-bold">Mode: failover</span>
-                  <button type="button" onclick="resetAdminAiCooldowns()" class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[10px] font-bold">↺ Reset AI Cooldowns</button>
+                <div class="font-bold text-violet-300 uppercase text-[10px]">🤖 Smart 5-AI Router Health (Auto-Transfer on Fail / Not-Found)</div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span id="aiRouterModeTag" class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-sky-300 text-[9px] font-bold">Mode: balanced</span>
+                  <button id="aiModeToggleBtn" type="button" onclick="toggleAdminAiMode()" class="px-2 py-0.5 rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/55 text-violet-100 text-[10px] font-bold">⚡ Switch Mode</button>
+                  <button id="aiTestAllBtn" type="button" onclick="testAllAdminAis()" class="px-2 py-0.5 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/50 text-emerald-200 text-[10px] font-bold">🧪 Test All 5 AIs</button>
+                  <button type="button" onclick="resetAdminAiCooldowns()" class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[10px] font-bold">↺ Reset Cooldowns</button>
                   <button type="button" onclick="loadSuperAdminAiHealth()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold">↻ Refresh</button>
                 </div>
               </div>
@@ -1192,7 +1226,7 @@
                       <th class="py-1.5 px-2 text-center">Status</th>
                       <th class="py-1.5 px-2 text-center">OK / Fail / 429</th>
                       <th class="py-1.5 px-2 text-center">Latency</th>
-                      <th class="py-1.5 px-2">Cooldown / Last Error</th>
+                      <th class="py-1.5 px-2">Active Model / Last Error</th>
                     </tr>
                   </thead>
                   <tbody id="aiProvidersTableBody" class="divide-y divide-slate-800/70"></tbody>
@@ -1200,6 +1234,27 @@
               </div>
             </div>
 
+            <!-- Live AI Call & Auto-Transfer Trace Log -->
+            <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 space-y-1.5">
+              <div class="font-bold text-sky-300 uppercase text-[10px]">📜 Live AI Call &amp; Failover Trace (Which AI Ran · Which Failed · Live Web Hits)</div>
+              <div class="overflow-x-auto max-h-40 overflow-y-auto thin-scroll">
+                <table class="w-full text-left text-[10px] border-collapse">
+                  <thead>
+                    <tr class="text-slate-400 uppercase border-b border-slate-800">
+                      <th class="py-1 px-2">Time</th>
+                      <th class="py-1 px-2">Feature</th>
+                      <th class="py-1 px-2">AI Route Attempted</th>
+                      <th class="py-1 px-2 text-center">Web Hits</th>
+                      <th class="py-1 px-2 text-right">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="aiTracesTableBody" class="divide-y divide-slate-800/70"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="superAdminCodeFixWrap" class="space-y-2.5 pt-2 border-t border-violet-500/30">
+            <div class="text-[10px] font-extrabold text-violet-300 uppercase">🛠 Super Admin Only — AI Code Engineer &amp; Auto-Fix</div>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
               <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5">
                 <div class="font-bold text-red-300 uppercase text-[10px] mb-1">Live Failing Sources &amp; Errors</div>
@@ -1258,6 +1313,7 @@
                 <button id="aiFixExecPatchBtn" type="button" onclick="applySuperAdminAiFix(true)" class="hidden px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs">🛡 Verify AST &amp; Apply Code Patch</button>
               </div>
               <div id="aiFixApplyStatus" class="hidden p-2.5 rounded-lg bg-emerald-950/50 border border-emerald-500/45 text-[11px] text-emerald-200 space-y-1"></div>
+            </div>
             </div>
           </div>
         </div>
@@ -1445,7 +1501,7 @@
   let admLogsLimit = 800, admLastLogsList = [], deptPwdShown = {}, coAdmPwdShown = {}, userPwdShown = {};
   let latestAdminDepts = [], latestCoAdmins = [], latestAdminUsers = [], fbPopupTimer = null;
   let hiddenHotTopics = new Set(JSON.parse(localStorage.getItem("ciuwatch_hidden_hot") || "[]") || []);
-  let selectedDivision = "", allDivisionsMap = {}, divisionLeaders = [], divisionLayout = "split", divisionKeyLeadersOnly = true, heatmapData = null, lastAiDiagData = null, activeAiCardCtx = null;
+  let selectedDivision = "", allDivisionsMap = {}, divisionLeaders = [], divisionLayout = "split", divisionKeyLeadersOnly = true, divisionMediaSub = "ALL", heatmapData = null, lastAiDiagData = null, activeAiCardCtx = null;
   let graphDrillState = { hour: -1, sentiment: "", source: "ALL", q: "", leader: "" };
   let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
@@ -1473,6 +1529,7 @@
     FACEBOOK:  { short: "FB",    full: "FACEBOOK",  cls: "bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/35" },
     INSTAGRAM: { short: "IG",    full: "INSTAGRAM", cls: "bg-pink-500/20 text-pink-300 border-pink-500/35" },
     NEWS:      { short: "NEWS",  full: "NEWS",      cls: "bg-emerald-500/20 text-emerald-300 border-emerald-500/35" },
+    WEB:       { short: "WEB",   full: "LIVE WEB",  cls: "bg-cyan-500/20 text-cyan-200 border-cyan-400/45" },
   };
   const PARTY_BADGES = {
     GOVT: "bg-sky-500/20 text-sky-300 border-sky-500/40",
@@ -1507,6 +1564,7 @@
         const j = await r.json();
         if (typeof j.online_count === "number") $("adminReportBtn").textContent = `👥 Team (${j.online_count} online)`;
         if (j.x_pool) renderAdminXPool(j.x_pool);
+        if (j.ai_status) updateAdminHeaderAiBadge(j.ai_status);
       }
     } catch (e) {}
   }
@@ -1828,6 +1886,7 @@
     $("userPill").classList.add("hidden");
     $("adminReportBtn").classList.add("hidden");
     $("xBadge").classList.add("hidden");
+    if ($("aiLiveBadge")) $("aiLiveBadge").classList.add("hidden");
     $("xErrorBox").classList.add("hidden");
     $("connBox").classList.add("hidden");
     $("sourceHealthCard").classList.add("hidden");
@@ -1944,11 +2003,14 @@
       if ($("addDivBtn")) $("addDivBtn").classList.remove("hidden");
       if ($("divLeaderAdminBtns")) $("divLeaderAdminBtns").classList.remove("hidden");
       if ($("graphSheetSyncBtn")) $("graphSheetSyncBtn").textContent = "☁ Sheet";
-      if ($("admTabAiFix")) $("admTabAiFix").classList.toggle("hidden", !user.is_super_admin);
+      if ($("aiLiveBadge")) $("aiLiveBadge").classList.remove("hidden");
+      if ($("admTabAiFix")) $("admTabAiFix").classList.remove("hidden");
+      if ($("superAdminCodeFixWrap")) $("superAdminCodeFixWrap").classList.toggle("hidden", !user.is_super_admin);
       if (xPool) renderAdminXPool(xPool);
     } else {
       $("adminReportBtn").classList.add("hidden");
       $("xBadge").classList.add("hidden");
+    if ($("aiLiveBadge")) $("aiLiveBadge").classList.add("hidden");
       $("xErrorBox").classList.add("hidden");
       $("connBox").classList.add("hidden");
       $("sourceHealthCard").classList.add("hidden");
@@ -1990,6 +2052,7 @@
     loadAdminReport();
   }
   function openAdminXPool() { openAdminModal("xpool"); }
+  function openAdminAiRouter() { openAdminModal("aifix"); }
   function setAdminTab(tab) {
     adminTab = tab;
     $("admTabUsers").className = tab === "users" ? "px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold" : "px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-semibold";
@@ -2502,6 +2565,7 @@ Note: Sign in directly using your Login ID and Password.`;
       $("admBlocked").textContent = sm.blocked_users || 0;
       $("adminReportBtn").textContent = `👥 Team (${sm.online_now || 0} online)`;
       if (d.x_pool) renderAdminXPool(d.x_pool);
+      if (d.ai_status) renderAiProvidersHealth(d.ai_status);
       if (d.gsheet) renderAdminSheetStatus(d.gsheet);
       if (Array.isArray(d.departments)) renderAdminDepts(d.departments, d.admin_password_ready != null ? Boolean(d.admin_password_ready) : null);
       if (typeof d.otp_login_enabled === "boolean") { otpLoginEnabled = d.otp_login_enabled; applyLoginModeVisibility(); }
@@ -4302,13 +4366,15 @@ Password: ${aObj.password}`;
       return;
     }
 
-    if (currentSource === "SOCIAL" && !fbSearchState && !fbTrendingData) {
+    if (currentSource === "SOCIAL" && !fbSearchState && !fbTrendingData && !selectedDivision) {
       loadFbTrending(false);
     }
     const feedSourcePool = (currentSource === "SOCIAL")
       ? ((fbSearchState && Array.isArray(fbSearchState.items))
           ? fbSearchState.items
-          : ((fbTrendingData && Array.isArray(fbTrendingData.items) && fbTrendingData.items.length) ? fbTrendingData.items : allItems))
+          : (selectedDivision
+              ? allItems
+              : ((fbTrendingData && Array.isArray(fbTrendingData.items) && fbTrendingData.items.length) ? fbTrendingData.items : allItems)))
       : allItems;
     const baseFiltered = feedSourcePool.filter(it => {
       if (currentSource === "X" && it.source !== "X") return false;
@@ -4341,7 +4407,7 @@ Password: ${aObj.password}`;
     $("postCount").textContent = filtered.length + " posts";
 
     const useDivSplit = Boolean(selectedDivision && divisionLayout === "split" && (currentSource === "SEARCH" || currentSource === "ALL"));
-    const sig = currentSource + ":" + socialSubFilter + ":" + (useDivSplit ? ("DSPLIT:" + (divisionKeyLeadersOnly ? "KEY" : "ALL")) : "GRID") + ":" + (fbSearchState ? fbSearchState.query + ":" + fbSearchState.scope + ":" + fbSearchState.window : "") + "|" + filtered.map(i => i.id + ":" + i.sentiment).join(",") + "|" + (allKeywordsActive ? "ALLKW" : (activeKeywordFilter || "")) + "|" + (selectedHandle || "") + "|" + (selectedAccount || "") + "|" + (selectedLeaderId || "") + "|" + selectedDate + "|" + q;
+    const sig = currentSource + ":" + socialSubFilter + ":" + (useDivSplit ? ("DSPLIT:" + (divisionKeyLeadersOnly ? "KEY" : "ALL") + ":" + divisionMediaSub) : "GRID") + ":" + (fbSearchState ? fbSearchState.query + ":" + fbSearchState.scope + ":" + fbSearchState.window : "") + "|" + filtered.map(i => i.id + ":" + i.sentiment).join(",") + "|" + (allKeywordsActive ? "ALLKW" : (activeKeywordFilter || "")) + "|" + (selectedHandle || "") + "|" + (selectedAccount || "") + "|" + (selectedLeaderId || "") + "|" + selectedDate + "|" + q;
     if (sig === feedSig && newIdSet.size === 0) return;
     feedSig = sig;
 
@@ -4405,14 +4471,53 @@ Password: ${aObj.password}`;
       const allDivX = filtered.filter(i => i.source === "X");
       const keyLeaderX = allDivX.filter(i => i.is_division_leader_tweet);
       const xShown = (divisionKeyLeadersOnly && !selectedHandle) ? (keyLeaderX.length ? keyLeaderX : []) : allDivX;
-      const newsShown = filtered.filter(i => i.source !== "X");
+      const allDivMedia = filtered.filter(i => i.source !== "X");
+      const cntWeb = allDivMedia.filter(i => i.source === "NEWS").length;
+      const cntPaper = allDivMedia.filter(i => i.source === "NEWSPAPER").length;
+      const cntYt = allDivMedia.filter(i => i.source === "YOUTUBE").length;
+      const cntFb = allDivMedia.filter(i => i.source === "FACEBOOK" || i.source === "INSTAGRAM").length;
+      const newsShown = divisionMediaSub === "ALL"
+        ? allDivMedia
+        : allDivMedia.filter(i => divisionMediaSub === "SOCIAL" ? (i.source === "FACEBOOK" || i.source === "INSTAGRAM") : i.source === divisionMediaSub);
+
+      const pillLabels = {
+        ALL: `All (${allDivMedia.length})`,
+        NEWS: `🌐 Web (${cntWeb})`,
+        NEWSPAPER: `🗞 Papers (${cntPaper})`,
+        YOUTUBE: `▶ YouTube (${cntYt})`,
+        SOCIAL: `📘 FB/IG (${cntFb})`,
+      };
+      const pillOn = {
+        ALL: "bg-emerald-600 text-white font-bold",
+        NEWS: "bg-emerald-600 text-white font-bold",
+        NEWSPAPER: "bg-purple-600 text-white font-bold",
+        YOUTUBE: "bg-red-600 text-white font-bold",
+        SOCIAL: "bg-fuchsia-600 text-white font-bold",
+      };
+      const pillOff = {
+        ALL: "bg-slate-800 text-slate-200 font-semibold",
+        NEWS: "bg-slate-800 text-emerald-200 font-semibold",
+        NEWSPAPER: "bg-slate-800 text-purple-200 font-semibold",
+        YOUTUBE: "bg-slate-800 text-red-200 font-semibold",
+        SOCIAL: "bg-slate-800 text-fuchsia-200 font-semibold",
+      };
+      ["ALL", "NEWS", "NEWSPAPER", "YOUTUBE", "SOCIAL"].forEach(k => {
+        const b = $("divMed" + k);
+        if (b) {
+          b.textContent = pillLabels[k];
+          b.className = "px-2 py-0.5 rounded-md transition " + (divisionMediaSub === k ? pillOn[k] : pillOff[k]);
+        }
+      });
 
       $("divSplitXCount").textContent = xShown.length;
       $("divSplitXSub").textContent = divisionKeyLeadersOnly
         ? `Key Leaders Only (${keyLeaderX.length} leader / ${allDivX.length} total quality X)`
         : `All Quality Division X (${allDivX.length})`;
       $("divSplitNewsCount").textContent = newsShown.length;
-      $("postCount").textContent = `${xShown.length} X · ${newsShown.length} News`;
+      if ($("divSplitMediaStatus")) {
+        $("divSplitMediaStatus").textContent = `${cntWeb} Web · ${cntPaper} Paper · ${cntYt} YT · ${cntFb} FB`;
+      }
+      $("postCount").textContent = `${xShown.length} X · ${allDivMedia.length} Media`;
 
       $("divSplitXList").innerHTML = xShown.length
         ? xShown.map(renderPostCardHtml).join("")
@@ -4422,11 +4527,14 @@ Password: ${aObj.password}`;
                 <div class="text-[11px] text-slate-400">${allDivX.length} quality ${esc(selectedDivision)} Division X post(s) are available.</div>
                 <button type="button" onclick="toggleDivisionKeyLeadersOnly()" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs">Show All Quality ${esc(selectedDivision)} Tweets (${allDivX.length})</button>
               </div>`
-            : `<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">No high-signal X tweets matched for ${esc(selectedDivision)} Division right now. Click <b>Scan Now</b> to refresh.</div>`);
+            : `<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">No high-signal X tweets matched for ${esc(selectedDivision)} Division right now. Click <b>↻ Refresh Division</b> to search again.</div>`);
 
       $("divSplitNewsList").innerHTML = newsShown.length
         ? newsShown.map(renderPostCardHtml).join("")
-        : `<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">No news or media updates matched for ${esc(selectedDivision)} Division for the current filter.</div>`;
+        : `<div class="glass rounded-xl p-8 text-center space-y-2 text-xs text-slate-400">
+            <div>No ${divisionMediaSub === "ALL" ? "news, paper, YouTube, or FB" : divisionMediaSub} updates found yet for ${esc(selectedDivision)} Division.</div>
+            <button type="button" onclick="refreshActiveDivision()" class="px-3 py-1.5 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/45 border border-emerald-400/50 text-emerald-200 font-bold text-xs">↻ Search Latest ${esc(selectedDivision)} Media Now</button>
+          </div>`;
 
       updateFeedPaginationUI();
       return;
@@ -4661,6 +4769,7 @@ Password: ${aObj.password}`;
     } else {
       $("sourceHealthCard").classList.remove("hidden");
       if (data.x_pool) renderAdminXPool(data.x_pool);
+      if (data.ai_status) updateAdminHeaderAiBadge(data.ai_status);
       if (data.gsheet) renderAdminSheetStatus(data.gsheet);
       else updateAdminHeaderXBadge(0);
 
@@ -4727,8 +4836,22 @@ Password: ${aObj.password}`;
     sel.innerHTML = '<option value="">All Rajasthan (All 7 Divisions)</option>' + names.map(n => `<option value="${esc(n)}">${esc(n)} Division (${(divMap[n] || []).length})</option>`).join("");
     sel.value = cur;
   }
+  function setDivisionMediaSub(sub) {
+    divisionMediaSub = sub || "ALL";
+    feedSig = "";
+    renderFeed();
+  }
+  function refreshActiveDivision() {
+    if (!selectedDivision) return;
+    if ($("divSplitNewsList")) {
+      $("divSplitNewsList").innerHTML = `<div class="glass rounded-xl p-8 text-center text-xs text-emerald-300 font-semibold animate-pulse">🔎 Searching latest Web News, Papers, YouTube &amp; Facebook for ${esc(selectedDivision)} Division...</div>`;
+    }
+    showToast(`Searching latest Web, Papers, YouTube, FB & X for ${selectedDivision} Division...`, "sky");
+    fetchFeed(true, false);
+  }
   function selectDivision(divName) {
     selectedDivision = (divName || "").trim();
+    divisionMediaSub = "ALL";
     if ($("divisionSelect")) $("divisionSelect").value = selectedDivision;
     const isDiv = Boolean(selectedDivision);
     if ($("divAiBriefBtn")) $("divAiBriefBtn").classList.toggle("hidden", !isDiv);
@@ -4738,15 +4861,22 @@ Password: ${aObj.password}`;
       banner.classList.toggle("hidden", !isDiv);
       if (isDiv) {
         const dList = (allDivisionsMap[selectedDivision] || []).join(", ");
-        $("divisionBannerText").innerHTML = `🗺️ <b>${esc(selectedDivision)} Division Mode Active</b>${dList ? ` (${esc(dList)})` : ""} — Graphs, Leader Tweets, News, X, Heatmap &amp; Search are now strictly for <b>${esc(selectedDivision)} Division</b>.`;
+        $("divisionBannerText").innerHTML = `🗺️ <b>${esc(selectedDivision)} Division Mode Active</b>${dList ? ` (${esc(dList)})` : ""} — Live Web News, Papers, YouTube, FB, X Leaders &amp; Graphs are now strictly for <b>${esc(selectedDivision)} Division</b>.`;
       }
     }
     if ($("hmScopeBadge")) $("hmScopeBadge").textContent = isDiv ? `${selectedDivision.toUpperCase()} DIVISION` : "ALL RAJASTHAN";
-    if (isDiv) queueEvent("DIVISION_VIEW", selectedDivision);
+    if (isDiv) {
+      queueEvent("DIVISION_VIEW", selectedDivision);
+      if (divisionLayout === "split" && (currentSource === "SEARCH" || currentSource === "ALL")) {
+        showView("divisionSplitView");
+        if ($("divSplitXList")) $("divSplitXList").innerHTML = `<div class="glass rounded-xl p-8 text-center text-xs text-sky-300 font-semibold animate-pulse">🔎 Fetching ${esc(selectedDivision)} Division Key Leaders &amp; X tweets...</div>`;
+        if ($("divSplitNewsList")) $("divSplitNewsList").innerHTML = `<div class="glass rounded-xl p-8 text-center text-xs text-emerald-300 font-semibold animate-pulse">🔎 Searching latest Web News, Papers (Bhaskar/Patrika/Zee), YouTube &amp; FB for ${esc(selectedDivision)} Division...</div>`;
+      }
+    }
     topNewsData = null; hotTopicsData = null; heatmapData = null;
     customGraphState = null; $("cgResetBtn").classList.add("hidden"); $("cgMeta").classList.add("hidden");
     lastHourlySig = ""; lastDonutSig = ""; lastLeaderChartSig = ""; lastBuzzSig = ""; feedSig = "";
-    showToast(isDiv ? `Loading ${selectedDivision} Division news, tweets, graphs & leader stats...` : "Switched back to All Rajasthan view.", "sky");
+    showToast(isDiv ? `Searching latest Web, Papers, YouTube, FB & X for ${selectedDivision} Division...` : "Switched back to All Rajasthan view.", "sky");
     fetchFeed(true, false);
     loadSocialHeatmap(false, true);
   }
@@ -5008,9 +5138,11 @@ Password: ${aObj.password}`;
         const sent = it.sentiment === "negative" ? '<span class="px-1.5 py-0.5 rounded bg-red-600 text-white font-bold">NEG</span>'
           : it.sentiment === "positive" ? '<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold">POS</span>'
           : '<span class="px-1.5 py-0.5 rounded bg-slate-700 text-slate-200 font-bold">NEU</span>';
-        const archTag = it._from_archive
-          ? `<span class="px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">${isAdm ? "📊 SHEET ARCHIVE" : "📁 ARCHIVE"}</span>`
-          : "";
+        const archTag = it._from_web_search
+          ? '<span class="px-1.5 py-0.5 rounded bg-cyan-950 border border-cyan-400/50 text-cyan-200 text-[9px] font-bold">🌐 LIVE WEB</span>'
+          : (it._from_archive
+              ? `<span class="px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">${isAdm ? "📊 SHEET ARCHIVE" : "📁 ARCHIVE"}</span>`
+              : "");
         return `<div class="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1">
           <div class="flex items-center justify-between gap-1 text-[10px]">
             <div class="flex items-center gap-1 flex-wrap">${srcBadge(it)} ${sent} ${archTag} <span class="text-amber-300">${esc(it.district || "")}</span></div>
@@ -5028,17 +5160,30 @@ Password: ${aObj.password}`;
       const have = new Set(allItems.map(x => x.id));
       (res.items || []).forEach(it => { if (!have.has(it.id)) { have.add(it.id); allItems.push(it); } });
 
+      if (isAdm && res.ai_status && res.ai_status.providers_health) updateAdminHeaderAiBadge(res.ai_status);
       const fbNote = res.ai_fallback
-        ? `<div class="text-[10px] text-amber-200/90 bg-amber-950/35 border border-amber-500/35 rounded-lg px-2.5 py-1.5">${isAdm && res.admin_note ? "Admin Tech Note (AI Fallback Used): " + esc(res.admin_note) : "Showing instant intelligence brief from live &amp; historical archive (no AI credits used)."}</div>`
+        ? `<div class="text-[10px] text-amber-200/90 bg-amber-950/35 border border-amber-500/35 rounded-lg px-2.5 py-1.5">${isAdm && res.admin_note ? "Admin Tech Note (AI Fallback Used): " + esc(res.admin_note) : "Showing instant intelligence brief from live web &amp; archive (no AI credits used)."}</div>`
         : "";
-      const archCountLbl = isAdm ? `${c.archive || 0} Sheet Archive` : `${c.archive || 0} Archived`;
+      const traceBar = (isAdm && res.ai_trace && Array.isArray(res.ai_trace.attempts) && res.ai_trace.attempts.length)
+        ? `<div class="text-[10px] px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-violet-500/35 text-slate-200 flex flex-wrap items-center gap-1.5">
+            <span class="text-violet-300 font-extrabold">🤖 AI Route (${esc(res.ai_trace.mode || "balanced")}):</span>
+            ${res.ai_trace.attempts.map(a => a.ok
+              ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 font-bold">✅ ${esc(a.label)} (${a.latency_ms}ms)</span>`
+              : `<span class="px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-200 font-semibold" title="${esc(a.reason || "")}">❌ ${esc(a.label)}</span>`
+            ).join('<span class="text-slate-500">→</span>')}
+            ${(res.web_engines && res.web_engines.length) ? `<span class="ml-auto text-cyan-300 font-semibold">🌐 ${esc(res.web_engines.join(" + "))}</span>` : ""}
+          </div>`
+        : "";
+      const archCountLbl = isAdm ? `${c.archive || 0} Sheet` : `${c.archive || 0} Archive`;
+      const webCountLbl = `🌐 ${res.web_hits || c.web || 0} Live Web`;
 
       $("aiModalBody").innerHTML = `
         <div class="p-3.5 rounded-xl bg-violet-950/35 border border-violet-500/45 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span class="font-extrabold text-violet-200">🤖 Intelligence Brief · ${esc(res.provider || "CIU Intelligence Engine")}</span>
-            <span class="font-bold text-slate-300">${res.matched_count || 0} Total (${c.x || 0} X · ${archCountLbl} · <span class="text-emerald-400">+${c.positive || 0}</span> / <span class="text-red-400">-${c.negative || 0}</span> / ○${c.neutral || 0})</span>
+            <span class="font-bold text-slate-300">${res.matched_count || 0} Total (${webCountLbl} · ${c.x || 0} X · ${archCountLbl} · <span class="text-emerald-400">+${c.positive || 0}</span> / <span class="text-red-400">-${c.negative || 0}</span> / ○${c.neutral || 0})</span>
           </div>
+          ${traceBar}
           ${fbNote}
           <p class="text-xs text-slate-100 leading-relaxed">${esc(res.summary || "")}</p>
           ${pts ? `<ul class="space-y-1 text-slate-200 pl-1">${pts}</ul>` : ""}
@@ -5093,7 +5238,11 @@ Password: ${aObj.password}`;
         <div class="text-slate-200 mt-0.5">${esc(r.text)}</div>
         ${r.url ? `<a href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 text-[10px] hover:underline">Open ↗</a>` : ""}
       </div>`).join("") || '<div class="text-slate-500 text-[11px]">No earlier archive posts found on this exact topic.</div>';
-      const admWarn = (isAdm && res.admin_note) ? `<div class="text-[10px] text-amber-300">Admin Note: ${esc(res.admin_note)}</div>` : "";
+      if (isAdm && res.ai_status && res.ai_status.providers_health) updateAdminHeaderAiBadge(res.ai_status);
+      const expTrace = (isAdm && res.ai_trace && Array.isArray(res.ai_trace.attempts) && res.ai_trace.attempts.length)
+        ? `<div class="text-[10px] px-2 py-1 rounded bg-slate-950/90 border border-violet-500/35 text-slate-200 flex flex-wrap items-center gap-1">${res.ai_trace.attempts.map(a => a.ok ? `<span class="text-emerald-300 font-bold">✅ ${esc(a.label)} (${a.latency_ms}ms)</span>` : `<span class="text-red-300" title="${esc(a.reason || "")}">❌ ${esc(a.label)}</span>`).join(" → ")}</div>`
+        : "";
+      const admWarn = expTrace + ((isAdm && res.admin_note) ? `<div class="text-[10px] text-amber-300">Admin Note: ${esc(res.admin_note)}</div>` : "");
 
       $("aiModalBody").innerHTML = `
         <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-slate-200 text-xs leading-relaxed">${esc(ctx.text)}</div>
@@ -5158,7 +5307,36 @@ Password: ${aObj.password}`;
       if (adminTab === "dept") loadAdminDepts();
     } catch (e) { showToast("AI Limit fail: " + e.message, "amber"); }
   }
+  let latestAiStatus = null;
+  function updateAdminHeaderAiBadge(p) {
+    if (!currentUser || !currentUser.is_admin || !p) return;
+    latestAiStatus = p;
+    const b = $("aiLiveBadge");
+    const rdy = Number(p.ready_count != null ? p.ready_count : 0);
+    const cfg = Number(p.configured_count != null ? p.configured_count : 0);
+    const fail = Number(p.failed_count != null ? p.failed_count : 0);
+    if ($("admAiPill")) $("admAiPill").textContent = `${rdy}/${cfg || 5}`;
+    if (!b) return;
+    b.classList.remove("hidden");
+    const actLbl = p.active_label ? ` · Active: ${p.active_label.replace("Google ", "").replace(" Workers AI", "").replace(" AI", "")}` : "";
+    if (cfg === 0) {
+      b.textContent = "🤖 AI: 0 Keys";
+      b.className = "px-2.5 py-1 rounded-full bg-red-950/80 text-red-200 border border-red-500 font-bold cursor-pointer";
+    } else if (rdy === 0) {
+      b.textContent = `🤖 AI: 0/${cfg} Down`;
+      b.className = "px-2.5 py-1 rounded-full bg-red-950/85 text-red-200 border border-red-500/80 font-bold cursor-pointer animate-pulse";
+    } else if (fail > 0) {
+      const failedNames = (p.providers_health || []).filter(r => r.status === "COOLDOWN").map(r => r.provider.toUpperCase()).join(",");
+      b.textContent = `🤖 AI: ${rdy}/${cfg}${actLbl} (⚠ ${failedNames})`;
+      b.className = "px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/60 font-bold cursor-pointer";
+    } else {
+      b.textContent = `🤖 AI: ${rdy}/${cfg}${actLbl || " Ready"}`;
+      b.className = "px-2.5 py-1 rounded-full bg-violet-500/20 text-violet-200 border border-violet-400/50 font-bold cursor-pointer";
+    }
+  }
   function renderAiProvidersHealth(p) {
+    if (!p) return;
+    updateAdminHeaderAiBadge(p);
     const badge = $("aiFixProvBadge");
     if (badge) {
       const list = [];
@@ -5172,46 +5350,102 @@ Password: ${aObj.password}`;
       if (p.openrouter_ready) list.push(`OpenRouter (${p.openrouter_keys_count || 1})`);
       badge.textContent = list.length ? `● Ready: ${list.join(" · ")}` : "⚠ Add AI keys in Render Env";
     }
+    if ($("aiActiveNowVal")) {
+      $("aiActiveNowVal").textContent = p.active_label ? `${p.active_label}` : "All Ready";
+      $("aiActiveNowSub").textContent = p.active_model ? `${p.active_model} (${p.active_latency_ms || 0}ms · ${p.active_at_ist || ""})` : "Will rotate across all healthy AIs";
+    }
+    if ($("aiReadyCountVal")) $("aiReadyCountVal").textContent = `${p.ready_count || 0} / ${p.configured_count || 0}`;
+    if ($("aiFailedCountVal")) {
+      const fc = Number(p.failed_count || 0);
+      $("aiFailedCountVal").textContent = fc;
+      $("aiFailedCountVal").className = fc > 0 ? "text-base font-extrabold text-red-400" : "text-base font-extrabold text-emerald-400";
+    }
+    const mode = p.smart_mode || "balanced";
+    if ($("aiModeCardVal")) $("aiModeCardVal").textContent = mode === "balanced" ? "BALANCED (ALL 5 AIs)" : "FAILOVER (PRIORITY)";
+    if ($("aiModeToggleBtn")) $("aiModeToggleBtn").textContent = mode === "balanced" ? "⚡ Switch to Failover" : "⚡ Switch to Balanced (All 5)";
     const modeTag = $("aiRouterModeTag");
     if (modeTag) {
-      const fastOrd = (p.provider_order_fast || []).join("→");
       const smartOrd = (p.provider_order_smart || []).join("→");
-      modeTag.textContent = `Mode: ${p.smart_mode || "failover"} | Fast: ${fastOrd} | Smart: ${smartOrd}`;
+      modeTag.textContent = `Mode: ${mode.toUpperCase()} | Pool: ${smartOrd}`;
     }
     const tb = $("aiProvidersTableBody");
     if (tb) {
       const rows = p.providers_health || [];
       const stCls = st => st === "ACTIVE" ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
         : (st === "READY" ? "bg-sky-500/20 text-sky-300 border-sky-500/40"
-        : (st === "COOLDOWN" ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+        : (st === "COOLDOWN" ? "bg-red-500/20 text-red-300 border-red-500/45"
         : "bg-slate-800 text-slate-400 border-slate-700"));
       tb.innerHTML = rows.map(r => {
+        const isCurrent = p.active_provider && p.active_provider === r.provider && r.status !== "COOLDOWN";
+        const curPill = isCurrent ? ' <span class="px-1 py-0.5 rounded bg-emerald-500 text-slate-950 text-[8px] font-extrabold">RUNNING</span>' : "";
         const cdTxt = r.cooldown_remaining_s > 0
-          ? `<span class="text-amber-300 font-bold">⏳ ${fmtSec(r.cooldown_remaining_s)}</span> · ${esc(r.cooldown_reason || "")}`
-          : esc(r.last_err || "Healthy");
+          ? `<span class="text-red-300 font-bold">❌ FAILED (⏳ ${fmtSec(r.cooldown_remaining_s)})</span> · ${esc(r.last_err || r.cooldown_reason || "")}`
+          : (r.last_model ? `<span class="text-emerald-300 font-semibold">✓ ${esc(r.last_model)}</span>` : esc(r.last_err || "Healthy & Ready"));
         return `<tr class="hover:bg-slate-900/60">
-          <td class="py-1.5 px-2"><div class="font-bold text-slate-100">${esc(r.label)}</div><div class="text-[9px] text-slate-400">${esc(r.auth_info)} · ${esc(r.models)}</div></td>
-          <td class="py-1.5 px-2 text-center"><span class="px-1.5 py-0.5 rounded border text-[9px] font-bold ${stCls(r.status)}">${esc(r.status)}</span></td>
+          <td class="py-1.5 px-2"><div class="font-bold text-slate-100">${esc(r.label)}${curPill}</div><div class="text-[9px] text-slate-400">${esc(r.auth_info)} · ${esc(r.models)}</div></td>
+          <td class="py-1.5 px-2 text-center"><span class="px-1.5 py-0.5 rounded border text-[9px] font-bold ${stCls(r.status)}">${r.status === "COOLDOWN" ? "FAILED / CD" : esc(r.status)}</span></td>
           <td class="py-1.5 px-2 text-center font-mono"><span class="text-emerald-400 font-bold">${r.calls_ok || 0}</span> / <span class="text-red-400 font-bold">${r.calls_fail || 0}</span> / <span class="text-amber-300">${r.rate_limits || 0}</span></td>
           <td class="py-1.5 px-2 text-center text-sky-300 font-semibold">${r.avg_latency_ms ? r.avg_latency_ms + "ms" : "—"}</td>
           <td class="py-1.5 px-2 text-[9px] text-slate-300 max-w-xs break-words">${cdTxt}</td>
         </tr>`;
       }).join("") || '<tr><td colspan="5" class="py-2 text-center text-slate-500">No provider telemetry yet.</td></tr>';
     }
+    const trBody = $("aiTracesTableBody");
+    if (trBody) {
+      const traces = p.recent_traces || [];
+      trBody.innerHTML = traces.map(tr => {
+        const steps = (tr.attempts || []).map(a => a.ok
+          ? `<span class="text-emerald-300 font-bold">✅ ${esc(a.label)}</span>`
+          : `<span class="text-red-300" title="${esc(a.reason || "")}">❌ ${esc(a.label)} (${esc((a.reason || "").slice(0, 32))})</span>`
+        ).join(" → ");
+        return `<tr class="hover:bg-slate-900/50">
+          <td class="py-1 px-2 whitespace-nowrap text-slate-400">${esc(tr.time_ist || "")}</td>
+          <td class="py-1 px-2 text-sky-200 font-semibold whitespace-nowrap">${esc(tr.feature || "AI")}</td>
+          <td class="py-1 px-2 break-words">${steps || esc(tr.winner || "")}</td>
+          <td class="py-1 px-2 text-center text-cyan-300 font-bold">${tr.web_hits || 0}</td>
+          <td class="py-1 px-2 text-right text-slate-400 whitespace-nowrap">${tr.total_ms || 0}ms</td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="5" class="py-3 text-center text-slate-500">No AI requests recorded yet in this session. Click 🧪 Test All 5 AIs above to test all providers right now.</td></tr>';
+    }
+  }
+  async function toggleAdminAiMode() {
+    if (!currentUser || !currentUser.is_admin) return;
+    const cur = (latestAiStatus && latestAiStatus.smart_mode) || "balanced";
+    const next = cur === "balanced" ? "failover" : "balanced";
+    try {
+      const r = await api("/api/admin/ai-mode", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: next })
+      });
+      if (r.providers) renderAiProvidersHealth(r.providers);
+      showToast(next === "balanced" ? "Switched to BALANCED mode — all 5 healthy AIs will share requests!" : "Switched to FAILOVER priority mode.", "emerald");
+    } catch (e) { showToast("Mode switch fail: " + e.message, "amber"); }
+  }
+  async function testAllAdminAis() {
+    if (!currentUser || !currentUser.is_admin) return;
+    const btn = $("aiTestAllBtn"), old = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ Testing 5 AIs..."; }
+    try {
+      const r = await api("/api/admin/ai-test-all", { method: "POST" });
+      if (r.providers) renderAiProvidersHealth(r.providers);
+      showToast(`AI Test Complete: ${r.working || 0} of ${r.tested || 0} configured AI providers working!`, (r.working || 0) > 0 ? "emerald" : "amber");
+    } catch (e) { showToast("AI Test fail: " + e.message, "amber"); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = old; } }
   }
   async function resetAdminAiCooldowns() {
-    if (!currentUser || !currentUser.is_super_admin) return;
+    if (!currentUser || !currentUser.is_admin) return;
     try {
       const r = await api("/api/admin/ai-reset-cooldowns", { method: "POST" });
       if (r.providers) renderAiProvidersHealth(r.providers);
-      showToast("All AI provider cooldowns reset! Smart Router will retry all providers.", "emerald");
+      showToast("All AI provider cooldowns reset! Smart Router will retry all 5 providers.", "emerald");
     } catch (e) { showToast("AI Reset fail: " + e.message, "amber"); }
   }
   async function loadSuperAdminAiHealth() {
-    if (!currentUser || !currentUser.is_super_admin) return;
+    if (!currentUser || !currentUser.is_admin) return;
     try {
       const d = await api("/api/admin/ai-health");
       renderAiProvidersHealth(d.providers || {});
+      if ($("superAdminCodeFixWrap")) $("superAdminCodeFixWrap").classList.toggle("hidden", !currentUser.is_super_admin);
       const errBox = $("aiFixErrorsList");
       if (errBox) {
         const failHtml = (d.failing_sources || []).map(f => `<div class="text-red-300">● <b>${esc(f.name)}</b>: ${esc(f.error)}</div>`);
