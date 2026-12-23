@@ -315,7 +315,7 @@
             </div>
             <div class="flex items-center gap-1.5">
               <span id="aiQuotaBadge" class="px-2 py-0.5 rounded-full bg-violet-950/70 border border-violet-500/45 text-violet-200 text-[10px] font-bold">✨ AI: --</span>
-              <button onclick="openAiSearchModal()" title="Search live + Google Sheet archive using Groq AI" class="px-2.5 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-[11px] font-extrabold shadow">✨ AI Search</button>
+              <button onclick="openAiSearchModal()" title="Search live &amp; historical intelligence archive" class="px-2.5 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-[11px] font-extrabold shadow">✨ AI Search</button>
             </div>
           </div>
 
@@ -333,18 +333,36 @@
                 <button id="clearSearchBtn" onclick="clearAllFilters()" title="Clear filter" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-amber-300 text-xs font-bold">✕</button>
               </div>
               <button onclick="liveSearchNow()" title="Fetch live posts for this query" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold whitespace-nowrap">Live ↗</button>
-              <button onclick="openAiSearchModal($('instantSearch').value.trim())" title="Ask Groq AI to gather Live + Google Sheet results for this search" class="px-2.5 py-1.5 rounded-lg bg-violet-600/35 hover:bg-violet-600/55 border border-violet-400/55 text-violet-100 text-[11px] font-bold whitespace-nowrap">✨ AI</button>
+              <button onclick="openAiSearchModal($('instantSearch').value.trim())" title="Analyze live &amp; historical records for this search" class="px-2.5 py-1.5 rounded-lg bg-violet-600/35 hover:bg-violet-600/55 border border-violet-400/55 text-violet-100 text-[11px] font-bold whitespace-nowrap">✨ AI</button>
               <span id="postCount" class="text-xs text-slate-400 whitespace-nowrap font-semibold">Blank</span>
             </div>
           </div>
         </div>
 
-        <!-- ACTIVE DIVISION ISOLATION BANNER -->
-        <div id="divisionActiveBanner" class="hidden px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/55 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
-          <span id="divisionBannerText">🗺️ Division Focus Active</span>
-          <div class="flex items-center gap-1.5">
-            <button onclick="runDivisionAiBrief()" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold">✨ AI Division Report</button>
-            <button onclick="selectDivision('')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 text-[11px] font-bold">Reset to All RJ</button>
+        <!-- ACTIVE DIVISION COMMAND CENTER (Key Leaders + X | News Split View) -->
+        <div id="divisionActiveBanner" class="hidden rounded-xl bg-amber-950/25 border border-amber-400/55 p-3 text-xs space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span id="divisionBannerText" class="text-amber-200">🗺️ Division Focus Active</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <div class="inline-flex items-center bg-slate-950/90 p-0.5 rounded-lg border border-slate-700 text-[10px]">
+                <button id="divViewSplitBtn" type="button" onclick="setDivisionLayout('split')" class="px-2 py-1 rounded-md bg-sky-600 text-white font-bold">⊞ Split (X | News)</button>
+                <button id="divViewAllBtn" type="button" onclick="setDivisionLayout('combined')" class="px-2 py-1 rounded-md text-slate-300 font-semibold">☰ Combined</button>
+              </div>
+              <button id="divKeyLeadersToggleBtn" type="button" onclick="toggleDivisionKeyLeadersOnly()" title="Show tweets only from Key Division Leaders or all quality Division tweets" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 border border-emerald-400/55 text-emerald-200 text-[10px] font-bold">👑 Key Leaders X: ON</button>
+              <button onclick="runDivisionAiBrief()" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[10px] font-bold">✨ Division Report</button>
+              <button onclick="selectDivision('')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 text-[10px] font-bold">All RJ ✕</button>
+            </div>
+          </div>
+          <!-- Division Key Leaders Handle Directory (Admin can add/remove any handle) -->
+          <div class="pt-2 border-t border-amber-500/25 space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">👑 Key Division Leaders (Verified X Handles — Click to Filter)</span>
+              <div id="divLeaderAdminBtns" class="hidden flex items-center gap-1.5">
+                <button type="button" onclick="promptAddDivisionLeader()" class="px-2 py-0.5 rounded-lg bg-sky-600/30 hover:bg-sky-600/45 border border-sky-400/55 text-sky-200 text-[10px] font-bold">+ Add Leader Handle</button>
+                <button type="button" onclick="resetDivisionLeadersToDefault()" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 text-[10px] font-bold">↺ Reset Defaults</button>
+              </div>
+            </div>
+            <div id="divLeadersChips" class="flex flex-wrap gap-1.5"></div>
           </div>
         </div>
 
@@ -635,6 +653,28 @@
           </div>
         </div>
         <div id="liveTvWall" class="hidden grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        <div id="divisionSplitView" class="hidden grid grid-cols-1 xl:grid-cols-2 gap-3 items-start">
+          <div class="space-y-2.5">
+            <div class="glass-accent rounded-xl px-3 py-2 border-sky-500/45 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs font-extrabold text-sky-300">𝕏 Division Key Leaders &amp; Quality Tweets</span>
+                <span id="divSplitXCount" class="px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-200 text-[10px] font-bold">0</span>
+              </div>
+              <span id="divSplitXSub" class="text-[10px] text-slate-400">High-signal tweets only</span>
+            </div>
+            <div id="divSplitXList" class="space-y-2.5"></div>
+          </div>
+          <div class="space-y-2.5">
+            <div class="glass-accent rounded-xl px-3 py-2 border-emerald-500/45 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs font-extrabold text-emerald-300">📰 Division News, Papers &amp; Media</span>
+                <span id="divSplitNewsCount" class="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[10px] font-bold">0</span>
+              </div>
+              <span class="text-[10px] text-slate-400">Papers · Web News · YT · Social</span>
+            </div>
+            <div id="divSplitNewsList" class="space-y-2.5"></div>
+          </div>
+        </div>
         <div id="feed" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
         <div id="feedLoadMoreWrap" class="hidden flex flex-col items-center gap-1.5 py-3">
           <button id="feedLoadMoreBtn" onclick="loadMoreFeed()" class="px-5 py-2 rounded-xl bg-slate-800 hover:bg-sky-600/30 border border-sky-500/45 text-sky-200 text-xs font-bold shadow transition">Load More Posts ↓</button>
@@ -683,7 +723,7 @@
                 <button onclick="setGraphScope('ALL')" id="gScopeALL" class="px-1.5 py-0.5 rounded bg-sky-600 text-white font-bold">All</button>
                 <button onclick="setGraphScope('X')" id="gScopeX" class="px-1.5 py-0.5 rounded text-slate-300 font-bold">X</button>
               </div>
-              <button onclick="syncGraphFromSheet()" id="graphSheetSyncBtn" title="Fetch latest data from Google Sheet into Graph" class="px-1.5 py-0.5 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-300 text-[10px] font-bold">☁ Sheet</button>
+              <button onclick="syncGraphFromSheet()" id="graphSheetSyncBtn" title="Sync latest archive records into Graph" class="px-1.5 py-0.5 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-300 text-[10px] font-bold">↻ Sync</button>
               <button onclick="toggleWidget('wBodyHourly')" id="wBtn_wBodyHourly" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold">Hide</button>
             </div>
           </div>
@@ -702,7 +742,7 @@
             </div>
             <div class="chart-wrap h-44 cursor-pointer"><canvas id="hourlyChart"></canvas></div>
             <div class="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
-              <span>💡 Click any point/bar to fetch matching posts from Google Sheet</span>
+              <span>💡 Click any point/bar to inspect matching posts</span>
               <button onclick="openGraphDrilldown(-1, '')" class="text-sky-400 hover:underline font-semibold shrink-0">View All Day ↗</button>
             </div>
           </div>
@@ -1135,6 +1175,31 @@
               <span id="aiFixProvBadge" class="px-2.5 py-0.5 rounded-full bg-slate-900 border border-violet-500/40 text-violet-200 text-[10px] font-bold">Checking AI...</span>
             </div>
 
+            <div class="bg-slate-950/90 border border-violet-500/35 rounded-xl p-2.5 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-violet-300 uppercase text-[10px]">🤖 Smart Multi-AI Router Health (Auto-Failover Circuit Breaker)</div>
+                <div class="flex items-center gap-1.5">
+                  <span id="aiRouterModeTag" class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-sky-300 text-[9px] font-bold">Mode: failover</span>
+                  <button type="button" onclick="resetAdminAiCooldowns()" class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[10px] font-bold">↺ Reset AI Cooldowns</button>
+                  <button type="button" onclick="loadSuperAdminAiHealth()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold">↻ Refresh</button>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-left text-[10px] border-collapse">
+                  <thead>
+                    <tr class="text-slate-400 uppercase border-b border-slate-800">
+                      <th class="py-1.5 px-2">Provider &amp; Auth</th>
+                      <th class="py-1.5 px-2 text-center">Status</th>
+                      <th class="py-1.5 px-2 text-center">OK / Fail / 429</th>
+                      <th class="py-1.5 px-2 text-center">Latency</th>
+                      <th class="py-1.5 px-2">Cooldown / Last Error</th>
+                    </tr>
+                  </thead>
+                  <tbody id="aiProvidersTableBody" class="divide-y divide-slate-800/70"></tbody>
+                </table>
+              </div>
+            </div>
+
             <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
               <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5">
                 <div class="font-bold text-red-300 uppercase text-[10px] mb-1">Live Failing Sources &amp; Errors</div>
@@ -1286,8 +1351,8 @@
     <div class="glass-accent rounded-2xl max-w-4xl w-full p-5 space-y-3 max-h-[90vh] flex flex-col">
       <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
         <div>
-          <h3 id="gdTitle" class="text-sm sm:text-base font-extrabold text-sky-300">📊 Graph Drill-Down — Google Sheet Data</h3>
-          <p id="gdSub" class="text-[11px] text-slate-400">Fetching matching records from Google Sheet...</p>
+          <h3 id="gdTitle" class="text-sm sm:text-base font-extrabold text-sky-300">📊 Graph Drill-Down — Archive Explorer</h3>
+          <p id="gdSub" class="text-[11px] text-slate-400">Loading matching records...</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-xs">
           <select id="gdHourSel" onchange="reloadGraphDrilldown()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-amber-200 font-semibold">
@@ -1299,7 +1364,7 @@
             <option value="positive">Positive</option>
             <option value="neutral">Neutral</option>
           </select>
-          <button onclick="reloadGraphDrilldown(true)" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-200 font-bold">☁ Fetch Sheet</button>
+          <button onclick="reloadGraphDrilldown(true)" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-200 font-bold">↻ Refresh Archive</button>
           <button onclick="closeModal('graphDrillModal')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold">✕</button>
         </div>
       </div>
@@ -1313,8 +1378,8 @@
     <div class="glass-accent rounded-2xl max-w-4xl w-full p-5 space-y-3 max-h-[92vh] flex flex-col border-violet-500/55">
       <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
         <div>
-          <h3 id="aiModalTitle" class="text-base font-extrabold text-violet-300 flex items-center gap-2">✨ CIU Watch Groq AI Intelligence</h3>
-          <p id="aiModalSub" class="text-[11px] text-slate-400">Searches Live Feed + Upstash + Google Sheet Permanent Archive using Groq AI &amp; AI Brain</p>
+          <h3 id="aiModalTitle" class="text-base font-extrabold text-violet-300 flex items-center gap-2">✨ CIU Watch Intelligence Search</h3>
+          <p id="aiModalSub" class="text-[11px] text-slate-400">Searches Live &amp; Historical Intelligence Archive</p>
         </div>
         <div class="flex items-center gap-2">
           <span id="aiModalQuota" class="px-2 py-0.5 rounded-full bg-violet-950/80 border border-violet-500/45 text-violet-200 text-[10px] font-bold"></span>
@@ -1327,9 +1392,10 @@
         <input id="aiSearchInput" type="text" maxlength="100" placeholder="Ask or search anything (e.g. paper leak, Jaipur metro, Bhajanlal schemes, RPSC)..." class="field flex-1 min-w-[220px]" />
         <label class="inline-flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer">
           <input id="aiIncludeSheet" type="checkbox" checked class="accent-violet-500" />
-          <span>+ Google Sheet Old News/Tweets</span>
+          <span>+ Include Historical Archive</span>
         </label>
         <button id="aiSearchGoBtn" type="submit" class="px-4 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-xs font-extrabold shadow">✨ Analyze with AI</button>
+        <button id="aiSearchCodeBtn" type="button" onclick="runAiUniversalSearch(null, true)" title="Instant live + historical archive fetch without using AI quota" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-sky-500/45 text-sky-200 text-xs font-bold">🔎 Archive Only</button>
       </form>
 
       <!-- Per-Card Follow-Up Question Row (shown in Ask-AI Card Mode) -->
@@ -1379,7 +1445,7 @@
   let admLogsLimit = 800, admLastLogsList = [], deptPwdShown = {}, coAdmPwdShown = {}, userPwdShown = {};
   let latestAdminDepts = [], latestCoAdmins = [], latestAdminUsers = [], fbPopupTimer = null;
   let hiddenHotTopics = new Set(JSON.parse(localStorage.getItem("ciuwatch_hidden_hot") || "[]") || []);
-  let selectedDivision = "", allDivisionsMap = {}, heatmapData = null, lastAiDiagData = null, activeAiCardCtx = null;
+  let selectedDivision = "", allDivisionsMap = {}, divisionLeaders = [], divisionLayout = "split", divisionKeyLeadersOnly = true, heatmapData = null, lastAiDiagData = null, activeAiCardCtx = null;
   let graphDrillState = { hour: -1, sentiment: "", source: "ALL", q: "", leader: "" };
   let watchAlertOn = (localStorage.getItem("ciuwatch_watch_alert") !== "0"), watchUnread = 0, watchTick = 0;
 
@@ -1543,6 +1609,14 @@
   // ---------- helpers ----------
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
   function safeUrl(u) { return /^https?:\/\//i.test(u || "") ? u : "#"; }
+  function friendlyErr(err, fallback = "Unable to complete this request right now. Please try again shortly.") {
+    const raw = (err && err.message) ? String(err.message) : String(err || "");
+    if (currentUser && currentUser.is_admin) return raw || fallback;
+    if (!raw || /groq|gemini|cloudflare|openrouter|upstash|serper|scrapecreators|google sheet|twikit|http\s*\d{3}|\{\s*"error"|unavailable/i.test(raw)) {
+      return fallback;
+    }
+    return raw;
+  }
   function showToast(msg, tone = "sky") {
     const el = $("toast");
     el.textContent = msg;
@@ -1868,6 +1942,8 @@
       $("xBadge").classList.remove("hidden");
       $("sourceHealthCard").classList.remove("hidden");
       if ($("addDivBtn")) $("addDivBtn").classList.remove("hidden");
+      if ($("divLeaderAdminBtns")) $("divLeaderAdminBtns").classList.remove("hidden");
+      if ($("graphSheetSyncBtn")) $("graphSheetSyncBtn").textContent = "☁ Sheet";
       if ($("admTabAiFix")) $("admTabAiFix").classList.toggle("hidden", !user.is_super_admin);
       if (xPool) renderAdminXPool(xPool);
     } else {
@@ -1877,6 +1953,8 @@
       $("connBox").classList.add("hidden");
       $("sourceHealthCard").classList.add("hidden");
       if ($("addDivBtn")) $("addDivBtn").classList.add("hidden");
+      if ($("divLeaderAdminBtns")) $("divLeaderAdminBtns").classList.add("hidden");
+      if ($("graphSheetSyncBtn")) $("graphSheetSyncBtn").textContent = "↻ Sync";
       if ($("admTabAiFix")) $("admTabAiFix").classList.add("hidden");
     }
     loadSocialHeatmap(false, false);
@@ -2777,7 +2855,7 @@ Note: Sign in directly using your Login ID and Password.`;
       const engStr = (data.engines_used && data.engines_used.length) ? (" · Engine: " + data.engines_used.join(" + ")) : "";
       const hintStr = data.setup_hint ? (" · ⚠ " + data.setup_hint) : "";
       const dropStr = data.filtered_old > 0 ? ` (${data.filtered_old} outdated/undated filtered out)` : "";
-      const liveTip = (win === "24h" && fbSearchState.count < 10) ? " · Note: Google indexes public FB posts with a delay — click FB ↗ & use 1-Click Bulk Sync in the Chrome Extension for 100% live posts" : "";
+      const liveTip = (currentUser && currentUser.is_admin && win === "24h" && fbSearchState.count < 10) ? " · Tip: Click FB ↗ & use 1-Click Bulk Sync in the Chrome Extension for instant live posts" : "";
       txt.textContent = `FB Search "${data.query}" (${scope.toUpperCase()} · ${win}): ${fbSearchState.count} verified post(s)${dropStr}${engStr}${hintStr}${liveTip}`;
       bar.classList.remove("hidden");
       feedSig = "";
@@ -2786,7 +2864,7 @@ Note: Sign in directly using your Login ID and Password.`;
         showToast(`Found ${fbSearchState.count} verified Facebook post(s) for "${q}".`, fbSearchState.count > 0 ? "emerald" : "sky");
       }
     } catch (err) {
-      showToast("FB Search error: " + err.message, "amber");
+      showToast(friendlyErr(err, "Unable to complete Facebook search right now. Please try again."), "amber");
     } finally {
       btn.disabled = false; btn.textContent = "🔎 Search FB";
     }
@@ -2971,7 +3049,7 @@ Note: Sign in directly using your Login ID and Password.`;
       $("cgMeta").classList.remove("hidden");
       lastHourlySig = ""; lastDonutSig = "";
       renderCharts(latestPayload);
-    } catch (e) { showToast("Custom graph error: " + e.message, "amber"); }
+    } catch (e) { showToast(friendlyErr(e, "Unable to update graph right now. Please try again."), "amber"); }
   }
   function resetCustomGraph() {
     customGraphState = null; $("cgQuery").value = "";
@@ -2998,7 +3076,7 @@ Note: Sign in directly using your Login ID and Password.`;
         $("cgMeta").textContent = `Custom Graph: "${q || ldr}" (${src}) · ${res.matched} posts (+${res.totals.positive} / -${res.totals.negative} / ○${res.totals.neutral})`;
         lastHourlySig = ""; lastDonutSig = "";
         renderCharts(latestPayload);
-        showToast(`Graph synced with Google Sheet (${res.matched} matching posts).`, "emerald");
+        showToast(`Graph synced with latest archive (${res.matched} matching posts).`, "emerald");
       } else {
         const divParam = selectedDivision ? `&division=${encodeURIComponent(selectedDivision)}` : "";
       const res = await api(`/api/graph-drilldown?date=${encodeURIComponent(dt)}&hour=-1&source=${encodeURIComponent(src)}${divParam}&refresh_sheet=true&limit=20`);
@@ -3023,12 +3101,12 @@ Note: Sign in directly using your Login ID and Password.`;
           lastHourlySig = ""; lastDonutSig = "";
           renderCharts(latestPayload);
         }
-        showToast(`Graph updated from Google Sheet: ${res.total_in_day || 0} total posts (${res.total_x_in_day || 0} X).`, "emerald");
+        showToast(`Graph updated: ${res.total_in_day || 0} total posts (${res.total_x_in_day || 0} X).`, "emerald");
       }
     } catch (e) {
-      showToast("Sheet sync error: " + e.message, "amber");
+      showToast(friendlyErr(e, "Sync is temporarily busy. Please try again shortly."), "amber");
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = "☁ Sheet"; }
+      if (btn) { btn.disabled = false; btn.textContent = (currentUser && currentUser.is_admin) ? "☁ Sheet" : "↻ Sync"; }
     }
   }
   function _populateDrillHours() {
@@ -3059,8 +3137,8 @@ Note: Sign in directly using your Login ID and Password.`;
     const dt = selectedDate || (latestPayload && latestPayload.active_date) || "";
     const { source, q, leader } = graphDrillState;
     $("gdTitle").textContent = `📊 ${hour >= 0 ? String(hour).padStart(2, "0") + ":00 IST" : "Full Day"} · ${sentiment ? sentiment.toUpperCase() : "ALL"}${q ? ` · "${q}"` : ""}`;
-    $("gdSub").textContent = "Fetching live data from Google Sheet & Memory...";
-    $("gdList").innerHTML = '<div class="col-span-full py-10 text-center text-xs text-slate-400">Loading matching posts from Google Sheet...</div>';
+    $("gdSub").textContent = "Loading matching live & historical records...";
+    $("gdList").innerHTML = '<div class="col-span-full py-10 text-center text-xs text-slate-400">Loading matching posts...</div>';
     try {
       const divParam = selectedDivision ? `&division=${encodeURIComponent(selectedDivision)}` : "";
       const url = `/api/graph-drilldown?date=${encodeURIComponent(dt)}&hour=${hour}&sentiment=${encodeURIComponent(sentiment)}&source=${encodeURIComponent(source)}&q=${encodeURIComponent(q)}&leader=${encodeURIComponent(leader)}${divParam}&refresh_sheet=${refreshSheet}&limit=300`;
@@ -3081,7 +3159,7 @@ Note: Sign in directly using your Login ID and Password.`;
         renderCharts(latestPayload);
       }
       const st = res.slot_totals || { positive: 0, negative: 0, neutral: 0 };
-      const sheetLbl = res.sheet_linked ? `Google Sheet synced (${res.sheet_rows_fetched || 0} sheet rows)` : "Live Memory";
+      const sheetLbl = (currentUser && currentUser.is_admin && res.sheet_linked) ? `Google Sheet synced (${res.sheet_rows_fetched || 0} rows)` : "Live & Archive";
       $("gdSub").textContent = `${res.date} · ${res.hour_label} · ${res.total_matched} matching post(s) · Day Total: ${res.total_in_day} (${res.total_x_in_day} X) · ${sheetLbl}`;
       $("gdCountsBar").innerHTML = `<div class="flex items-center gap-2 font-bold">
           <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">+${st.positive} Positive</span>
@@ -3271,6 +3349,23 @@ Password: ${aObj.password}`;
         selectDivision(v);
         break;
       }
+      case "divldrfilter": {
+        selectedHandle = (selectedHandle === v ? null : v);
+        selectedAccount = null;
+        renderDivisionLeadersBar();
+        feedSig = "";
+        renderRadars();
+        renderFeed();
+        break;
+      }
+      case "divldrdel": {
+        removeDivisionLeader(v);
+        break;
+      }
+      case "adminhide": {
+        adminHidePost(v);
+        break;
+      }
       case "aiapplysent": {
         applyAiSentiment(el.dataset.id, v, el);
         break;
@@ -3344,7 +3439,7 @@ Password: ${aObj.password}`;
     }
     $("chartTitle").textContent = title;
     const gTot = (cd.positive || []).reduce((a, b) => a + b, 0) + (cd.negative || []).reduce((a, b) => a + b, 0) + (cd.neutral || []).reduce((a, b) => a + b, 0);
-    const sheetTag = (data.stats && data.stats.sheet_linked) ? " · Google Sheet linked" : "";
+    const sheetTag = (currentUser && currentUser.is_admin && data.stats && data.stats.sheet_linked) ? " · Google Sheet linked" : "";
     $("graphXCount").textContent = `Graph: ${gTot} posts (${data.stats.x_today_count || 0} X)${sheetTag}`;
     $("donutTitle").textContent = dTitle;
 
@@ -3728,8 +3823,11 @@ Password: ${aObj.password}`;
   }
 
   function showView(name) {
-    ["feed", "accountsView", "handlesView", "leadersView", "topNewsView", "hotTopicsView", "trendingView", "watchlistView", "liveTvWall"].forEach(id => $(id).classList.toggle("hidden", id !== name));
-    if (name !== "feed") {
+    ["feed", "divisionSplitView", "accountsView", "handlesView", "leadersView", "topNewsView", "hotTopicsView", "trendingView", "watchlistView", "liveTvWall"].forEach(id => {
+      const el = $(id);
+      if (el) el.classList.toggle("hidden", id !== name);
+    });
+    if (name !== "feed" && name !== "divisionSplitView") {
       $("searchHandlesBox").classList.add("hidden");
       $("socialFilterBar").classList.add("hidden");
       $("feedLoadMoreWrap").classList.add("hidden");
@@ -3987,7 +4085,7 @@ Password: ${aObj.password}`;
         renderWatchFeed(data, new Set(newTweets.map(x => x.id)));
       }
     } catch (e) {
-      if (!silentBg && currentSource === "WATCHLIST") $("watchStatusText").textContent = "Error: " + e.message;
+      if (!silentBg && currentSource === "WATCHLIST") $("watchStatusText").textContent = friendlyErr(e, "Temporarily unable to refresh watchlist.");
     }
   }
   function renderWatchFeed(data, newIdSet = new Set()) {
@@ -4035,7 +4133,7 @@ Password: ${aObj.password}`;
               ${rBtn("positive", "+Pos", "bg-emerald-500 border-emerald-300 text-slate-950 font-extrabold shadow-sm shadow-emerald-500/40")}
               ${rBtn("negative", "-Neg", "bg-red-500 border-red-300 text-white font-extrabold shadow-sm shadow-red-500/40")}
               ${rBtn("neutral", "○Neu", "bg-slate-400 border-slate-200 text-slate-950 font-extrabold shadow-sm")}
-              <button data-act="askai" data-id="${esc(it.id)}" title="Ask Groq AI about this tweet" class="ml-1 px-2 py-0.5 rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/60 text-violet-100 text-[9px] font-extrabold transition">✨ Ask AI</button>
+              <button data-act="askai" data-id="${esc(it.id)}" title="Get AI intelligence &amp; sentiment check for this post" class="ml-1 px-2 py-0.5 rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/60 text-violet-100 text-[9px] font-extrabold transition">✨ Ask AI</button>
             </div>
             <span class="text-slate-500">${esc(it.date_label)} ${esc(it.time_str)}</span>
           </div>
@@ -4242,40 +4340,42 @@ Password: ${aObj.password}`;
     lastFilteredItems = filtered;
     $("postCount").textContent = filtered.length + " posts";
 
-    const sig = currentSource + ":" + socialSubFilter + ":" + (fbSearchState ? fbSearchState.query + ":" + fbSearchState.scope + ":" + fbSearchState.window : "") + "|" + filtered.map(i => i.id + ":" + i.sentiment).join(",") + "|" + (allKeywordsActive ? "ALLKW" : (activeKeywordFilter || "")) + "|" + (selectedHandle || "") + "|" + (selectedAccount || "") + "|" + (selectedLeaderId || "") + "|" + selectedDate + "|" + q;
+    const useDivSplit = Boolean(selectedDivision && divisionLayout === "split" && (currentSource === "SEARCH" || currentSource === "ALL"));
+    const sig = currentSource + ":" + socialSubFilter + ":" + (useDivSplit ? ("DSPLIT:" + (divisionKeyLeadersOnly ? "KEY" : "ALL")) : "GRID") + ":" + (fbSearchState ? fbSearchState.query + ":" + fbSearchState.scope + ":" + fbSearchState.window : "") + "|" + filtered.map(i => i.id + ":" + i.sentiment).join(",") + "|" + (allKeywordsActive ? "ALLKW" : (activeKeywordFilter || "")) + "|" + (selectedHandle || "") + "|" + (selectedAccount || "") + "|" + (selectedLeaderId || "") + "|" + selectedDate + "|" + q;
     if (sig === feedSig && newIdSet.size === 0) return;
     feedSig = sig;
 
-    if (!filtered.length) { container.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-sm">No posts match the current date and filter selection.</div>'; return; }
-
-    container.innerHTML = filtered.map(it => {
+    const isAdmUser = Boolean(currentUser && currentUser.is_admin);
+    const renderPostCardHtml = it => {
       const isNew = newIdSet.has(it.id);
       const sent = it.sentiment === "negative" ? '<span class="px-2 py-0.5 rounded bg-red-600 text-white font-bold">NEGATIVE</span>'
         : it.sentiment === "positive" ? '<span class="px-2 py-0.5 rounded bg-emerald-600/90 text-white font-bold">POSITIVE</span>'
         : '<span class="px-2 py-0.5 rounded bg-slate-700 text-slate-200 font-bold">NEUTRAL</span>';
       const nb = isNew ? '<span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold animate-pulse">NEW</span>' : "";
+      const keyLdrTag = it.is_division_leader_tweet ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/55 text-amber-200 font-extrabold">👑 KEY LEADER</span>' : "";
       const border = it.sentiment === "negative" ? (it.user_corrected ? "border-red-400 ring-1 ring-red-500/45 bg-red-950/25" : "border-red-500/55") : it.sentiment === "positive" ? (it.user_corrected ? "border-emerald-400 ring-1 ring-emerald-500/45 bg-emerald-950/25" : "border-emerald-500/50") : (it.user_corrected ? "border-slate-400 ring-1 ring-slate-400/40" : "border-slate-800");
       const eng = (it.source === "X" || it.source === "FACEBOOK" || it.source === "INSTAGRAM") ? `❤ ${it.likes} &nbsp; 🔁 ${it.retweets}` : esc(it.department);
       const del = it.manual ? `<button data-act="delmanual" data-val="${esc(it.id)}" class="ml-2 text-slate-500 hover:text-red-400" title="Remove">🗑</button>` : "";
+      const admHide = isAdmUser ? `<button data-act="adminhide" data-val="${esc(it.id)}" title="Admin: Remove irrelevant or wrong post from feed" class="ml-1.5 px-1.5 py-0.5 rounded bg-red-950/60 hover:bg-red-600/40 border border-red-500/40 text-red-300 text-[9px] font-bold">✕ Remove</button>` : "";
       const trainTag = it.user_corrected ? (it.flagged_conflict ? '<span class="text-[9px] text-amber-300 font-bold">⚠ Override</span>' : '<span class="text-[9px] text-violet-300 font-bold">🧠 Learned</span>') : "";
       const fbBadge = it.is_ad
         ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-amber-200 font-extrabold">💰 AD${it.ad_spend ? " · " + esc(it.ad_spend) : ""}</span>`
         : (it.fb_kind === "clipped" ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-bold">📌 Clipped${it.clipped_by ? " (" + esc(it.clipped_by.split(" ")[0]) + ")" : ""}</span>`
         : (it.fb_kind === "reels_api" ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 font-bold">🎬 FB Reels</span>'
-        : (it.fb_kind === "serper" ? (it.fb_sub === "group" ? '<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 font-bold">👥 FB Group</span>' : (it.fb_sub === "reel" ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 font-bold">🎬 FB Video</span>' : '<span class="px-1.5 py-0.5 rounded bg-blue-500/20 border border-blue-400/40 text-blue-200 font-bold">🔎 FB Search</span>')) : "")));
+        : (it.fb_kind === "serper" ? (it.fb_sub === "group" ? '<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 font-bold">👥 FB Group</span>' : (it.fb_sub === "reel" ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 font-bold">🎬 FB Video</span>' : '<span class="px-1.5 py-0.5 rounded bg-blue-500/20 border border-blue-400/40 text-blue-200 font-bold">🔎 FB Post</span>')) : "")));
       const adExtra = it.is_ad && (it.ad_byline || it.ad_impressions)
         ? `<div class="text-[10px] text-amber-200/90 bg-amber-950/35 border border-amber-500/30 rounded-lg px-2 py-1 mb-2">${it.ad_byline ? "Paid by: <b>" + esc(it.ad_byline) + "</b>" : ""}${it.ad_byline && it.ad_impressions ? " · " : ""}${it.ad_impressions ? "Reach: <b>" + esc(it.ad_impressions) + "</b>" : ""}</div>` : "";
       const openMeta = `[${it.source}] ${it.author} | ${it.url}`;
 
       const rBtn = (mode, label, activeCls) => {
         const isOn = it.sentiment === mode;
-        return `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" title="Suggest sentiment to AI: ${mode}" class="px-2 py-0.5 rounded text-[9px] font-bold border transition active:scale-95 ${isOn ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500"}">${isOn ? "✓ " + label : label}</button>`;
+        return `<button data-act="reclass" data-id="${esc(it.id)}" data-val="${mode}" title="Suggest sentiment: ${mode}" class="px-2 py-0.5 rounded text-[9px] font-bold border transition active:scale-95 ${isOn ? activeCls : "bg-slate-900 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500"}">${isOn ? "✓ " + label : label}</button>`;
       };
 
-      return `<article data-card-id="${esc(it.id)}" class="glass rounded-xl p-4 border ${border} hover:border-sky-500/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
+      return `<article data-card-id="${esc(it.id)}" class="glass rounded-xl p-3.5 border ${border} hover:border-sky-500/60 transition flex flex-col justify-between ${isNew ? "new-flash" : ""}">
         <div>
           <div class="flex items-center justify-between gap-2 text-[10px] mb-2">
-            <div class="flex items-center gap-1 flex-wrap">${srcBadge(it)} ${fbBadge} ${sent} ${nb} ${trainTag}<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">${esc(it.district)}</span></div>
+            <div class="flex items-center gap-1 flex-wrap">${srcBadge(it)} ${keyLdrTag} ${fbBadge} ${sent} ${nb} ${trainTag}<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">${esc(it.district)}</span></div>
             <span class="text-emerald-300 font-semibold whitespace-nowrap">${timeLabel(it)}</span>
           </div>
           <p class="text-xs font-semibold text-sky-300 mb-1 cursor-pointer hover:underline" data-act="${it.source === "X" ? "handle" : "account"}" data-val="${esc(it.source === "X" ? (it.handle || it.author) : it.author)}">${esc(it.author)}</p>
@@ -4283,22 +4383,57 @@ Password: ${aObj.password}`;
         </div>
         <div class="space-y-1.5 pt-2 border-t border-slate-800/80">
           <div class="flex items-center justify-between gap-2 text-[10px]">
-            <div class="flex items-center gap-1">
+            <div class="flex items-center gap-1 flex-wrap">
               <span class="text-slate-500 mr-0.5">Suggest:</span>
               ${rBtn("positive", "+Pos", "bg-emerald-500 border-emerald-300 text-slate-950 font-extrabold shadow-sm shadow-emerald-500/40")}
               ${rBtn("negative", "-Neg", "bg-red-500 border-red-300 text-white font-extrabold shadow-sm shadow-red-500/40")}
               ${rBtn("neutral", "○Neu", "bg-slate-400 border-slate-200 text-slate-950 font-extrabold shadow-sm")}
-              <button data-act="askai" data-id="${esc(it.id)}" title="Gather deeper info & AI sentiment verification using Groq AI" class="ml-1 px-2 py-0.5 rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/60 text-violet-100 text-[9px] font-extrabold transition">✨ Ask AI</button>
+              <button data-act="askai" data-id="${esc(it.id)}" title="Get deeper background &amp; AI sentiment check" class="ml-1 px-2 py-0.5 rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/60 text-violet-100 text-[9px] font-extrabold transition">✨ Ask AI</button>
             </div>
-            <span class="text-slate-500 truncate max-w-[145px]" title="${esc(it.sentiment_reason || "")}">${it.confidence || 0}% · ${esc(it.sentiment_reason || "")}</span>
+            <span class="text-slate-500 truncate max-w-[140px]" title="${esc(it.sentiment_reason || "")}">${it.confidence || 0}% · ${esc(it.sentiment_reason || "")}</span>
           </div>
           <div class="flex items-center justify-between text-[11px] text-slate-400">
-            <span>${eng} · ${footerDateStr(it)}${del}</span>
+            <span>${eng} · ${footerDateStr(it)}${del}${admHide}</span>
             ${it.url ? `<a data-open-meta="${esc(openMeta)}" href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-semibold">Open ↗</a>` : ""}
           </div>
         </div>
       </article>`;
-    }).join("");
+    };
+
+    if (useDivSplit) {
+      showView("divisionSplitView");
+      const allDivX = filtered.filter(i => i.source === "X");
+      const keyLeaderX = allDivX.filter(i => i.is_division_leader_tweet);
+      const xShown = (divisionKeyLeadersOnly && !selectedHandle) ? (keyLeaderX.length ? keyLeaderX : []) : allDivX;
+      const newsShown = filtered.filter(i => i.source !== "X");
+
+      $("divSplitXCount").textContent = xShown.length;
+      $("divSplitXSub").textContent = divisionKeyLeadersOnly
+        ? `Key Leaders Only (${keyLeaderX.length} leader / ${allDivX.length} total quality X)`
+        : `All Quality Division X (${allDivX.length})`;
+      $("divSplitNewsCount").textContent = newsShown.length;
+      $("postCount").textContent = `${xShown.length} X · ${newsShown.length} News`;
+
+      $("divSplitXList").innerHTML = xShown.length
+        ? xShown.map(renderPostCardHtml).join("")
+        : (allDivX.length > 0 && divisionKeyLeadersOnly
+            ? `<div class="glass rounded-xl p-6 text-center space-y-2 text-xs text-slate-300">
+                <div>No recent tweets from the listed ${esc(selectedDivision)} Division Key Leaders yet.</div>
+                <div class="text-[11px] text-slate-400">${allDivX.length} quality ${esc(selectedDivision)} Division X post(s) are available.</div>
+                <button type="button" onclick="toggleDivisionKeyLeadersOnly()" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs">Show All Quality ${esc(selectedDivision)} Tweets (${allDivX.length})</button>
+              </div>`
+            : `<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">No high-signal X tweets matched for ${esc(selectedDivision)} Division right now. Click <b>Scan Now</b> to refresh.</div>`);
+
+      $("divSplitNewsList").innerHTML = newsShown.length
+        ? newsShown.map(renderPostCardHtml).join("")
+        : `<div class="glass rounded-xl p-8 text-center text-xs text-slate-400">No news or media updates matched for ${esc(selectedDivision)} Division for the current filter.</div>`;
+
+      updateFeedPaginationUI();
+      return;
+    }
+
+    if (!filtered.length) { container.innerHTML = '<div class="col-span-full text-center py-12 text-slate-400 text-sm">No posts match the current date and filter selection.</div>'; return; }
+    container.innerHTML = filtered.map(renderPostCardHtml).join("");
     updateFeedPaginationUI();
   }
   function updateFeedPaginationUI() {
@@ -4513,6 +4648,7 @@ Password: ${aObj.password}`;
     $("langSplit").textContent = `HI ${s.hindi_count} | EN ${s.english_count}`;
     if (data.learning) $("brainBtn").textContent = `🧠 AI Brain (${data.learning.tokens})`;
     if (data.divisions) syncDivisionDropdown(data.divisions);
+    if (Array.isArray(data.division_leaders)) { divisionLeaders = data.division_leaders; renderDivisionLeadersBar(); }
     if (data.ai_quota) updateAiQuotaUI(data.ai_quota);
     loadSocialHeatmap(false, false);
 
@@ -4634,6 +4770,107 @@ Password: ${aObj.password}`;
       selectDivision(r.name);
     } catch (e) { showToast("Add division fail: " + e.message, "amber"); }
   }
+  function setDivisionLayout(mode) {
+    divisionLayout = (mode === "combined") ? "combined" : "split";
+    const isS = divisionLayout === "split";
+    if ($("divViewSplitBtn")) $("divViewSplitBtn").className = isS ? "px-2 py-1 rounded-md bg-sky-600 text-white font-bold" : "px-2 py-1 rounded-md text-slate-300 font-semibold";
+    if ($("divViewAllBtn")) $("divViewAllBtn").className = !isS ? "px-2 py-1 rounded-md bg-sky-600 text-white font-bold" : "px-2 py-1 rounded-md text-slate-300 font-semibold";
+    feedSig = "";
+    renderFeed();
+  }
+  function toggleDivisionKeyLeadersOnly() {
+    divisionKeyLeadersOnly = !divisionKeyLeadersOnly;
+    const btn = $("divKeyLeadersToggleBtn");
+    if (btn) {
+      btn.textContent = divisionKeyLeadersOnly ? "👑 Key Leaders X: ON" : "🌐 All Quality Division X";
+      btn.className = divisionKeyLeadersOnly
+        ? "px-2.5 py-1 rounded-lg bg-emerald-600/25 border border-emerald-400/55 text-emerald-200 text-[10px] font-bold"
+        : "px-2.5 py-1 rounded-lg bg-slate-800 border border-sky-500/45 text-sky-200 text-[10px] font-bold";
+    }
+    feedSig = "";
+    renderFeed();
+  }
+  function renderDivisionLeadersBar() {
+    const box = $("divLeadersChips");
+    if (!box) return;
+    if (!selectedDivision) { box.innerHTML = ""; return; }
+    const isAdm = Boolean(currentUser && currentUser.is_admin);
+    if ($("divLeaderAdminBtns")) $("divLeaderAdminBtns").classList.toggle("hidden", !isAdm);
+    const list = divisionLeaders || [];
+    if (!list.length) {
+      box.innerHTML = '<span class="text-[11px] text-slate-400">No key leader handles configured for this division yet.</span>';
+      return;
+    }
+    box.innerHTML = list.map(ld => {
+      const hVal = ld.handle || ("@" + ld.handle_key);
+      const isSel = selectedHandle && selectedHandle.toLowerCase() === hVal.toLowerCase();
+      const pCls = PARTY_BADGES[ld.party] || "bg-slate-800 text-slate-300 border-slate-600";
+      const remBtn = isAdm
+        ? `<button type="button" data-act="divldrdel" data-val="${esc(ld.handle_key || hVal)}" title="Admin: Remove wrong leader handle" class="ml-1 text-red-300 hover:text-white font-extrabold text-[10px]">✕</button>`
+        : "";
+      const cntTxt = ld.tweets > 0 ? `<span class="text-white font-extrabold">${ld.tweets}</span>` : `<span class="text-slate-500">0</span>`;
+      return `<span class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] border transition ${isSel ? "ring-2 ring-sky-400 bg-sky-500/25 border-sky-400 text-white" : "bg-slate-900/95 border-slate-700 text-slate-200 hover:border-sky-400"}">
+        <button type="button" data-act="divldrfilter" data-val="${esc(hVal)}" title="${esc(ld.role || "")}" class="inline-flex items-center gap-1 text-left">
+          <span class="px-1 rounded border text-[8px] font-bold ${pCls}">${esc(ld.party || "LDR")}</span>
+          <b class="text-slate-100">${esc(ld.name)}</b>
+          <span class="text-sky-400">${esc(hVal)}</span>
+          ${cntTxt}
+          ${ld.positive ? `<span class="text-emerald-400 font-bold">+${ld.positive}</span>` : ""}
+          ${ld.negative ? `<span class="text-red-400 font-bold">-${ld.negative}</span>` : ""}
+        </button>${remBtn}
+      </span>`;
+    }).join("");
+  }
+  async function promptAddDivisionLeader() {
+    if (!currentUser || !currentUser.is_admin || !selectedDivision) return;
+    const name = prompt(`Add Key Leader to ${selectedDivision} Division — Full Name:`);
+    if (!name || name.trim().length < 2) return;
+    const handle = prompt(`Enter X (Twitter) @handle for ${name.trim()} (e.g. @ombirlakota):`);
+    if (!handle || handle.trim().length < 2) return;
+    const party = prompt("Party (BJP / INC / RLP / BAP / IND):", "BJP") || "BJP";
+    const role = prompt("Role / Constituency (e.g. MP Kota, Cabinet Minister):", "Key Leader") || "Key Leader";
+    try {
+      await api("/api/admin/division-leaders", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ division: selectedDivision, name: name.trim(), handle: handle.trim(), party: party.trim(), role: role.trim() })
+      });
+      showToast(`Added ${name.trim()} (${handle.trim()}) to ${selectedDivision} Division!`, "emerald");
+      fetchFeed(true, false);
+    } catch (e) { showToast(friendlyErr(e, "Could not add leader right now."), "amber"); }
+  }
+  async function removeDivisionLeader(handleKey) {
+    if (!currentUser || !currentUser.is_admin || !selectedDivision) return;
+    if (!confirm(`Remove @${handleKey} from ${selectedDivision} Division Key Leaders?`)) return;
+    try {
+      await api(`/api/admin/division-leaders/${encodeURIComponent(selectedDivision)}/${encodeURIComponent(handleKey)}`, { method: "DELETE" });
+      if (selectedHandle && selectedHandle.toLowerCase() === ("@" + handleKey.toLowerCase())) selectedHandle = null;
+      showToast(`Removed @${handleKey} from ${selectedDivision} Division.`, "sky");
+      fetchFeed(true, false);
+    } catch (e) { showToast(friendlyErr(e, "Could not remove leader."), "amber"); }
+  }
+  async function resetDivisionLeadersToDefault() {
+    if (!currentUser || !currentUser.is_admin || !selectedDivision) return;
+    if (!confirm(`Reset ${selectedDivision} Division Key Leaders back to defaults?`)) return;
+    try {
+      await api(`/api/admin/division-leaders/reset?division=${encodeURIComponent(selectedDivision)}`, { method: "POST" });
+      showToast(`${selectedDivision} Division leaders reset to defaults.`, "emerald");
+      fetchFeed(true, false);
+    } catch (e) { showToast(friendlyErr(e, "Reset failed."), "amber"); }
+  }
+  async function adminHidePost(itemId) {
+    if (!currentUser || !currentUser.is_admin || !itemId) return;
+    if (!confirm("Remove this post from the dashboard feed for all users?")) return;
+    try {
+      await api("/api/admin/items/hide", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ item_id: itemId, reason: "Admin removed irrelevant/wrong post" })
+      });
+      allItems = allItems.filter(x => x.id !== itemId);
+      feedSig = "";
+      renderFeed();
+      showToast("Post removed from dashboard.", "emerald");
+    } catch (e) { showToast(friendlyErr(e, "Could not remove post."), "amber"); }
+  }
   function runDivisionAiBrief() {
     if (!selectedDivision) return showToast("Select a Rajasthan Division first.", "amber");
     openAiSearchModal(`${selectedDivision} Division key issues, leader buzz & public sentiment`, true);
@@ -4659,9 +4896,9 @@ Password: ${aObj.password}`;
       heatmapData = data;
       if (data.quota) updateAiQuotaUI(data.quota);
       renderSocialHeatmap(data);
-      if (useAi) showToast(`AI Heatmap ready (${data.provider || "Groq AI"})!`, "emerald");
+      if (useAi) showToast(data.ai_fallback ? "Buzz Heatmap refreshed from live archive." : `AI Heatmap ready (${data.provider || "CIU Intelligence"})!`, "emerald");
     } catch (e) {
-      if (useAi) showToast("AI Heatmap error: " + e.message, "amber");
+      if (useAi) showToast(friendlyErr(e, "Buzz analysis is temporarily busy. Showing live heatmap instead."), "amber");
     } finally {
       if (useAi && btn) { btn.disabled = false; btn.textContent = "✨ AI Analyze"; }
     }
@@ -4673,7 +4910,7 @@ Password: ${aObj.password}`;
     if (hl) {
       hl.textContent = data.ai_headline
         ? `🤖 ${data.ai_headline} (${data.scanned || 0} posts · ${data.updated_at || ""})`
-        : `Live Buzz Heatmap across ${data.scanned || 0} posts (${data.division ? data.division + " Division" : "All Rajasthan"}) · Click '✨ AI Analyze' for Groq AI deep summary.`;
+        : `Live Buzz Heatmap across ${data.scanned || 0} posts (${data.division ? data.division + " Division" : "All Rajasthan"}) · Click '✨ AI Analyze' for deep intelligence summary.`;
     }
     const tiles = data.tiles || [];
     if (!tiles.length) {
@@ -4721,53 +4958,59 @@ Password: ${aObj.password}`;
     }
   }
 
-  // ---------- GROQ AI UNIVERSAL SEARCH & PER-CARD ASK AI ----------
+  // ---------- INTELLIGENCE SEARCH & PER-CARD ASK AI (ZERO-FAILURE + PRIVACY-SAFE) ----------
   function openAiSearchModal(prefillQ = "", autoRun = false) {
     if (!currentUser) return;
     activeAiCardCtx = null;
-    $("aiModalTitle").textContent = selectedDivision ? `✨ Groq AI Search — ${selectedDivision} Division` : "✨ Groq AI Universal Search (Live + Google Sheet)";
-    $("aiModalSub").textContent = `Searches Live Feed (X, News, Papers, YT, FB) + Upstash + Google Sheet Archive${selectedDivision ? " inside " + selectedDivision + " Division" : ""}.`;
+    $("aiModalTitle").textContent = selectedDivision ? `✨ Intelligence Search — ${selectedDivision} Division` : "✨ CIU Watch Intelligence Search";
+    $("aiModalSub").textContent = `Searches live updates & historical intelligence archive${selectedDivision ? " inside " + selectedDivision + " Division" : ""}.`;
     $("aiSearchForm").classList.remove("hidden");
     $("aiFollowupForm").classList.add("hidden");
     $("aiModal").classList.remove("hidden");
     if (prefillQ) $("aiSearchInput").value = prefillQ;
     if (autoRun || (prefillQ && prefillQ.trim().length >= 2)) {
-      runAiUniversalSearch();
+      runAiUniversalSearch(null, false);
     } else {
-      $("aiModalBody").innerHTML = '<div class="py-10 text-center text-slate-400">Type any topic, leader, scheme, or incident above and click <b class="text-violet-300">✨ Analyze with AI</b>. Groq AI will pull Live + old Google Sheet news/tweets together and give a structured summary.</div>';
+      $("aiModalBody").innerHTML = '<div class="py-10 text-center text-slate-400">Type any topic, district, leader, scheme, or incident above and click <b class="text-violet-300">✨ Analyze with AI</b> — or click <b class="text-sky-300">🔎 Archive Only</b> for instant historical search without using AI credits.</div>';
       setTimeout(() => $("aiSearchInput").focus(), 50);
     }
   }
-  async function runAiUniversalSearch(e) {
+  async function runAiUniversalSearch(e, codeOnly = false) {
     if (e && e.preventDefault) e.preventDefault();
     const q = ($("aiSearchInput").value || "").trim();
-    if (q.length < 2 && !selectedDivision) return showToast("Enter at least 2 characters to search with AI.", "amber");
-    const btn = $("aiSearchGoBtn");
-    btn.disabled = true; btn.textContent = "⏳ Searching...";
-    $("aiModalBody").innerHTML = '<div class="py-12 text-center text-violet-300 font-semibold animate-pulse">✨ Groq AI is scanning Live Feed + Google Sheet Archive & verifying sentiments...</div>';
+    if (q.length < 2 && !selectedDivision) return showToast("Please enter at least 2 characters or select a Division.", "amber");
+    const btn = $("aiSearchGoBtn"), cBtn = $("aiSearchCodeBtn");
+    btn.disabled = true; btn.textContent = codeOnly ? "✨ Analyze with AI" : "⏳ Analyzing...";
+    if (cBtn) { cBtn.disabled = true; if (codeOnly) cBtn.textContent = "⏳ Fetching..."; }
+    $("aiModalBody").innerHTML = codeOnly
+      ? '<div class="py-12 text-center text-sky-300 font-semibold animate-pulse">🔎 Retrieving matching live &amp; historical archive records...</div>'
+      : '<div class="py-12 text-center text-violet-300 font-semibold animate-pulse">✨ Analyzing live &amp; historical intelligence records...</div>';
     try {
       const res = await api("/api/ai/search", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           q, date: selectedDate || "", division: selectedDivision || "",
-          include_archive: $("aiIncludeSheet").checked, verify_sentiment: true
+          include_archive: $("aiIncludeSheet").checked, verify_sentiment: true, code_only: Boolean(codeOnly)
         })
       });
       if (res.quota) updateAiQuotaUI(res.quota);
+      const isAdm = Boolean(currentUser && currentUser.is_admin);
       const c = res.counts || {};
       const pts = (res.key_points || []).map(p => `<li>• ${esc(p)}</li>`).join("");
       const posH = (res.positive_highlights || []).map(p => `<li class="text-emerald-300">+ ${esc(p)}</li>`).join("");
       const negH = (res.negative_risks || []).map(p => `<li class="text-red-300">- ${esc(p)}</li>`).join("");
       const fixesHtml = (res.sentiment_fixes || []).length
         ? `<div class="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/45 space-y-1.5">
-            <div class="text-[10px] font-extrabold text-amber-300 uppercase">🧠 AI Sentiment Corrections Suggested (Click to Apply &amp; Teach AI Brain):</div>
+            <div class="text-[10px] font-extrabold text-amber-300 uppercase">🧠 Suggested Sentiment Corrections (Click to Apply):</div>
             <div class="flex flex-wrap gap-1.5">${res.sentiment_fixes.map(f => `<button data-act="aiapplysent" data-id="${esc(f.id)}" data-val="${esc(f.sentiment)}" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-amber-500/25 border border-amber-400/50 text-[10px] text-amber-100 font-bold">✓ Set ${esc(String(f.sentiment || "").toUpperCase())} (${esc((f.reason || "").slice(0, 45))})</button>`).join("")}</div>
           </div>` : "";
       const itemsHtml = (res.items || []).map(it => {
         const sent = it.sentiment === "negative" ? '<span class="px-1.5 py-0.5 rounded bg-red-600 text-white font-bold">NEG</span>'
           : it.sentiment === "positive" ? '<span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold">POS</span>'
           : '<span class="px-1.5 py-0.5 rounded bg-slate-700 text-slate-200 font-bold">NEU</span>';
-        const archTag = it._from_archive ? '<span class="px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">📊 SHEET ARCHIVE</span>' : "";
+        const archTag = it._from_archive
+          ? `<span class="px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">${isAdm ? "📊 SHEET ARCHIVE" : "📁 ARCHIVE"}</span>`
+          : "";
         return `<div class="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1">
           <div class="flex items-center justify-between gap-1 text-[10px]">
             <div class="flex items-center gap-1 flex-wrap">${srcBadge(it)} ${sent} ${archTag} <span class="text-amber-300">${esc(it.district || "")}</span></div>
@@ -4776,22 +5019,27 @@ Password: ${aObj.password}`;
           <div class="text-[11px] font-semibold text-sky-300">${esc(it.author || "")}</div>
           <div class="text-xs text-slate-200 break-words">${esc(it.text || "")}</div>
           <div class="flex items-center justify-between text-[10px] pt-1">
-            <button data-act="askai" data-id="${esc(it.id)}" class="text-violet-300 hover:underline font-bold">✨ Deep Ask AI</button>
+            <button data-act="askai" data-id="${esc(it.id)}" class="text-violet-300 hover:underline font-bold">✨ Deep Insight</button>
             ${it.url ? `<a href="${esc(safeUrl(it.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline font-bold">Open ↗</a>` : ""}
           </div>
         </div>`;
-      }).join("") || '<div class="text-slate-500 text-center py-4">No direct posts matched.</div>';
+      }).join("") || '<div class="text-slate-500 text-center py-4">No matching records found.</div>';
 
-      // Merge items into allItems so Ask AI / Apply Sentiment work immediately
       const have = new Set(allItems.map(x => x.id));
       (res.items || []).forEach(it => { if (!have.has(it.id)) { have.add(it.id); allItems.push(it); } });
+
+      const fbNote = res.ai_fallback
+        ? `<div class="text-[10px] text-amber-200/90 bg-amber-950/35 border border-amber-500/35 rounded-lg px-2.5 py-1.5">${isAdm && res.admin_note ? "Admin Tech Note (AI Fallback Used): " + esc(res.admin_note) : "Showing instant intelligence brief from live &amp; historical archive (no AI credits used)."}</div>`
+        : "";
+      const archCountLbl = isAdm ? `${c.archive || 0} Sheet Archive` : `${c.archive || 0} Archived`;
 
       $("aiModalBody").innerHTML = `
         <div class="p-3.5 rounded-xl bg-violet-950/35 border border-violet-500/45 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span class="font-extrabold text-violet-200">🤖 AI Summary · ${esc(res.provider || "Groq AI")}</span>
-            <span class="font-bold text-slate-300">${res.matched_count || 0} Total (${c.x || 0} X · ${c.archive || 0} Sheet Archive · <span class="text-emerald-400">+${c.positive || 0}</span> / <span class="text-red-400">-${c.negative || 0}</span> / ○${c.neutral || 0})</span>
+            <span class="font-extrabold text-violet-200">🤖 Intelligence Brief · ${esc(res.provider || "CIU Intelligence Engine")}</span>
+            <span class="font-bold text-slate-300">${res.matched_count || 0} Total (${c.x || 0} X · ${archCountLbl} · <span class="text-emerald-400">+${c.positive || 0}</span> / <span class="text-red-400">-${c.negative || 0}</span> / ○${c.neutral || 0})</span>
           </div>
+          ${fbNote}
           <p class="text-xs text-slate-100 leading-relaxed">${esc(res.summary || "")}</p>
           ${pts ? `<ul class="space-y-1 text-slate-200 pl-1">${pts}</ul>` : ""}
           ${(posH || negH) ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1"><ul class="space-y-0.5">${posH}</ul><ul class="space-y-0.5">${negH}</ul></div>` : ""}
@@ -4799,13 +5047,17 @@ Password: ${aObj.password}`;
         </div>
         ${fixesHtml}
         <div class="space-y-2">
-          <div class="text-[11px] font-bold text-slate-300 uppercase">Matched Live &amp; Google Sheet Posts (${(res.items || []).length})</div>
+          <div class="text-[11px] font-bold text-slate-300 uppercase">Matched Live &amp; Historical Records (${(res.items || []).length})</div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2">${itemsHtml}</div>
         </div>`;
     } catch (err) {
-      $("aiModalBody").innerHTML = `<div class="p-4 rounded-xl bg-red-950/40 border border-red-500/50 text-red-200 text-xs">⚠ ${esc(err.message)}</div>`;
+      $("aiModalBody").innerHTML = `<div class="p-4 rounded-xl bg-amber-950/35 border border-amber-500/45 text-amber-100 text-xs space-y-2">
+        <div>⚠ ${esc(friendlyErr(err, "Intelligence analysis is temporarily busy. Please try Archive Only search or retry in a moment."))}</div>
+        <button type="button" onclick="runAiUniversalSearch(null, true)" class="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px]">🔎 Fetch Historical Archive Directly</button>
+      </div>`;
     } finally {
       btn.disabled = false; btn.textContent = "✨ Analyze with AI";
+      if (cBtn) { cBtn.disabled = false; cBtn.textContent = "🔎 Archive Only"; }
     }
   }
 
@@ -4815,12 +5067,12 @@ Password: ${aObj.password}`;
     if (!it && !activeAiCardCtx) return showToast("Post data not found.", "amber");
     if (it) activeAiCardCtx = { id: it.id, text: it.text || "", author: it.author || "", source: it.source || "", district: it.district || "" };
     const ctx = activeAiCardCtx;
-    $("aiModalTitle").textContent = `✨ Ask AI — ${ctx.source} (${ctx.author})`;
-    $("aiModalSub").textContent = "Deep context gathered from Live Feed + Google Sheet Archive + AI Brain sentiment check";
+    $("aiModalTitle").textContent = `✨ Deep Insight — ${ctx.source} (${ctx.author})`;
+    $("aiModalSub").textContent = "Background context gathered from live & historical archive + sentiment verification";
     $("aiSearchForm").classList.add("hidden");
     $("aiFollowupForm").classList.remove("hidden");
     $("aiModal").classList.remove("hidden");
-    $("aiModalBody").innerHTML = '<div class="py-12 text-center text-violet-300 font-semibold animate-pulse">✨ Groq AI is gathering deeper info & checking Google Sheet history...</div>';
+    $("aiModalBody").innerHTML = '<div class="py-12 text-center text-violet-300 font-semibold animate-pulse">✨ Gathering deeper background &amp; historical context...</div>';
     try {
       const res = await api("/api/ai/explain", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -4829,6 +5081,7 @@ Password: ${aObj.password}`;
         })
       });
       if (res.quota) updateAiQuotaUI(res.quota);
+      const isAdm = Boolean(currentUser && currentUser.is_admin);
       const vs = (res.verified_sentiment || "neutral").toUpperCase();
       const vsCls = vs === "NEGATIVE" ? "bg-red-600 text-white" : (vs === "POSITIVE" ? "bg-emerald-600 text-white" : "bg-slate-600 text-white");
       const applyBtn = res.sentiment_changed
@@ -4839,30 +5092,32 @@ Password: ${aObj.password}`;
         <div class="flex justify-between text-[10px] text-slate-400"><b>${esc(r.source)} · ${esc(r.author)}</b><span>${esc(r.date_ist)} ${esc(r.time_str)}</span></div>
         <div class="text-slate-200 mt-0.5">${esc(r.text)}</div>
         ${r.url ? `<a href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 text-[10px] hover:underline">Open ↗</a>` : ""}
-      </div>`).join("") || '<div class="text-slate-500 text-[11px]">No older archive posts found on this exact topic.</div>';
+      </div>`).join("") || '<div class="text-slate-500 text-[11px]">No earlier archive posts found on this exact topic.</div>';
+      const admWarn = (isAdm && res.admin_note) ? `<div class="text-[10px] text-amber-300">Admin Note: ${esc(res.admin_note)}</div>` : "";
 
       $("aiModalBody").innerHTML = `
         <div class="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-slate-200 text-xs leading-relaxed">${esc(ctx.text)}</div>
         <div class="p-3.5 rounded-xl bg-violet-950/35 border border-violet-500/45 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <span class="text-[11px] font-bold text-violet-200">AI Verified Sentiment:</span>
+              <span class="text-[11px] font-bold text-violet-200">Verified Sentiment:</span>
               <span class="px-2 py-0.5 rounded font-extrabold text-[10px] ${vsCls}">${vs}</span>
-              <span class="text-[10px] text-slate-400">(${esc(res.provider || "Groq AI")})</span>
+              <span class="text-[10px] text-slate-400">(${esc(res.provider || "CIU Intelligence Engine")})</span>
             </div>
             ${applyBtn}
           </div>
-          ${res.sentiment_reason ? `<div class="text-[11px] text-amber-200"><b>Why:</b> ${esc(res.sentiment_reason)}</div>` : ""}
+          ${admWarn}
+          ${res.sentiment_reason ? `<div class="text-[11px] text-amber-200"><b>Basis:</b> ${esc(res.sentiment_reason)}</div>` : ""}
           <p class="text-xs text-slate-100 leading-relaxed">${esc(res.deep_summary || "")}</p>
           ${facts ? `<ul class="space-y-1 text-slate-200">${facts}</ul>` : ""}
           ${res.recommended_action ? `<div class="p-2 rounded-lg bg-slate-950/80 border border-sky-500/35 text-sky-200"><b>💡 Action:</b> ${esc(res.recommended_action)}</div>` : ""}
         </div>
         <div class="space-y-1.5">
-          <div class="text-[11px] font-bold text-slate-300 uppercase">Related Live &amp; Google Sheet History (${res.related_count || 0})</div>
+          <div class="text-[11px] font-bold text-slate-300 uppercase">Related Live &amp; Historical Archive (${res.related_count || 0})</div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-2">${relHtml}</div>
         </div>`;
     } catch (err) {
-      $("aiModalBody").innerHTML = `<div class="p-4 rounded-xl bg-red-950/40 border border-red-500/50 text-red-200 text-xs">⚠ ${esc(err.message)}</div>`;
+      $("aiModalBody").innerHTML = `<div class="p-4 rounded-xl bg-amber-950/35 border border-amber-500/45 text-amber-100 text-xs">⚠ ${esc(friendlyErr(err, "Unable to complete analysis right now. Please try again in a moment."))}</div>`;
     }
   }
   function runAiCardFollowup(e) {
@@ -4903,19 +5158,59 @@ Password: ${aObj.password}`;
       if (adminTab === "dept") loadAdminDepts();
     } catch (e) { showToast("AI Limit fail: " + e.message, "amber"); }
   }
+  function renderAiProvidersHealth(p) {
+    const badge = $("aiFixProvBadge");
+    if (badge) {
+      const list = [];
+      if (p.groq_ready) list.push(`Groq (${p.groq_keys_count || 1})`);
+      if (p.gemini_ready) list.push(`Gemini (${p.gemini_keys_count || 1})`);
+      if (p.cloudflare_ready) {
+        const modes = (p.cloudflare_auth_modes || []).includes("token") ? "Token" : "GlobalKey";
+        list.push(`Cloudflare (${modes})`);
+      }
+      if (p.openrouter_ready) list.push(`OpenRouter (${p.openrouter_keys_count || 1})`);
+      badge.textContent = list.length ? `● Ready: ${list.join(" · ")}` : "⚠ Add AI keys in Render Env";
+    }
+    const modeTag = $("aiRouterModeTag");
+    if (modeTag) {
+      const fastOrd = (p.provider_order_fast || []).join("→");
+      const smartOrd = (p.provider_order_smart || []).join("→");
+      modeTag.textContent = `Mode: ${p.smart_mode || "failover"} | Fast: ${fastOrd} | Smart: ${smartOrd}`;
+    }
+    const tb = $("aiProvidersTableBody");
+    if (tb) {
+      const rows = p.providers_health || [];
+      const stCls = st => st === "ACTIVE" ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+        : (st === "READY" ? "bg-sky-500/20 text-sky-300 border-sky-500/40"
+        : (st === "COOLDOWN" ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+        : "bg-slate-800 text-slate-400 border-slate-700"));
+      tb.innerHTML = rows.map(r => {
+        const cdTxt = r.cooldown_remaining_s > 0
+          ? `<span class="text-amber-300 font-bold">⏳ ${fmtSec(r.cooldown_remaining_s)}</span> · ${esc(r.cooldown_reason || "")}`
+          : esc(r.last_err || "Healthy");
+        return `<tr class="hover:bg-slate-900/60">
+          <td class="py-1.5 px-2"><div class="font-bold text-slate-100">${esc(r.label)}</div><div class="text-[9px] text-slate-400">${esc(r.auth_info)} · ${esc(r.models)}</div></td>
+          <td class="py-1.5 px-2 text-center"><span class="px-1.5 py-0.5 rounded border text-[9px] font-bold ${stCls(r.status)}">${esc(r.status)}</span></td>
+          <td class="py-1.5 px-2 text-center font-mono"><span class="text-emerald-400 font-bold">${r.calls_ok || 0}</span> / <span class="text-red-400 font-bold">${r.calls_fail || 0}</span> / <span class="text-amber-300">${r.rate_limits || 0}</span></td>
+          <td class="py-1.5 px-2 text-center text-sky-300 font-semibold">${r.avg_latency_ms ? r.avg_latency_ms + "ms" : "—"}</td>
+          <td class="py-1.5 px-2 text-[9px] text-slate-300 max-w-xs break-words">${cdTxt}</td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="5" class="py-2 text-center text-slate-500">No provider telemetry yet.</td></tr>';
+    }
+  }
+  async function resetAdminAiCooldowns() {
+    if (!currentUser || !currentUser.is_super_admin) return;
+    try {
+      const r = await api("/api/admin/ai-reset-cooldowns", { method: "POST" });
+      if (r.providers) renderAiProvidersHealth(r.providers);
+      showToast("All AI provider cooldowns reset! Smart Router will retry all providers.", "emerald");
+    } catch (e) { showToast("AI Reset fail: " + e.message, "amber"); }
+  }
   async function loadSuperAdminAiHealth() {
     if (!currentUser || !currentUser.is_super_admin) return;
     try {
       const d = await api("/api/admin/ai-health");
-      const p = d.providers || {};
-      const badge = $("aiFixProvBadge");
-      if (badge) {
-        const list = [];
-        if (p.groq_ready) list.push(`Groq (${p.groq_keys_count} key)`);
-        if (p.gemini_ready) list.push("Gemini Backup");
-        if (p.openrouter_ready) list.push("OpenRouter");
-        badge.textContent = list.length ? `● Active: ${list.join(" + ")}` : "⚠ Set GROQ_API_KEY in Render";
-      }
+      renderAiProvidersHealth(d.providers || {});
       const errBox = $("aiFixErrorsList");
       if (errBox) {
         const failHtml = (d.failing_sources || []).map(f => `<div class="text-red-300">● <b>${esc(f.name)}</b>: ${esc(f.error)}</div>`);
