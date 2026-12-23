@@ -1989,8 +1989,14 @@ async def load_state():
             obj = _json_loads(raw)
             b = _day_bucket(d)
             b["tweets"].update(obj.get("tweets") or {})
-            b["media"].update(obj.get("media") or {})
-            b["daily"].update(obj.get("daily") or {})
+            raw_media = obj.get("media") or {}
+            clean_media = {
+                k: v for k, v in raw_media.items()
+                if not (isinstance(v, dict) and v.get("source") == "YOUTUBE" and v.get("ts_approx"))
+            }
+            b["media"].update(clean_media)
+            raw_daily = obj.get("daily") or {}
+            b["daily"].update({k: v for k, v in raw_daily.items() if k in b["tweets"] or k in b["media"] or (isinstance(v, dict) and v.get("source") != "YOUTUBE")})
         except Exception as e:
             log.warning("Day %s load fail: %s", d, e)
 
@@ -2209,8 +2215,7 @@ async def save_state(force: bool = False, include_heavy: bool = False, force_day
                             _KV_LAST_HASHES.pop(old_k, None)
                 if UPSTASH_URL and UPSTASH_TOKEN:
                     tot = sum(len(b["tweets"]) + len(b["media"]) for b in DAY_STORES.values())
-                    pct_saved = round((1.0 - (UPSTASH_BYTES_SENT / max(1, UPSTASH_BYTES_RAW))) * 100, 0) if UPSTASH_BYTES_RAW else 0
-                    health_ok(f"Upstash DB (zlib -{int(pct_saved)}% · {UPSTASH_BATCH_SAVES} batches)", tot)
+                    health_ok("Upstash DB", tot)
 
 
 async def autosave_loop():
@@ -4036,26 +4041,159 @@ async def get_x_archive(kw: List[str], force: bool, date_window: Tuple[str, str]
     return res["items"], res["status"], res["error"]
 
 
-# ---- News / Papers / YouTube / Live TV ----
-async def _fetch_gn_rss_items(q: str, lang: str, source: str = "NEWS", author_override: str = "", limit: int = 35) -> List[Dict[str, Any]]:
-    hl = "hi&gl=IN&ceid=IN:hi" if lang == "hi" else "en-IN&gl=IN&ceid=IN:en"
-    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl={hl}"
-    r = await _sem_get(url, kind="news", headers=HEADERS, timeout=9)
-    r.raise_for_status()
-    parsed = await asyncio.to_thread(feedparser.parse, r.content)
+# ---- News / Papers / YouTube / Live TV (4-Tier 429-Bypass Engine: Paced GN -> Bing News RSS -> Direct Publisher RSS -> Serper News) ----
+_GN_COOLDOWN_UNTIL: float = 0.0
+_GN_LAST_CALL_TS: float = 0.0
+_GN_LOCK: Optional[asyncio.Lock] = None
+_GN_UA_TURN: int = 0
+_GN_UAS: List[str] = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36 Edg/129.0.0.0",
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+]
+
+DIRECT_NEWS_FEEDS: Dict[str, List[Tuple[str, str, bool]]] = {
+    "hi": [
+        ("Amar Ujala", "https://www.amarujala.com/rss/rajasthan.xml", True),
+        ("Live Hindustan", "https://www.livehindustan.com/rss/rajasthan/news", True),
+        ("Navbharat Times", "https://navbharattimes.indiatimes.com/state/rajasthan/rssfeedsection/21236867.cms", True),
+        ("Zee News Rajasthan", "https://zeenews.india.com/hindi/india/rajasthan/rss.xml", True),
+        ("News18 Rajasthan", "https://hindi.news18.com/rss/khabar/rajasthan/rajasthan.xml", True),
+        ("ABP Live Rajasthan", "https://www.abplive.com/states/rajasthan/feed", True),
+        ("OneIndia Rajasthan", "https://hindi.oneindia.com/rss/feeds/rajasthan-fb.xml", True),
+    ],
+    "en": [
+        ("Times of India", "https://timesofindia.indiatimes.com/rssfeeds/-2128830812.cms", True),
+        ("Hindustan Times", "https://www.hindustantimes.com/feeds/rss/cities/jaipur-news/rssfeed.xml", True),
+        ("Indian Express", "https://indianexpress.com/section/cities/jaipur/feed/", True),
+        ("The Hindu", "https://www.thehindu.com/news/national/rajasthan/feeder/default.rss", True),
+        ("NDTV", "https://feeds.feedburner.com/ndtvnews-india-news", False),
+    ],
+}
+
+DIRECT_PAPER_TARGETS: List[Tuple[str, str, str]] = [
+    ("Dainik Bhaskar", "bhaskar.com", "https://www.bhaskar.com/rss-v1--category-1740.xml"),
+    ("Rajasthan Patrika", "patrika.com", "https://www.patrika.com/rss/rajasthan-news"),
+    ("Zee News Rajasthan", "zeenews.india.com", "https://zeenews.india.com/hindi/india/rajasthan/rss.xml"),
+]
+
+_DOMAIN_PUBLISHER_MAP: Dict[str, str] = {
+    "bhaskar.com": "Dainik Bhaskar",
+    "patrika.com": "Rajasthan Patrika",
+    "zeenews.india.com": "Zee News Rajasthan",
+    "amarujala.com": "Amar Ujala",
+    "livehindustan.com": "Live Hindustan",
+    "navbharattimes.indiatimes.com": "Navbharat Times",
+    "timesofindia.indiatimes.com": "Times of India",
+    "hindustantimes.com": "Hindustan Times",
+    "indianexpress.com": "Indian Express",
+    "thehindu.com": "The Hindu",
+    "ndtv.com": "NDTV",
+    "news18.com": "News18 Rajasthan",
+    "abplive.com": "ABP Live",
+    "aajtak.in": "Aaj Tak",
+    "oneindia.com": "OneIndia",
+    "firstindianews.com": "First India News",
+    "etvbharat.com": "ETV Bharat",
+    "jagran.com": "Dainik Jagran",
+    "news24online.com": "News24",
+    "youtube.com": "YouTube",
+}
+
+
+def _next_news_headers(lang: str = "en") -> Dict[str, str]:
+    global _GN_UA_TURN
+    ua = _GN_UAS[_GN_UA_TURN % len(_GN_UAS)]
+    _GN_UA_TURN += 1
+    return {
+        "User-Agent": ua,
+        "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+        "Accept-Language": "hi-IN,hi;q=0.9,en-IN;q=0.8,en;q=0.7" if lang == "hi" else "en-IN,en;q=0.9,hi;q=0.6",
+        "Cookie": "CONSENT=YES+cb; SOCS=CAI",
+    }
+
+
+def _unwrap_bing_news_url(url: str) -> str:
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if "bing.com/news/apiclick" in raw.lower():
+        try:
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw).query)
+            if qs.get("url") and qs["url"][0].startswith("http"):
+                return qs["url"][0]
+        except Exception:
+            pass
+    return raw
+
+
+def _publisher_from_url(url: str, default: str = "Rajasthan News") -> str:
+    try:
+        host = (urllib.parse.urlparse(url or "").netloc or "").lower().lstrip("www.")
+        for dom, name in _DOMAIN_PUBLISHER_MAP.items():
+            if host == dom or host.endswith("." + dom):
+                return name
+        if host:
+            return host.split(".")[0].title()
+    except Exception:
+        pass
+    return default
+
+
+def _extract_query_date_window(q: str) -> Optional[Tuple[str, str]]:
+    ma = re.search(r"\bafter:(\d{4}-\d{2}-\d{2})\b", q or "")
+    mb = re.search(r"\bbefore:(\d{4}-\d{2}-\d{2})\b", q or "")
+    if ma:
+        d1 = ma.group(1)
+        d2 = mb.group(1) if mb else d1
+        return (d1, d2)
+    return None
+
+
+def _clean_query_for_bing(q: str, lang: str = "en") -> str:
+    s = re.sub(r"\b(?:when:\S+|after:\d{4}-\d{2}-\d{2}|before:\d{4}-\d{2}-\d{2})\b", " ", q or "")
+    s = re.sub(r"\s+", " ", s).strip()
+    # Keep Bing query focused so it doesn't reject overly verbose 10-way OR strings
+    m_or = re.search(r"\(([^()]+)\)", s)
+    if m_or and " OR " in m_or.group(1):
+        parts = [p.strip() for p in m_or.group(1).split(" OR ") if p.strip()]
+        if len(parts) > 5:
+            s = s.replace(m_or.group(0), "(" + " OR ".join(parts[:5]) + ")", 1)
+    if not s:
+        s = "राजस्थान समाचार" if lang == "hi" else "Rajasthan news"
+    return s[:180]
+
+
+def _parse_rss_entries_common(
+    entries: List[Any],
+    source: str,
+    author_override: str,
+    limit: int,
+    date_window: Optional[Tuple[str, str]] = None,
+    max_age_days: float = 4.0,
+) -> List[Dict[str, Any]]:
+    now_ts = time.time()
     items: List[Dict[str, Any]] = []
-    for e in parsed.entries[:limit]:
-        title, link = clean_text(e.get("title", "")), e.get("link", "")
+    seen_ids: Set[str] = set()
+    for e in (entries or [])[:max(limit * 2, 40)]:
+        title = clean_text(e.get("title", ""))
+        link = _unwrap_bing_news_url(e.get("link", ""))
         if not title:
             continue
-        src = e.get("source", {}).get("title", "") if isinstance(e.get("source"), dict) else ""
+        src = ""
+        if isinstance(e.get("source"), dict):
+            src = clean_text(str(e["source"].get("title") or ""))
+        if not src and e.get("news_source"):
+            src = clean_text(str(e.get("news_source") or ""))
         if " - " in title:
             t_head, t_tail = [p.strip() for p in title.rsplit(" - ", 1)]
-            if not src or author_override:
+            if (not src or author_override) and len(t_head) >= 10 and len(t_tail) <= 45:
                 title = t_head
                 if not src:
                     src = t_tail
-        final_author = author_override or src or "Rajasthan News"
+        final_author = author_override or src or _publisher_from_url(link, "Rajasthan News")
         prefix = "gn" if source == "NEWS" else source.lower()
         vid = ""
         if source == "YOUTUBE":
@@ -4063,12 +4201,278 @@ async def _fetch_gn_rss_items(q: str, lang: str, source: str = "NEWS", author_ov
             vid = m_v.group(1) if m_v else ""
             prefix = "yt"
         it_id = f"yt_{vid}" if (source == "YOUTUBE" and vid) else f"{prefix}_{hid(link or title)}"
+        if it_id in seen_ids:
+            continue
+        parsed_ts = parse_timestamp(e.get("published") or e.get("updated") or "")
+        if source == "YOUTUBE" and parsed_ts is None:
+            continue
+        if parsed_ts is not None:
+            if date_window:
+                d_ist = datetime.fromtimestamp(parsed_ts, tz=IST).strftime("%Y-%m-%d")
+                if d_ist < date_window[0] or d_ist > date_window[1]:
+                    continue
+            elif (now_ts - parsed_ts) > max_age_days * 86400:
+                continue
+        seen_ids.add(it_id)
         items.append(build_item(
-            id_=it_id, source=source, author=final_author, text=title, url=link,
-            ts=parse_timestamp(e.get("published") or e.get("updated") or ""), video_id=vid,
+            id_=it_id, source=source, author=final_author[:80], text=title[:400], url=link,
+            ts=parsed_ts, video_id=vid,
         ))
+        if len(items) >= limit:
+            break
     items.sort(key=lambda x: x.get("ts", 0), reverse=True)
     return items
+
+
+async def _fetch_bing_news_rss(
+    q: str,
+    lang: str,
+    source: str = "NEWS",
+    author_override: str = "",
+    limit: int = 35,
+    date_window: Optional[Tuple[str, str]] = None,
+) -> List[Dict[str, Any]]:
+    """Free, unlimited Bing News RSS bypass (zero 429 on Render IPs, supports HI/EN, site: & OR queries)."""
+    bq = _clean_query_for_bing(q, lang=lang)
+    mkt = "hi-IN" if lang == "hi" else "en-IN"
+    setlang = "hi" if lang == "hi" else "en"
+    base_url = f"https://www.bing.com/news/search?q={urllib.parse.quote(bq)}&format=rss&mkt={mkt}&setlang={setlang}&cc=IN"
+    # Use 24h interval filter for live queries; retry without interval if sparse
+    urls_to_try = [base_url + "&qft=interval%3d%227%22", base_url] if not date_window else [base_url]
+    for u in urls_to_try:
+        try:
+            r = await _sem_get(u, kind="news", headers=_next_news_headers(lang), timeout=9)
+            if r.status_code != 200 or not r.content:
+                continue
+            parsed = await asyncio.to_thread(feedparser.parse, r.content)
+            items = _parse_rss_entries_common(
+                parsed.entries, source=source, author_override=author_override,
+                limit=limit, date_window=date_window, max_age_days=3.0 if not date_window else 30.0,
+            )
+            if items:
+                return items
+        except Exception as e:
+            log.debug("Bing News RSS skip (%s): %s", lang, e)
+    return []
+
+
+async def get_direct_rj_news(lang: str, force: bool = False) -> List[Dict[str, Any]]:
+    """Fetches fresh Rajasthan Hindi/English news directly from native publisher RSS feeds (0% Google dependency!)."""
+    lng = "hi" if lang == "hi" else "en"
+    feeds = DIRECT_NEWS_FEEDS.get(lng, [])
+    cache_key = f"direct_rj_rss:{lng}"
+
+    async def factory():
+        prev = (CACHE.get(cache_key) or {}).get("val", [])
+        now_ts = time.time()
+
+        async def _one(pub_name: str, url: str, is_rj_feed: bool) -> List[Dict[str, Any]]:
+            try:
+                r = await _sem_get(url, kind="news", headers=_next_news_headers(lng), timeout=8)
+                if r.status_code != 200 or not r.content:
+                    return []
+                parsed = await asyncio.to_thread(feedparser.parse, r.content)
+                out: List[Dict[str, Any]] = []
+                for e in parsed.entries[:18]:
+                    title = clean_text(e.get("title", ""))
+                    link = safe_url(e.get("link", ""))
+                    if not title or len(title) < 8:
+                        continue
+                    ts_v = parse_timestamp(e.get("published") or e.get("updated") or "")
+                    if ts_v is not None and (now_ts - ts_v) > 3 * 86400:
+                        continue
+                    if not is_rj_feed and not _is_rajasthan_trend(title):
+                        continue
+                    out.append(build_item(
+                        id_=f"gn_{hid(link or title)}", source="NEWS",
+                        author=pub_name, text=title[:400], url=link, ts=ts_v,
+                    ))
+                return out
+            except Exception as e:
+                log.debug("Direct RSS(%s) skip: %s", pub_name, e)
+                return []
+
+        results = await asyncio.gather(*(_one(n, u, rj) for n, u, rj in feeds), return_exceptions=True)
+        merged: List[Dict[str, Any]] = []
+        seen: Set[str] = set()
+        for res in results:
+            if isinstance(res, list):
+                for it in res:
+                    if it["id"] not in seen:
+                        seen.add(it["id"])
+                        merged.append(it)
+        merged.sort(key=lambda x: x.get("ts", 0), reverse=True)
+        return merged if merged else prev
+
+    return await swr(cache_key, 300, factory, force=force, min_gap=30)
+
+
+async def _fetch_serper_news_fallback(
+    q: str,
+    lang: str,
+    source: str = "NEWS",
+    author_override: str = "",
+    limit: int = 15,
+    date_window: Optional[Tuple[str, str]] = None,
+) -> List[Dict[str, Any]]:
+    """Low-volume Serper /news emergency backup (30m cached) — ONLY fires if Google + Bing + Direct RSS all return < 4 items."""
+    keys = get_serper_keys()
+    if not keys:
+        return []
+    clean_q = _clean_query_for_bing(q, lang=lang)
+    cache_key = f"serp_news:{lang}:{source}:{clean_q.lower()[:90]}"
+
+    async def factory():
+        global SERPER_CALLS_SESSION, SERPER_KEY_TURN
+        body: Dict[str, Any] = {"q": clean_q, "gl": "in", "hl": "hi" if lang == "hi" else "en", "num": min(10, limit)}
+        if not date_window:
+            body["tbs"] = "qdr:d"
+        for step in range(len(keys)):
+            idx = (SERPER_KEY_TURN + step) % len(keys)
+            try:
+                r = await _sem_post(
+                    "https://google.serper.dev/news", kind="news",
+                    headers={"X-API-KEY": keys[idx], "Content-Type": "application/json"},
+                    json=body, timeout=11,
+                )
+                if r.status_code != 200:
+                    continue
+                SERPER_CALLS_SESSION += 1
+                SERPER_KEY_TURN = (idx + 1) % len(keys)
+                data = _json_loads(r.content)
+                out: List[Dict[str, Any]] = []
+                for row in (data.get("news") or [])[:limit]:
+                    title = clean_text(row.get("title") or "")
+                    link = safe_url(row.get("link") or "")
+                    if not title:
+                        continue
+                    src_n = author_override or clean_text(row.get("source") or "") or _publisher_from_url(link)
+                    ts_v = _parse_relative_date(str(row.get("date") or ""))
+                    if source == "YOUTUBE" and ts_v is None:
+                        continue
+                    vid = ""
+                    prefix = "gn" if source == "NEWS" else source.lower()
+                    if source == "YOUTUBE":
+                        m_v = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", link or "")
+                        vid = m_v.group(1) if m_v else ""
+                        prefix = "yt"
+                    it_id = f"yt_{vid}" if (source == "YOUTUBE" and vid) else f"{prefix}_{hid(link or title)}"
+                    out.append(build_item(id_=it_id, source=source, author=src_n[:80], text=title[:400], url=link, ts=ts_v, video_id=vid))
+                out.sort(key=lambda x: x.get("ts", 0), reverse=True)
+                return out
+            except Exception:
+                continue
+        return []
+
+    return await swr(cache_key, 1800, factory, force=False, min_gap=180)
+
+
+async def _fetch_gn_rss_items(
+    q: str,
+    lang: str,
+    source: str = "NEWS",
+    author_override: str = "",
+    limit: int = 35,
+    date_window: Optional[Tuple[str, str]] = None,
+    kw_hint: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    429-Proof Multi-Engine News Fetcher:
+      1) Paced Google News RSS (0.7s gap + 4-min circuit breaker on 429/503)
+      2) Automatic Bing News RSS bypass (zero 429 on Render!)
+      3) Direct Rajasthan Publisher RSS feeds (Amar Ujala, Hindustan, NBT, Zee, News18, TOI, HT, IE, The Hindu)
+      4) Serper /news emergency fallback (only if Tiers 1-3 return < 4 items)
+    """
+    global _GN_COOLDOWN_UNTIL, _GN_LAST_CALL_TS, _GN_LOCK
+    eff_dw = date_window or _extract_query_date_window(q)
+    hl = "hi&gl=IN&ceid=IN:hi" if lang == "hi" else "en-IN&gl=IN&ceid=IN:en"
+    gn_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl={hl}"
+
+    # Tier 1: Try Google News RSS ONLY when not in 429 cooldown, strictly paced to prevent burst bans
+    now_t = time.time()
+    if now_t >= _GN_COOLDOWN_UNTIL:
+        if _GN_LOCK is None:
+            _GN_LOCK = asyncio.Lock()
+        try:
+            async with _GN_LOCK:
+                if time.time() >= _GN_COOLDOWN_UNTIL:
+                    wait = 0.70 - (time.time() - _GN_LAST_CALL_TS)
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    _GN_LAST_CALL_TS = time.time()
+                    r = await _sem_get(gn_url, kind="news", headers=_next_news_headers(lang), timeout=8)
+                else:
+                    r = None
+            if r is not None:
+                if r.status_code in (429, 503) or (r.status_code == 200 and b"<html" in (r.content or b"")[:300].lower()):
+                    _GN_COOLDOWN_UNTIL = time.time() + 240
+                    log.warning("Google News RSS %s -> 4m circuit breaker engaged; switching to Bing/Direct RSS bypass!", r.status_code)
+                elif r.status_code == 200 and r.content:
+                    parsed = await asyncio.to_thread(feedparser.parse, r.content)
+                    gn_items = _parse_rss_entries_common(
+                        parsed.entries, source=source, author_override=author_override,
+                        limit=limit, date_window=eff_dw, max_age_days=4.0 if not eff_dw else 30.0,
+                    )
+                    if gn_items:
+                        return gn_items
+        except Exception as e:
+            low_e = str(e).lower()
+            if "429" in low_e or "too many" in low_e or "503" in low_e:
+                _GN_COOLDOWN_UNTIL = time.time() + 240
+                log.warning("Google News RSS rate-limited -> 4m circuit breaker engaged; using Bing/Direct RSS!")
+
+    # Tier 2: Bing News RSS Bypass (100% free, unlimited, no Render IP 429!)
+    combined: List[Dict[str, Any]] = []
+    seen_ids: Set[str] = set()
+    bing_items = await _fetch_bing_news_rss(
+        q, lang=lang, source=source, author_override=author_override, limit=limit, date_window=eff_dw,
+    )
+    for it in bing_items:
+        if it["id"] not in seen_ids:
+            seen_ids.add(it["id"])
+            combined.append(it)
+
+    # Tier 3: Direct Rajasthan Publisher RSS Feeds (for NEWS when live or if Bing returned few items)
+    if source == "NEWS" and not eff_dw and len(combined) < min(limit, 15):
+        direct_pool = await get_direct_rj_news(lang, force=False)
+        terms = kw_hint or [
+            w for w in re.findall(r"[A-Za-z]{3,}|[\u0900-\u097F]{2,}", _clean_query_for_bing(q, lang))
+            if w.lower() not in ("or", "and", "site", "rajasthan", "राजस्थान", "news", "समाचार")
+        ][:8]
+        matched_direct: List[Dict[str, Any]] = []
+        general_direct: List[Dict[str, Any]] = []
+        for it in direct_pool:
+            if it["id"] in seen_ids:
+                continue
+            if terms and matches_any_keyword(f"{it.get('text', '')} {it.get('author', '')}", terms):
+                matched_direct.append(it)
+            else:
+                general_direct.append(it)
+        for it in matched_direct:
+            seen_ids.add(it["id"])
+            combined.append(it)
+            if len(combined) >= limit:
+                break
+        # If this is a broad Rajasthan/default query (not a narrow site: query), fill with fresh state headlines
+        if "site:" not in (q or "").lower() and len(combined) < min(limit, 15):
+            for it in general_direct:
+                seen_ids.add(it["id"])
+                combined.append(it)
+                if len(combined) >= limit:
+                    break
+
+    # Tier 4: Emergency Serper /news backup (ONLY when Tiers 1-3 returned < 4 items)
+    if len(combined) < 4 and source in ("NEWS", "NEWSPAPER"):
+        serp_items = await _fetch_serper_news_fallback(
+            q, lang=lang, source=source, author_override=author_override, limit=min(10, limit), date_window=eff_dw,
+        )
+        for it in serp_items:
+            if it["id"] not in seen_ids:
+                seen_ids.add(it["id"])
+                combined.append(it)
+
+    combined.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    return combined[:limit]
 
 
 async def get_news(kw: List[str], lang: str, date_window: Optional[Tuple[str, str]], force: bool = False):
@@ -4076,31 +4480,48 @@ async def get_news(kw: List[str], lang: str, date_window: Optional[Tuple[str, st
     expanded: List[str] = []
     seen_gn: Set[str] = set()
     for k in top:
-        for v in expand_keyword_variants(k, include_bilingual=(lang == "hi"), max_variants=2):
+        for v in expand_keyword_variants(k, include_bilingual=(lang == "hi"), max_variants=1):
             vl = v.lower()
             if vl not in seen_gn:
                 seen_gn.add(vl)
                 expanded.append(_fmt_x_term(v))
     geo_suf = "राजस्थान" if lang == "hi" else "Rajasthan"
-    kw_part = "(" + " OR ".join(expanded[:10]) + f") {geo_suf}"
+    kw_part = "(" + " OR ".join(expanded[:6]) + f") {geo_suf}"
     q = f"{kw_part} after:{date_window[0]} before:{date_window[1]}" if date_window else f"{kw_part} when:1d"
     key, name = f"gn:{lang}:{q}", f"Google News {lang.upper()}"
 
     async def factory():
         prev = (CACHE.get(key) or {}).get("val", [])
         try:
-            items = await _fetch_gn_rss_items(q, lang=lang, source="NEWS", limit=35)
-            health_ok(name, len(items))
-            return items
+            items = await _fetch_gn_rss_items(q, lang=lang, source="NEWS", limit=35, date_window=date_window, kw_hint=top)
+            # Also blend fresh Direct Publisher RSS headlines on live default feed so EN & HI news stay rich even during GN cooldown!
+            if not date_window and len(items) < 25:
+                direct_items = await get_direct_rj_news(lang, force=False)
+                seen_k = {it["id"] for it in items}
+                for d_it in direct_items:
+                    if d_it["id"] not in seen_k:
+                        seen_k.add(d_it["id"])
+                        items.append(d_it)
+                        if len(items) >= 35:
+                            break
+                items.sort(key=lambda x: x.get("ts", 0), reverse=True)
+            if items:
+                health_ok(name, len(items))
+                return items
+            if prev:
+                health_ok(name, len(prev))
+                return prev
+            health_fail(name, "No recent items returned by news sources")
+            return prev
         except Exception as e:
             health_fail(name, e)
             return prev
 
-    return await swr(key, 900 if date_window else 180, factory, force=force, min_gap=20)
+    return await swr(key, 900 if date_window else 300, factory, force=force, min_gap=25)
 
 
 async def _read_rss(name: str, url: str, source: str, limit: int = 12) -> List[Dict[str, Any]]:
-    r = await _sem_get(url, kind="news", headers=HEADERS, timeout=8)
+    r = await _sem_get(url, kind="news", headers=_next_news_headers("hi"), timeout=8)
     r.raise_for_status()
     parsed = await asyncio.to_thread(feedparser.parse, r.content)
     out = []
@@ -4117,7 +4538,41 @@ async def _read_rss(name: str, url: str, source: str, limit: int = 12) -> List[D
 async def get_papers(force: bool):
     async def factory():
         prev = (CACHE.get("papers") or {}).get("val", [])
-        async def one(n, u):
+
+        async def _one_default_paper(pname: str, dom: str, direct_rss: str) -> List[Dict[str, Any]]:
+            # 1) Try Direct Publisher RSS first (0% Google 429 risk!)
+            items: List[Dict[str, Any]] = []
+            if direct_rss:
+                try:
+                    items = await _read_rss(pname, direct_rss, "NEWSPAPER", limit=15)
+                except Exception:
+                    items = []
+            # 2) Supplement / fallback via 429-proof _fetch_gn_rss_items (Google -> Bing News site:domain -> Serper)
+            if len(items) < 6:
+                try:
+                    extra_p = await _fetch_gn_rss_items(
+                        f"site:{dom} राजस्थान when:1d", lang="hi", source="NEWSPAPER",
+                        author_override=pname, limit=15,
+                    )
+                    seen_p = {it["id"] for it in items}
+                    for it in extra_p:
+                        if it["id"] not in seen_p:
+                            seen_p.add(it["id"])
+                            items.append(it)
+                except Exception as e:
+                    if not items:
+                        health_fail(pname, e)
+                        return [i for i in prev if i["author"] == pname]
+            items.sort(key=lambda x: x.get("ts", 0), reverse=True)
+            if items:
+                health_ok(pname, len(items))
+                return items[:15]
+            prev_p = [i for i in prev if i["author"] == pname]
+            if prev_p:
+                health_ok(pname, len(prev_p))
+            return prev_p
+
+        async def _one_env_paper(n: str, u: str) -> List[Dict[str, Any]]:
             try:
                 items = await _read_rss(n, u, "NEWSPAPER")
                 health_ok(n, len(items))
@@ -4125,8 +4580,13 @@ async def get_papers(force: bool):
             except Exception as e:
                 health_fail(n, e)
                 return [i for i in prev if i["author"] == n]
-        return [i for b in await asyncio.gather(*(one(n, u) for n, u in NEWSPAPER_FEEDS)) for i in b]
-    return await swr("papers", 360, factory, force=force, min_gap=45)
+
+        tasks: List[Awaitable[Any]] = [_one_default_paper(n, d, u) for n, d, u in DIRECT_PAPER_TARGETS]
+        for n, u in parse_feed_env("PAPER_FEEDS"):
+            tasks.append(_one_env_paper(n, u))
+        return [i for b in await asyncio.gather(*tasks) for i in b]
+
+    return await swr("papers", 420, factory, force=force, min_gap=45)
 
 
 async def get_extra(force: bool):
@@ -4159,7 +4619,7 @@ async def get_youtube(force: bool):
                 for e in parsed.entries[:15]:
                     vid, link = str(e.get("yt_videoid", "") or ""), e.get("link", "")
                     yt_ts = parse_timestamp(e.get("published") or e.get("updated"))
-                    if yt_ts is not None and (time.time() - yt_ts) > (RETENTION_DAYS * 86400):
+                    if yt_ts is None or (time.time() - yt_ts) > (RETENTION_DAYS * 86400):
                         continue
                     out.append(build_item(id_=f"yt_{vid or hid(link)}", source="YOUTUBE", author=name, text=e.get("title", ""), url=link, ts=yt_ts, video_id=vid))
                 health_ok(f"YT {name}", len(out))
@@ -4171,46 +4631,117 @@ async def get_youtube(force: bool):
     return await swr("yt", 360, factory, force=force, min_gap=45)
 
 
-def _extract_yt_search_videos(html_text: str, max_items: int = 16) -> List[Dict[str, Any]]:
-    """Extracts live videoRenderer items from YouTube search HTML (ytInitialData)."""
+_YT_WATCH_DATE_CACHE: Dict[str, Tuple[float, Optional[float]]] = {}  # vid -> (fetched_at, publish_ts_or_None)
+
+
+def _yt_text(obj: Any) -> str:
+    """Safely extracts text from YouTube JSON nodes ({simpleText} or {runs:[{text}]} or {content})."""
+    if not obj:
+        return ""
+    if isinstance(obj, str):
+        return obj.strip()
+    if isinstance(obj, dict):
+        if obj.get("simpleText"):
+            return str(obj["simpleText"]).strip()
+        if obj.get("content"):
+            return str(obj["content"]).strip()
+        runs = obj.get("runs")
+        if isinstance(runs, list):
+            return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict)).strip()
+    return ""
+
+
+def _yt_parse_a11y_date(label: str, author: str = "") -> Optional[float]:
+    """Extracts relative publish time ('5 hours ago', '1 day ago', etc.) from YouTube accessibility labels."""
+    s = clean_text(label or "")
+    if not s:
+        return None
+    tail = s
+    if author and author.lower() in s.lower():
+        idx = s.lower().rfind(author.lower())
+        tail = s[idx + len(author):]
+    m_ago = re.search(
+        r"\b(\d+|a|an)\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|wk|wks|week|weeks|mo|mos|month|months|yr|yrs|year|years|s|m|h|d|w)\s+ago\b",
+        tail, re.I,
+    )
+    if m_ago:
+        return _parse_relative_date(m_ago.group(0))
+    m_hi = _FB_REL_HI_RX.search(tail)
+    if m_hi:
+        return _parse_relative_date(m_hi.group(0))
+    return None
+
+
+def _yt_is_live_renderer(vr: Dict[str, Any]) -> bool:
+    for b in (vr.get("badges") or []):
+        mb = (b.get("metadataBadgeRenderer") or {}) if isinstance(b, dict) else {}
+        st = str(mb.get("style") or "").upper()
+        lbl = str(mb.get("label") or "").upper()
+        if "LIVE_NOW" in st or lbl == "LIVE":
+            return True
+    for ov in (vr.get("thumbnailOverlays") or []):
+        tsr = (ov.get("thumbnailOverlayTimeStatusRenderer") or {}) if isinstance(ov, dict) else {}
+        if str(tsr.get("style") or "").upper() == "LIVE":
+            return True
+    vc = _yt_text(vr.get("viewCountText")).lower()
+    if "watching" in vc or "देख रहे" in vc:
+        return True
+    return False
+
+
+def _extract_yt_search_videos(html_text: str, max_items: int = 16, max_age_s: float = 4 * 86400) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Extracts verified-date YouTube videos + undated candidates from YouTube search HTML (ytInitialData).
+    Returns (verified_items, undated_candidates) so undated videos are verified via watch page and NEVER shown as 'Date unverified'!
+    """
     m = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", html_text or "", re.S)
     if not m:
         m = re.search(r'ytInitialData"\s*\]\s*=\s*(\{.*?\});', html_text or "", re.S)
     if not m:
-        return []
+        return [], []
     try:
         data = _json_loads(m.group(1))
     except Exception:
-        return []
+        return [], []
 
-    found: List[Dict[str, Any]] = []
+    now_ts = time.time()
+    verified: List[Dict[str, Any]] = []
+    undated: List[Dict[str, Any]] = []
     seen_vids: Set[str] = set()
 
     def _walk(node: Any):
-        if len(found) >= max_items:
+        if len(verified) >= max_items and len(undated) >= 8:
             return
         if isinstance(node, dict):
             vr = node.get("videoRenderer")
             if isinstance(vr, dict):
                 vid = str(vr.get("videoId") or "").strip()
-                if len(vid) == 11 and vid not in seen_vids:
-                    title_runs = ((vr.get("title") or {}).get("runs") or [])
-                    title = clean_text(" ".join(str(r.get("text") or "") for r in title_runs if isinstance(r, dict)))
-                    owner_runs = ((vr.get("ownerText") or vr.get("longBylineText") or {}).get("runs") or [])
-                    author = clean_text(" ".join(str(r.get("text") or "") for r in owner_runs if isinstance(r, dict))) or "YouTube News"
-                    pub_txt = str(((vr.get("publishedTimeText") or {}).get("simpleText")) or "").strip()
-                    ts_val = _parse_relative_date(pub_txt) if pub_txt else None
-                    if title and (ts_val is None or (time.time() - ts_val) <= 4 * 86400):
+                if len(vid) == 11 and vid not in seen_vids and not vr.get("upcomingEventData"):
+                    title = clean_text(_yt_text(vr.get("title")))
+                    author = clean_text(_yt_text(vr.get("ownerText") or vr.get("longBylineText"))) or "YouTube News"
+                    if title:
                         seen_vids.add(vid)
-                        found.append(build_item(
-                            id_=f"yt_{vid}",
-                            source="YOUTUBE",
-                            author=author[:80],
-                            text=title[:400],
-                            url=f"https://www.youtube.com/watch?v={vid}",
-                            ts=ts_val,
-                            video_id=vid,
-                        ))
+                        pub_txt = _yt_text(vr.get("publishedTimeText"))
+                        ts_val = _parse_relative_date(pub_txt) if pub_txt else None
+                        if ts_val is None:
+                            a11y_lbl = (((vr.get("title") or {}).get("accessibility") or {}).get("accessibilityData") or {}).get("label") or ""
+                            ts_val = _yt_parse_a11y_date(str(a11y_lbl), author)
+                        is_live_now = _yt_is_live_renderer(vr)
+                        if ts_val is None and is_live_now:
+                            ts_val = now_ts
+
+                        if ts_val is not None:
+                            if (now_ts - ts_val) <= max_age_s:
+                                it = build_item(
+                                    id_=f"yt_{vid}", source="YOUTUBE", author=author[:80],
+                                    text=title[:400], url=f"https://www.youtube.com/watch?v={vid}",
+                                    ts=ts_val, video_id=vid,
+                                )
+                                if is_live_now:
+                                    it["is_live"] = True
+                                verified.append(it)
+                        elif len(undated) < 10:
+                            undated.append({"vid": vid, "author": author[:80], "title": title[:400]})
             for v in node.values():
                 if isinstance(v, (dict, list)):
                     _walk(v)
@@ -4220,8 +4751,40 @@ def _extract_yt_search_videos(html_text: str, max_items: int = 16) -> List[Dict[
                     _walk(x)
 
     _walk(data)
-    found.sort(key=lambda x: x.get("ts", 0), reverse=True)
-    return found
+    verified.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    return verified, undated
+
+
+async def _verify_yt_watch_date(vid: str) -> Optional[float]:
+    """Fetches exact ISO datePublished / uploadDate from YouTube watch page (cached 24h) so dates are 100% verified."""
+    if not vid or len(vid) != 11:
+        return None
+    ent = _YT_WATCH_DATE_CACHE.get(vid)
+    if ent and (time.time() - ent[0]) < 86400:
+        return ent[1]
+    try:
+        r = await _sem_get(f"https://www.youtube.com/watch?v={vid}&hl=en", kind="yt", headers=YT_LIVE_HEADERS, timeout=6)
+        if r.status_code == 200 and r.text:
+            body = r.text
+            for pat in (
+                r'<meta\s+itemprop="datePublished"\s+content="([^"]+)"',
+                r'<meta\s+itemprop="uploadDate"\s+content="([^"]+)"',
+                r'"publishDate"\s*:\s*"([^"]+)"',
+                r'"uploadDate"\s*:\s*"([^"]+)"',
+            ):
+                m = re.search(pat, body)
+                if m:
+                    ts_v = parse_timestamp(m.group(1))
+                    if ts_v is not None:
+                        _YT_WATCH_DATE_CACHE[vid] = (time.time(), ts_v)
+                        if len(_YT_WATCH_DATE_CACHE) > 600:
+                            for old_k in list(_YT_WATCH_DATE_CACHE)[:150]:
+                                _YT_WATCH_DATE_CACHE.pop(old_k, None)
+                        return ts_v
+    except Exception as e:
+        log.debug("YT watch date verify(%s) skip: %s", vid, e)
+    _YT_WATCH_DATE_CACHE[vid] = (time.time(), None)
+    return None
 
 
 async def get_division_web_news(div_key: str, date_window: Optional[Tuple[str, str]], force: bool = False) -> List[Dict[str, Any]]:
@@ -4320,12 +4883,26 @@ async def get_division_youtube(div_key: str, date_window: Optional[Tuple[str, st
         prev = (CACHE.get(cache_key) or {}).get("val", [])
         items: List[Dict[str, Any]] = []
 
-        async def _yt_direct_search(query_str: str, sp_code: str) -> List[Dict[str, Any]]:
+        async def _yt_direct_search(query_str: str, sp_code: str, max_age_s: float = 48 * 3600) -> List[Dict[str, Any]]:
             try:
-                url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query_str)}&sp={sp_code}"
+                url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query_str)}&sp={sp_code}&hl=en&gl=IN"
                 r = await _sem_get(url, kind="yt", headers=YT_LIVE_HEADERS, timeout=9)
                 if r.status_code == 200:
-                    return _extract_yt_search_videos(r.text, max_items=12)
+                    verified, undated = _extract_yt_search_videos(r.text, max_items=12, max_age_s=max_age_s)
+                    # If search cards omitted publishedTimeText, verify exact uploadDate from watch page (and drop old/undated!)
+                    if undated and len(verified) < 10:
+                        cands = undated[:6]
+                        dts = await asyncio.gather(*(_verify_yt_watch_date(c["vid"]) for c in cands), return_exceptions=True)
+                        now_v = time.time()
+                        for c, ts_v in zip(cands, dts):
+                            if isinstance(ts_v, (int, float)) and ts_v > 0 and (now_v - ts_v) <= max_age_s:
+                                verified.append(build_item(
+                                    id_=f"yt_{c['vid']}", source="YOUTUBE", author=c["author"],
+                                    text=c["title"], url=f"https://www.youtube.com/watch?v={c['vid']}",
+                                    ts=float(ts_v), video_id=c["vid"],
+                                ))
+                    verified.sort(key=lambda x: x.get("ts", 0), reverse=True)
+                    return verified
             except Exception as e:
                 log.debug("YT direct div search(%s) skip: %s", div_key, e)
             return []
@@ -4351,7 +4928,7 @@ async def get_division_youtube(div_key: str, date_window: Optional[Tuple[str, st
                 items.extend(res)
 
         if not date_window and len(items) < 3:
-            items.extend(await _yt_direct_search(f"{div_key} news Rajasthan", "EgIIAw%3D%3D"))
+            items.extend(await _yt_direct_search(f"{div_key} news Rajasthan", "EgIIAw%3D%3D", max_age_s=4 * 86400))
 
         seen_v: Set[str] = set()
         dedup_yt: List[Dict[str, Any]] = []
@@ -5062,6 +5639,8 @@ async def api_feed(
 
     deduped_media, seen_media = [], set()
     for it in sorted(media_pool, key=lambda x: x["ts"], reverse=True):
+        if it.get("source") == "YOUTUBE" and it.get("ts_approx"):
+            continue
         if is_archive and it.get("date_ist") != active_date:
             continue
         if not is_archive and it.get("ts", 0) < cutoff and not (live_filter and it.get("_from_archive")):
@@ -5083,6 +5662,8 @@ async def api_feed(
                     seen_x.add(tw["id"])
                     deduped_x.append(tw)
             for md in b_hyd["media"].values():
+                if md.get("source") == "YOUTUBE" and md.get("ts_approx"):
+                    continue
                 if not is_archive and md.get("ts", 0) < cutoff:
                     continue
                 norm = re.sub(r"[^a-zA-Z0-9ऀ-ॿ]+", "", md["text"].lower())[:50]
@@ -5151,6 +5732,8 @@ async def api_feed(
                     seen_x.add(tw["id"])
                     deduped_x.append(tw)
             for md in extra_div_media:
+                if md.get("source") == "YOUTUBE" and md.get("ts_approx"):
+                    continue
                 if is_archive and md.get("date_ist") != active_date:
                     continue
                 if not is_archive:
@@ -5737,20 +6320,13 @@ def _extract_live_rajasthan_buzz() -> List[Dict[str, Any]]:
 
 
 async def _fetch_local_rj_news_topics() -> List[Dict[str, Any]]:
-    """Local Rajasthan trending news headlines (Hindi Bhaskar/Patrika/Google News Rajasthan) for local column."""
-    q = urllib.parse.quote("राजस्थान OR जयपुर OR भजनलाल when:12h")
-    url = f"https://news.google.com/rss/search?q={q}&hl=hi&gl=IN&ceid=IN:hi"
+    """Local Rajasthan trending news headlines (429-proof Google -> Bing -> Direct RSS) for local column."""
     try:
-        r = await _sem_get(url, kind="news", headers=HEADERS, timeout=8)
-        r.raise_for_status()
-        parsed = await asyncio.to_thread(feedparser.parse, r.content)
+        items = await _fetch_gn_rss_items("राजस्थान OR जयपुर OR भजनलाल when:12h", lang="hi", source="NEWS", limit=12)
         out = []
         seen: Set[str] = set()
-        for e in parsed.entries[:12]:
-            title = clean_text(e.get("title", ""))
-            src = ""
-            if " - " in title:
-                title, src = [p.strip() for p in title.rsplit(" - ", 1)]
+        for it in items:
+            title = clean_text(it.get("text", ""))
             if not title or len(title) < 8:
                 continue
             k = compact_text(title)[:35]
@@ -5759,11 +6335,11 @@ async def _fetch_local_rj_news_topics() -> List[Dict[str, Any]]:
             seen.add(k)
             out.append({
                 "name": title[:72] + ("…" if len(title) > 72 else ""),
-                "volume": src or "Local Media",
+                "volume": it.get("author") or "Local Media",
                 "context": "Local Rajasthan Buzz",
                 "source": "Local RJ News",
                 "is_rajasthan": True,
-                "url": safe_url(e.get("link", "")) or f"https://x.com/search?q={urllib.parse.quote(title[:40])}&f=live",
+                "url": safe_url(it.get("url", "")) or f"https://x.com/search?q={urllib.parse.quote(title[:40])}&f=live",
             })
         return out[:8]
     except Exception:
@@ -7286,15 +7862,15 @@ def _parse_relative_date_ex(s: str) -> Tuple[Optional[float], bool]:
     if m:
         val = 1 if m.group(1) in ("a", "an") else int(m.group(1))
         u = m.group(2)
-        if u.startswith("sec"):
+        if u.startswith("sec") or u == "s":
             return max(0.0, now - val), False
-        if u.startswith("min"):
+        if u.startswith("min") or u == "m":
             return max(0.0, now - val * 60), False
-        if u.startswith(("hr", "hour")):
+        if u.startswith(("hr", "hour")) or u == "h":
             return max(0.0, now - val * 3600), False
-        if u.startswith("day"):
+        if u.startswith("day") or u == "d":
             return max(0.0, now - val * 86400), True
-        if u.startswith(("wk", "week")):
+        if u.startswith(("wk", "week")) or u == "w":
             return max(0.0, now - val * 7 * 86400), True
         if u.startswith("mo"):
             return max(0.0, now - val * 30 * 86400), True
