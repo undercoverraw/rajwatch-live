@@ -5202,7 +5202,8 @@ async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, A
         if fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool() and not is_fb_gql_paused():
             try:
                 gql_items, _ = await fb_gql_module.search_fb_gql(
-                    div_key, scope="all", rajasthan_only=True, force=force,
+                    f"{div_key} news BJP Congress CM MLA पुलिस समाचार",
+                    scope="all", rajasthan_only=True, force=force,
                     build_item_fn=build_item, parse_ts_fn=parse_timestamp,
                     health_ok_fn=health_ok, health_fail_fn=health_fail,
                 )
@@ -5210,8 +5211,8 @@ async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, A
             except Exception:
                 pass
         if get_serper_keys():
-            q_en = " OR ".join(en_terms[:4])
-            q_hi = " OR ".join(hi_terms[:4])
+            q_en = f"({' OR '.join(en_terms[:4])}) (news OR BJP OR Congress OR CM OR MLA OR govt OR police)"
+            q_hi = f"({' OR '.join(hi_terms[:4])}) (समाचार OR भाजपा OR कांग्रेस OR सरकार OR विधायक OR पुलिस)"
             res_en, res_hi = await asyncio.gather(
                 _fb_search_serper_direct(q_en, scope="all", window="24h", rajasthan_only=True, force=force, page_num=1, hl_lang="en"),
                 _fb_search_serper_direct(q_hi, scope="all", window="24h", rajasthan_only=True, force=force, page_num=1, hl_lang="hi"),
@@ -5237,6 +5238,9 @@ async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, A
         dedup_fb: List[Dict[str, Any]] = []
         for it in sorted(items, key=lambda x: x.get("ts", 0), reverse=True):
             if it["id"] not in seen_fb:
+                # Filter out random non-political/non-news junk posts on Division FB!
+                if not fb_gql_module.is_political_or_news_fb(it.get("text", ""), it.get("author", "")):
+                    continue
                 seen_fb.add(it["id"])
                 dedup_fb.append(it)
         tagged = _tag_division_items(dedup_fb, div_key)
@@ -5930,6 +5934,23 @@ async def api_feed(
     elif live_filter and user_kws:
         # Employee applied/added a filter -> fetch LIVE X + News + Google Sheet Archive (Tweets + News + YouTube + Papers)!
         sheet_extra_media = []
+        # Pre-warm FB GraphQL in the background when a filter is applied so FB quota is used & cache is ready!
+        if fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool() and not is_fb_gql_paused():
+            _q_fb_warm = user_kws[0]
+            async def _warm_fb_kw(_kw: str = _q_fb_warm):
+                try:
+                    _gql_its, _ = await fb_gql_module.search_fb_gql(
+                        _kw, scope="all", rajasthan_only=True, force=False,
+                        build_item_fn=build_item, parse_ts_fn=parse_timestamp,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    )
+                    if _gql_its:
+                        ingest_items(_gql_its)
+                except Exception:
+                    pass
+            _t_fb = asyncio.create_task(_warm_fb_kw())
+            BG_TASKS.add(_t_fb)
+            _t_fb.add_done_callback(BG_TASKS.discard)
         lf_tasks = [
             get_x_filter_live(user_kws, True),
             get_news(user_kws, "en", None, True),

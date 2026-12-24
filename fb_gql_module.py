@@ -471,7 +471,7 @@ def _extract_post_record(raw: Any) -> Optional[Dict[str, Any]]:
     return {
         "pid": pid or hashlib.md5((url or text[:80]).encode("utf-8")).hexdigest()[:16],
         "author": author[:80],
-        "text": text[:900],
+        "text": text[:4000],
         "url": url,
         "ts_raw": ts_raw,
         "likes": _safe_int(likes_raw),
@@ -790,3 +790,34 @@ def get_fb_pool_report() -> Dict[str, Any]:
         "fb_paused_at_ist": _fmt_ist(float(pinfo.get("fb_paused_at") or 0.0)),
         "cookies": rows,
     }
+
+
+_FB_NEWS_POL_RX = re.compile(
+    r"(?:bjp|congress|inc|cm\b|chief\s*minister|mla\b|mp\b|minister|govt|government|sarkar|"
+    r"election|poll|vidhan\s*sabha|assembly|parliament|budget|scheme|yojana|police|crime|"
+    r"protest|dharna|strike|scam|paper\s*leak|rpsc|reet|rssb|court|high\s*court|collector|"
+    r"jda|municipal|nagar\s*nigam|panchayat|news|breaking|headline|report|cabinet|bhajanlal|"
+    r"gehlot|pilot|dotasra|vasundhara|diya\s*kumari|kirodi|beniwal|jully|dipr|"
+    r"भाजपा|बीजेपी|कांग्रेस|सरकार|मुख्यमंत्री|सीएम|विधायक|सांसद|मंत्री|चुनाव|विधानसभा|"
+    r"बजट|योजना|पुलिस|अपराध|धरना|प्रदर्शन|हड़ताल|पेपर\s*लीक|घोटाला|भ्रष्टाचार|कोर्ट|"
+    r"हाईकोर्ट|कलेक्टर|नगर\s*निगम|पंचायत|समाचार|खबर|ब्रेकिंग|रिपोर्ट|कैबिनेट|भजनलाल|"
+    r"गहलोत|पायलट|डोटासरा|वसुंधरा|दिया\s*कुमारी|किरोड़ी|बेनीवाल|जूली)",
+    re.I,
+)
+_FB_JUNK_RX = re.compile(
+    r"(?:for\s*sale|buy\s*now|dm\s*for\s*price|whatsapp\s*\+?91|flat\s*for\s*rent|pg\s*available|"
+    r"job\s*vacancy\s*work\s*from\s*home|online\s*earning|loan\s*approved|satta|dream11|"
+    r"good\s*morning\s*friends|happy\s*birthday\s*dear|marriage\s*bureau|coaching\s*admission|"
+    r"salon|boutique|bakery|catering|discount\s*offer)",
+    re.I,
+)
+
+
+def is_political_or_news_fb(text: str, author: str = "") -> bool:
+    """Returns True only if FB post looks like genuine political, governance, civic, or news content."""
+    hay = f"{author or ''} {text or ''}".strip()
+    if len(hay) < 12:
+        return False
+    if _FB_JUNK_RX.search(hay) and not _FB_NEWS_POL_RX.search(hay):
+        return False
+    return bool(_FB_NEWS_POL_RX.search(hay))
