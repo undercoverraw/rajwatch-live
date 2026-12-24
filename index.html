@@ -1156,9 +1156,38 @@
             </div>
           </div>
 
-          <div class="bg-slate-950/85 border border-sky-500/35 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div class="font-bold text-sky-300 text-[11px]">🕷 Integrated Search &amp; Post Full-Text Crawler <span class="text-slate-400 font-normal">(Auto-runs inside Search, FB Full-Text &amp; Ask AI)</span></div>
-            <div id="crawlStatusPills" class="flex flex-wrap items-center gap-1.5 text-[10px]"></div>
+          <div class="bg-slate-950/90 border border-sky-500/45 rounded-xl p-3 space-y-2.5 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="font-extrabold text-sky-300 text-[11px]">🕷 Live Crawler &amp; Automatic FB Fallback Monitor</div>
+                <div class="text-[10px] text-slate-400">Auto-activates whenever FB Cookies fail/timeout · Pulls public FB posts via Crawl4AI + DDG/Bing FB + ScrapingAnt</div>
+              </div>
+              <div id="crawlStatusPills" class="flex flex-wrap items-center gap-1.5 text-[10px]"></div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/80">
+              <input id="crawlFbQueryIn" type="text" value="Bhajanlal Rajasthan" placeholder="Keyword to pull FB posts via Crawler (e.g. RPSC, Jaipur, Bhajanlal)..." class="field flex-1 min-w-[200px]" />
+              <button id="crawlFbNowBtn" type="button" onclick="runAdminCrawlFbNow()" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-sky-600 to-cyan-600 hover:from-sky-500 hover:to-cyan-500 text-white font-extrabold text-[11px] shadow whitespace-nowrap">🕷 Pull FB via Crawler Now</button>
+              <button type="button" onclick="refreshCrawlMonitor()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px]">↻ Logs</button>
+            </div>
+
+            <div id="crawlFbPreviewBox" class="hidden space-y-1.5 max-h-52 overflow-y-auto thin-scroll p-2 rounded-lg bg-slate-900/75 border border-emerald-500/35"></div>
+
+            <div class="overflow-x-auto max-h-48 overflow-y-auto thin-scroll border border-slate-800 rounded-lg">
+              <table class="w-full text-left text-[10px] border-collapse">
+                <thead>
+                  <tr class="bg-slate-900 text-slate-400 uppercase border-b border-slate-800">
+                    <th class="py-1.5 px-2">Time (IST)</th>
+                    <th class="py-1.5 px-2">Engine</th>
+                    <th class="py-1.5 px-2">Action / Target</th>
+                    <th class="py-1.5 px-2">Status &amp; Result / Error</th>
+                  </tr>
+                </thead>
+                <tbody id="crawlLiveLogBody" class="divide-y divide-slate-800/70">
+                  <tr><td colspan="4" class="py-3 text-center text-slate-500">Click "Pull FB via Crawler Now" or "↻ Logs" to inspect live crawler responses.</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
@@ -1957,6 +1986,117 @@
       new MutationObserver(_relabel).observe(_gpBtn, { childList: true, characterData: true, subtree: true });
       _relabel();
     }
+  })();
+  </script>
+
+
+  <script>
+  (function(){
+    let _cTok = "";
+    const _baseFetch = window.fetch;
+    window.fetch = function(input, init) {
+      try {
+        const h = init && init.headers;
+        if (h) {
+          const t = (h instanceof Headers) ? h.get("x-session-token") : (h["x-session-token"] || h["X-Session-Token"]);
+          if (t) _cTok = t;
+        }
+      } catch (_) {}
+      const p = _baseFetch.apply(this, arguments);
+      try {
+        const u = typeof input === "string" ? input : (input && input.url) || "";
+        if (u.indexOf("/api/admin/fb-pool") !== -1 || u.indexOf("/api/admin/report") !== -1) {
+          p.then(res => {
+            if (!res || !res.ok) return;
+            res.clone().json().then(d => {
+              const cs = (d && (d.crawl_status || (d.fb_pool && d.fb_pool.crawl_status))) || null;
+              if (cs) _renderCrawlMonitor(cs);
+            }).catch(() => {});
+          }).catch(() => {});
+        }
+      } catch (_) {}
+      return p;
+    };
+
+    function _ce(s) {
+      return String(s || "").replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+    }
+
+    function _renderCrawlMonitor(cs) {
+      if (!cs) return;
+      const pills = document.getElementById("crawlStatusPills");
+      if (pills) {
+        const pList = [
+          `<span class="px-2 py-0.5 rounded-full border ${cs.crawl4ai_configured ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-200' : 'bg-slate-800 border-slate-700 text-slate-400'}">Crawl4AI: ${cs.crawl4ai_configured ? 'ON' : 'OFF'}</span>`,
+          `<span class="px-2 py-0.5 rounded-full border ${cs.scrapingant_configured ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-200' : 'bg-slate-800 border-slate-700 text-slate-400'}">ScrapingAnt: ${cs.scrapingant_configured ? 'ON' : 'OFF'}</span>`,
+          `<span class="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-sky-200 font-bold">FB Crawled: ${cs.fb_crawler_items || 0}</span>`,
+          `<span class="px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/45 text-violet-200">Expanded: ${cs.posts_expanded || 0}</span>`,
+          `<span class="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200">SA Credits: ~${cs.scrapingant_est_credits || 0}</span>`
+        ];
+        pills.innerHTML = pList.join("");
+      }
+      const tbody = document.getElementById("crawlLiveLogBody");
+      if (!tbody) return;
+      const logs = cs.recent_logs || [];
+      if (!logs.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="py-3 text-center text-slate-400">No crawler calls recorded yet since last restart — click <b>🕷 Pull FB via Crawler Now</b> to test.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = logs.map(r => `
+        <tr class="hover:bg-slate-900/70">
+          <td class="py-1.5 px-2 text-slate-400 whitespace-nowrap">${_ce(r.time_ist)}</td>
+          <td class="py-1.5 px-2 font-bold text-sky-300 whitespace-nowrap">${_ce(r.engine)}</td>
+          <td class="py-1.5 px-2 text-slate-200"><span class="px-1 py-0.5 rounded bg-slate-800 text-amber-300 text-[9px] mr-1">${_ce(r.action)}</span>${_ce(r.target)}</td>
+          <td class="py-1.5 px-2 ${r.ok ? 'text-emerald-300' : 'text-red-300'} font-semibold">${r.ok ? '✅ ' + _ce(r.detail || 'OK') : '❌ ' + _ce(r.error || 'Failed')}</td>
+        </tr>
+      `).join("");
+    }
+
+    window.refreshCrawlMonitor = async function() {
+      if (!_cTok) return;
+      try {
+        const r = await _baseFetch("/api/admin/fb-pool", { headers: { "x-session-token": _cTok } });
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d && d.crawl_status) _renderCrawlMonitor(d.crawl_status);
+      } catch (_) {}
+    };
+
+    window.runAdminCrawlFbNow = async function() {
+      if (!_cTok) return;
+      const q = (document.getElementById("crawlFbQueryIn").value || "Bhajanlal Rajasthan").trim();
+      const btn = document.getElementById("crawlFbNowBtn");
+      const box = document.getElementById("crawlFbPreviewBox");
+      if (btn) { btn.disabled = true; btn.textContent = "🕷 Crawling FB..."; }
+      if (box) { box.classList.remove("hidden"); box.innerHTML = '<div class="text-sky-300 animate-pulse p-2">🕷 Pulling public Rajasthan Facebook posts via Crawler Fallback...</div>'; }
+      try {
+        const r = await _baseFetch("/api/admin/crawl-fb-now", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-session-token": _cTok },
+          body: JSON.stringify({ query: q, scope: "all" })
+        });
+        const d = await r.json();
+        if (d && d.crawl_status) _renderCrawlMonitor(d.crawl_status);
+        if (box) {
+          const items = d.items || [];
+          if (!items.length) {
+            box.innerHTML = `<div class="text-amber-300 p-2">⚠ 0 FB posts returned (${_ce(d.error || "Try another keyword or check CRAWL4AI_API_KEY / SCRAPINGANT_API_KEY")}). Check logs below.</div>`;
+          } else {
+            box.innerHTML = `<div class="text-emerald-300 font-bold text-[11px] mb-1">✅ Pulled ${items.length} Facebook posts via Crawler &amp; added to live feed:</div>` +
+              items.slice(0, 6).map(it => `
+                <div class="p-2 rounded bg-slate-950/90 border border-slate-800 text-[11px] space-y-0.5">
+                  <div class="flex items-center justify-between gap-2"><b class="text-fuchsia-300">${_ce(it.author)}</b><span class="text-[9px] text-sky-400">${_ce(it.crawler_engine || 'Crawler')}</span></div>
+                  <div class="text-slate-200">${_ce((it.text || "").slice(0, 220))}</div>
+                  ${it.url ? `<a href="${_ce(it.url)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline text-[10px]">Open FB Post ↗</a>` : ""}
+                </div>`).join("");
+          }
+        }
+      } catch (e) {
+        if (box) box.innerHTML = `<div class="text-red-300 p-2">Error: ${_ce(e.message)}</div>`;
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "🕷 Pull FB via Crawler Now"; }
+      }
+    };
   })();
   </script>
 

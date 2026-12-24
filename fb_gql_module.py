@@ -65,6 +65,7 @@ NEXT_AUTO_FEED_TS: float = 0.0
 # Shared Query Cache & Single-Flight Locks
 FB_QUERY_CACHE: Dict[str, Dict[str, Any]] = {}
 FB_QUERY_LOCKS: Dict[str, asyncio.Lock] = {}
+_FB_CTX_CACHE: Dict[str, Any] = {}  # cookie_file_path -> cached FacebookContext (avoids slow 10s handshake every call)
 
 # Pause state callback wired by main.py (persisted in AUTH_SETTINGS)
 _PAUSE_STATE_GETTER: Optional[Callable[[], Dict[str, Any]]] = None
@@ -235,6 +236,8 @@ def upsert_runtime_cookie(
 
     # Clear any old expired/cooldown status for this c_user immediately!
     FB_COOLDOWN.pop(uid, None)
+    for _ck in [k for k in list(_FB_CTX_CACHE) if uid[-6:] in k]:
+        _FB_CTX_CACHE.pop(_ck, None)
     st = FB_POOL_STATS.get(uid)
     if st:
         st["status"] = "IDLE"
@@ -253,6 +256,8 @@ def delete_runtime_cookie(c_user: str) -> Tuple[bool, str]:
     if len(RUNTIME_FB_COOKIES) == before:
         return False, "Only website-added (UI) cookies can be deleted here; Render Env cookies can be overridden by adding the same c_user above."
     FB_COOLDOWN.pop(uid, None)
+    for _ck in [k for k in list(_FB_CTX_CACHE) if uid[-6:] in k]:
+        _FB_CTX_CACHE.pop(_ck, None)
     FB_POOL_STATS.pop(uid, None)
     return True, f"Removed UI FB cookie (uid:{_mask_val(uid)})."
 
@@ -429,6 +434,8 @@ def _mark_fb_ok(item: Dict[str, Any]):
     now = time.time()
     uid = item["c_user"]
     FB_COOLDOWN.pop(uid, None)
+    for _ck in [k for k in list(_FB_CTX_CACHE) if uid[-6:] in k]:
+        _FB_CTX_CACHE.pop(_ck, None)
     st = _fb_stat(item)
     _prune_account_usage(st, now)
     st["calls_ok"] = int(st.get("calls_ok", 0)) + 1
@@ -458,7 +465,12 @@ def _mark_fb_fail(item: Dict[str, Any], err: Any) -> str:
     global FB_GLOBAL_PAUSE_UNTIL
     now = time.time()
     uid = item["c_user"]
-    msg = (str(err) or repr(err)).strip()
+    if isinstance(err, (asyncio.TimeoutError, TimeoutError)):
+        msg = "Timeout (>26s on Render IP) — auto-fallback to Crawler active"
+        for _ck in [k for k in list(_FB_CTX_CACHE) if uid[-6:] in k]:
+            _FB_CTX_CACHE.pop(_ck, None)
+    else:
+        msg = (str(err) or repr(err)).strip()
     low = msg.lower()
 
     is_checkpoint = any(k in low for k in (
@@ -479,6 +491,8 @@ def _mark_fb_fail(item: Dict[str, Any], err: Any) -> str:
     st["streak_calls"] = 0
 
     if is_checkpoint:
+        for _ck in [k for k in list(_FB_CTX_CACHE) if uid[-6:] in k]:
+            _FB_CTX_CACHE.pop(_ck, None)
         cd = 7200  # 2h backoff — Super Admin can replace cookie live from UI anytime
         st["auth_errors"] = int(st.get("auth_errors", 0)) + 1
         st["status"] = "DEAD"
@@ -615,12 +629,28 @@ def _extract_post_record(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def _sync_gql_search(cookies_file: Optional[str], query: str, scope: str, max_items: int) -> List[Dict[str, Any]]:
-    """Blocking call executed inside asyncio.to_thread so FastAPI event loop stays 100% responsive."""
+def _get_or_create_ctx(cookies_file: Optional[str]):
+    ckey = cookies_file or "__anon__"
+    ctx = _FB_CTX_CACHE.get(ckey)
+    if ctx is None:
+        ctx = _fgs.FacebookContext(cookies_file=cookies_file, quiet=True) if cookies_file else _fgs.FacebookContext(quiet=True)
+        _FB_CTX_CACHE[ckey] = ctx
+        if len(_FB_CTX_CACHE) > 30:
+            _FB_CTX_CACHE.pop(next(iter(_FB_CTX_CACHE)), None)
+    return ctx
+
+
+def _sync_gql_search(cookies_file: Optional[str], query: str, scope: str, max_items: int, soft_budget_s: float = 26.0) -> List[Dict[str, Any]]:
+    """
+    Blocking call executed inside asyncio.to_thread.
+    Reuses FacebookContext per cookie (saves ~10s handshake per call) and stops cleanly at
+    soft_budget_s so any already-collected posts are returned instead of throwing TimeoutError!
+    """
     if not FGS_INSTALLED or _fgs is None:
         raise RuntimeError(f"facebook-gql-scraper not installed ({FGS_IMPORT_ERR})")
 
-    ctx = _fgs.FacebookContext(cookies_file=cookies_file, quiet=True) if cookies_file else _fgs.FacebookContext(quiet=True)
+    deadline = time.monotonic() + max(10.0, soft_budget_s)
+    ctx = _get_or_create_ctx(cookies_file)
     engine = _fgs.SearchEngine(ctx)
 
     filter_map = {"all": "post", "posts": "post", "groups": "group", "reels": "video"}
@@ -644,12 +674,12 @@ def _sync_gql_search(cookies_file: Optional[str], query: str, scope: str, max_it
     if iterator is None:
         return rows
 
-    eff_limit = random.randint(max(6, max_items - 3), max_items) if max_items > 6 else max_items
+    eff_limit = min(14, max(5, max_items))
     for raw_item in iterator:
         rec = _extract_post_record(raw_item)
         if rec:
             rows.append(rec)
-        if len(rows) >= eff_limit:
+        if len(rows) >= eff_limit or time.monotonic() >= deadline:
             break
     return rows
 
@@ -721,8 +751,8 @@ async def search_fb_gql(
                     await _pace_fb_call()
                     cpath = _write_slot_cookie_file(slot_item)
                     raw_records = await asyncio.wait_for(
-                        asyncio.to_thread(_sync_gql_search, cpath, q_eff, scope, max_items),
-                        timeout=24,
+                        asyncio.to_thread(_sync_gql_search, cpath, q_eff, scope, max_items, 26.0),
+                        timeout=36,
                     )
                     _mark_fb_ok(slot_item)
                     used_ok = True
@@ -787,6 +817,7 @@ def reset_fb_pool() -> Dict[str, Any]:
     FB_GLOBAL_PAUSE_UNTIL = 0.0
     FB_SESSION_CALLS_SINCE_BREAK = 0
     FB_COOLDOWN.clear()
+    _FB_CTX_CACHE.clear()
     for st in FB_POOL_STATS.values():
         st["cooldown_until"] = 0.0
         st["cooldown_reason"] = ""
@@ -817,8 +848,8 @@ async def test_fb_pool() -> Tuple[bool, str, Dict[str, Any]]:
             await _pace_fb_call()
             cpath = _write_slot_cookie_file(slot_item)
             await asyncio.wait_for(
-                asyncio.to_thread(_sync_gql_search, cpath, "Rajasthan", "posts", 3),
-                timeout=20,
+                asyncio.to_thread(_sync_gql_search, cpath, "Rajasthan", "posts", 3, 22.0),
+                timeout=32,
             )
             _mark_fb_ok(slot_item)
         except Exception as e:
