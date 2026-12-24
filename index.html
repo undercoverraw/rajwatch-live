@@ -348,6 +348,8 @@
             </div>
             <div class="flex items-center gap-1.5">
               <span id="aiQuotaBadge" class="px-2 py-0.5 rounded-full bg-violet-950/70 border border-violet-500/45 text-violet-200 text-[10px] font-bold">✨ AI: --</span>
+              <button type="button" onclick="switchRightPanel('digest')" title="Open Daily Division &amp; District AI Digest in Right Panel" class="px-2 py-1 rounded-lg bg-violet-950/70 hover:bg-violet-800/60 border border-violet-500/45 text-violet-200 text-[10px] font-bold">🧠 Digest</button>
+              <button type="button" onclick="switchRightPanel('heatmap')" title="Open Buzz Heatmap in Right Panel" class="px-2 py-1 rounded-lg bg-orange-950/70 hover:bg-orange-800/60 border border-orange-500/45 text-orange-200 text-[10px] font-bold">🔥 Heatmap</button>
               <button onclick="openAiSearchModal()" title="Search live &amp; historical intelligence archive" class="px-2.5 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-[11px] font-extrabold shadow">✨ AI Search</button>
             </div>
           </div>
@@ -374,24 +376,29 @@
         </div>
 
         
-        <div id="divisionActiveBanner" class="hidden rounded-xl bg-amber-950/25 border border-amber-400/55 p-3 text-xs space-y-2.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <span id="divisionBannerText" class="text-amber-200">🗺️ Division Focus Active</span>
-              <span id="divBgSyncPill" class="hidden px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/60 text-sky-200 text-[10px] font-extrabold animate-pulse">↻ Updating live in background...</span>
+        <div id="divisionActiveBanner" class="hidden rounded-xl bg-amber-950/25 border border-amber-400/50 px-2.5 py-2 text-xs space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span id="divisionBannerText" class="text-amber-200 font-bold text-[11px] truncate max-w-[340px]">🗺️ Division Focus</span>
+              <span id="divBgSyncPill" class="hidden px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/60 text-sky-200 text-[10px] font-extrabold animate-pulse">↻ Syncing...</span>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1">
               <div class="inline-flex items-center bg-slate-950/90 p-0.5 rounded-lg border border-slate-700 text-[10px]">
-                <button id="divViewSplitBtn" type="button" onclick="setDivisionLayout('split')" class="px-2 py-1 rounded-md bg-sky-600 text-white font-bold">⊞ Split (X | News)</button>
-                <button id="divViewAllBtn" type="button" onclick="setDivisionLayout('combined')" class="px-2 py-1 rounded-md text-slate-300 font-semibold">☰ Combined</button>
+                <button id="divViewSplitBtn" type="button" onclick="setDivisionLayout('split')" class="px-1.5 py-0.5 rounded bg-sky-600 text-white font-bold">⊞ Split</button>
+                <button id="divViewAllBtn" type="button" onclick="setDivisionLayout('combined')" class="px-1.5 py-0.5 rounded text-slate-300 font-semibold">☰ List</button>
               </div>
-              <button id="divKeyLeadersToggleBtn" type="button" onclick="toggleDivisionKeyLeadersOnly()" title="Show tweets only from Key Division Leaders or all quality Division tweets" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 border border-emerald-400/55 text-emerald-200 text-[10px] font-bold">👑 Key Leaders X: ON</button>
-              <button type="button" onclick="refreshActiveDivision()" title="Search fresh Web News, Papers, YouTube, FB &amp; X for this Division" class="px-2.5 py-1 rounded-lg bg-sky-600/30 hover:bg-sky-600/45 border border-sky-400/55 text-sky-200 text-[10px] font-bold">↻ Refresh Division</button>
-              <button onclick="runDivisionAiBrief()" class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[10px] font-bold">✨ Division Report</button>
-              <button onclick="selectDivision('')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 text-[10px] font-bold">All RJ ✕</button>
+              <button id="divKeyLeadersToggleBtn" type="button" onclick="toggleDivisionKeyLeadersOnly()" title="Show tweets only from Key Division Leaders or all quality Division tweets" class="px-2 py-1 rounded-lg bg-emerald-600/25 border border-emerald-400/55 text-emerald-200 text-[10px] font-bold">👑 Key X: ON</button>
+              <button id="divDateDrawerBtn" type="button" onclick="toggleDivSubDrawer('divDateDrawer','divDateDrawerBtn')" class="px-2 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-amber-500/40 text-amber-200 text-[10px] font-bold">📅 Date ▾</button>
+              <button id="divLeadersDrawerBtn" type="button" onclick="toggleDivSubDrawer('divLeadersDrawer','divLeadersDrawerBtn')" class="px-2 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-sky-500/40 text-sky-200 text-[10px] font-bold">👑 Leaders <span id="divLeadersCntBadge" class="text-[9px] opacity-80"></span> ▾</button>
+              <button type="button" onclick="switchRightPanel('digest')" title="Open Daily Division &amp; District AI Digest in Right Panel" class="px-2 py-1 rounded-lg bg-violet-600/25 hover:bg-violet-600/45 border border-violet-400/50 text-violet-200 text-[10px] font-bold">🧠 Digest →</button>
+              <button type="button" onclick="switchRightPanel('heatmap')" title="Open Buzz Heatmap in Right Panel" class="px-2 py-1 rounded-lg bg-orange-600/25 hover:bg-orange-600/45 border border-orange-400/50 text-orange-200 text-[10px] font-bold">🔥 Heatmap →</button>
+              <button type="button" onclick="refreshActiveDivision()" title="Refresh Division Web News, Papers, YouTube, FB &amp; X" class="px-2 py-1 rounded-lg bg-sky-600/30 hover:bg-sky-600/45 border border-sky-400/55 text-sky-200 text-[10px] font-bold">↻</button>
+              <button onclick="runDivisionAiBrief()" title="Generate AI Division Brief" class="px-2 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[10px] font-bold">✨ Report</button>
+              <button onclick="selectDivision('')" title="Exit Division Mode (All Rajasthan)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 text-[10px] font-bold">✕</button>
             </div>
           </div>
-          <div class="pt-2 border-t border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+
+          <div id="divDateDrawer" class="hidden pt-1.5 border-t border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">📅 Division Date:</span>
               <button type="button" id="divDateTodayBtn" onclick="setDivisionQuickDate(0)" class="px-2 py-0.5 rounded-lg bg-emerald-600 text-white font-bold text-[10px]">● Today</button>
@@ -399,9 +406,10 @@
               <button type="button" id="divDate2dBtn" onclick="setDivisionQuickDate(2)" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-semibold text-[10px]">2 Days Ago</button>
               <input id="divDatePicker" type="date" onchange="onDivisionDatePick()" class="bg-slate-950 border border-amber-500/50 rounded-lg px-2 py-0.5 text-[11px] text-amber-100 font-semibold focus:outline-none cursor-pointer" />
             </div>
-            <button type="button" onclick="scrollToDailyDigest()" class="px-2.5 py-0.5 rounded-lg bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/55 text-violet-100 text-[10px] font-bold">🧠 District Hot-Topic Digest ↓</button>
+            <button type="button" onclick="scrollToDailyDigest()" class="px-2.5 py-0.5 rounded-lg bg-violet-600/30 hover:bg-violet-600/50 border border-violet-400/55 text-violet-100 text-[10px] font-bold">🧠 Open District Digest →</button>
           </div>
-          <div class="pt-2 border-t border-amber-500/25 space-y-1.5">
+
+          <div id="divLeadersDrawer" class="hidden pt-1.5 border-t border-amber-500/25 space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">👑 Key Division Leaders (Verified X Handles — Click to Filter)</span>
               <div id="divLeaderAdminBtns" class="hidden flex items-center gap-1.5">
@@ -409,55 +417,7 @@
                 <button type="button" onclick="resetDivisionLeadersToDefault()" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 text-[10px] font-bold">↺ Reset Defaults</button>
               </div>
             </div>
-            <div id="divLeadersChips" class="flex flex-wrap gap-1.5"></div>
-          </div>
-        </div>
-
-        <div id="dailyDigestCard" class="glass-accent rounded-xl p-3 border-violet-500/45 space-y-2.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="min-w-0">
-              <h3 class="text-xs font-extrabold text-violet-300 uppercase tracking-wide flex flex-wrap items-center gap-1.5">
-                <span>🧠 Daily Division &amp; District AI Hot-Topic Digest</span>
-                <span id="ddDateBadge" class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[9px] font-extrabold">TODAY</span>
-                <span id="ddScopeBadge" class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-200 text-[9px] font-bold">ALL 7 DIVISIONS</span>
-                <span id="ddCacheBadge" class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[9px] font-extrabold">⚡ 1x/Day Cached</span>
-              </h3>
-              <p id="ddMetaLine" class="text-[10px] text-slate-400 mt-0.5">Loading daily division &amp; district hot-topic analysis (cached 1x/day to save AI credits)...</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-              <button type="button" onclick="copyDailyDigestBrief()" title="Copy Daily Division &amp; District Brief for WhatsApp" class="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/50 text-emerald-200 text-[10px] font-bold">📋 Brief</button>
-              <button id="ddAdminForceBtn" type="button" onclick="loadDailyDigest(true)" title="Admin Only: Re-analyze today with AI (1 call updates all 7 divisions)" class="hidden px-2.5 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-[10px] font-extrabold shadow">↻ Re-Analyze AI</button>
-              <button onclick="toggleWidget('wBodyDailyDigest')" id="wBtn_wBodyDailyDigest" class="px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold">Hide</button>
-            </div>
-          </div>
-          <div id="wBodyDailyDigest" class="space-y-2.5">
-            <div id="ddSummaryBox" class="p-2.5 rounded-xl bg-violet-950/35 border border-violet-500/35 text-xs text-slate-100 leading-relaxed space-y-1.5">
-              <div class="text-slate-400 text-[11px]">Preparing daily district hot-topic brief...</div>
-            </div>
-            <div id="ddDistrictGrid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2"></div>
-          </div>
-        </div>
-
-        <div id="buzzHeatmapCard" class="glass-accent rounded-xl p-3 border-orange-500/40 space-y-2.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 class="text-xs font-extrabold text-orange-300 uppercase tracking-wide flex items-center gap-1.5">
-                <span>🔥 Social Media &amp; News Buzz Heatmap</span>
-                <span id="hmScopeBadge" class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-200 text-[9px] font-bold">ALL RAJASTHAN</span>
-                <span id="hmAiBadge" class="hidden px-1.5 py-0.5 rounded bg-violet-500/25 border border-violet-400/50 text-violet-200 text-[9px] font-extrabold">✨ AI ANALYZED</span>
-              </h3>
-              <p id="hmHeadline" class="text-[11px] text-slate-300 mt-0.5">Live topic heat across X, News, Papers, YouTube &amp; FB — click any tile to filter or run AI Analyze.</p>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button id="hmAiBtn" onclick="loadSocialHeatmap(true, false)" class="px-2.5 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-[10px] font-extrabold shadow">✨ AI Analyze</button>
-              <button id="hmReAnalyzeBtn" onclick="loadSocialHeatmap(true, true)" title="Cache ko bypass karke naye data par fresh AI analyze karein" class="hidden px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/55 text-amber-200 text-[10px] font-bold">↻ Re-Analyze</button>
-              <button onclick="loadSocialHeatmap(false, true)" title="Refresh live heatmap" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold">↻</button>
-              <button onclick="toggleWidget('wBodyHeatmap')" id="wBtn_wBodyHeatmap" class="px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold">Hide</button>
-            </div>
-          </div>
-          <div id="wBodyHeatmap" class="space-y-2">
-            <div id="hmTilesGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2"></div>
-            <div id="hmDivStrip" class="hidden pt-1.5 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5 text-[10px]"></div>
+            <div id="divLeadersChips" class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto thin-scroll"></div>
           </div>
         </div>
 
@@ -580,8 +540,8 @@
         </div>
 
         
-        <div id="hotTopicsView" class="hidden space-y-3">
-          <div class="glass-accent rounded-xl p-3.5 border-amber-500/45 flex flex-wrap items-center justify-between gap-2">
+        <div id="hotTopicsView" class="hidden space-y-2.5">
+          <div class="glass-accent rounded-xl px-3 py-2 border-amber-500/45 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-sm font-extrabold text-white flex items-center gap-2">
                 <span>🔥 Hot Topics — Most Discussed Issues in Rajasthan Today</span>
@@ -764,7 +724,16 @@
       </section>
 
       
-      <aside id="graphPane" class="lg:col-span-4 pane-scroll thin-scroll space-y-3 pl-0.5 pr-1">
+      <aside id="graphPane" class="lg:col-span-4 pane-scroll thin-scroll space-y-2.5 pl-0.5 pr-1">
+        <div class="sticky top-0 z-10 bg-[#050914]/95 backdrop-blur pb-1.5 pt-0.5">
+          <div class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-900/95 border border-slate-700/80 text-[11px]">
+            <button id="rpTabGraphs" type="button" onclick="switchRightPanel('graphs')" class="py-1.5 px-2 rounded-lg bg-sky-600 text-white font-extrabold shadow transition">📊 Graphs</button>
+            <button id="rpTabDigest" type="button" onclick="switchRightPanel('digest')" class="py-1.5 px-2 rounded-lg text-violet-200 hover:bg-slate-800 font-bold transition">🧠 AI Digest</button>
+            <button id="rpTabHeatmap" type="button" onclick="switchRightPanel('heatmap')" class="py-1.5 px-2 rounded-lg text-orange-200 hover:bg-slate-800 font-bold transition">🔥 Heatmap</button>
+          </div>
+        </div>
+
+        <div id="rpPaneGraphs" class="space-y-3">
         <div class="grid grid-cols-4 gap-1.5">
           <div class="glass rounded-xl p-2 border-red-500/35 text-center cursor-pointer hover:border-red-400" onclick="setSentFilter('negative')">
             <div class="text-[9px] text-red-400 font-bold uppercase">Neg</div>
@@ -884,6 +853,59 @@
             <button onclick="toggleWidget('sourcesBox')" id="wBtn_sourcesBox" class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold">Hide</button>
           </div>
           <div id="sourcesBox" class="space-y-1 text-[11px]"></div>
+        </div>
+      </div>
+
+        <div id="rpPaneDigest" class="hidden space-y-3">
+          <div id="dailyDigestCard" class="glass-accent rounded-xl p-3 border-violet-500/45 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0">
+                <h3 class="text-xs font-extrabold text-violet-300 uppercase tracking-wide flex flex-wrap items-center gap-1.5">
+                  <span>🧠 Daily Division &amp; District AI Digest</span>
+                  <span id="ddDateBadge" class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[9px] font-extrabold">TODAY</span>
+                  <span id="ddScopeBadge" class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-200 text-[9px] font-bold">ALL 7 DIVISIONS</span>
+                  <span id="ddCacheBadge" class="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[9px] font-extrabold">⚡ 1x/Day</span>
+                </h3>
+                <p id="ddMetaLine" class="text-[10px] text-slate-400 mt-0.5">Loading daily division &amp; district hot-topic analysis (cached 1x/day to save AI credits)...</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-1 shrink-0">
+                <button type="button" onclick="copyDailyDigestBrief()" title="Copy Daily Division &amp; District Brief for WhatsApp" class="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/50 text-emerald-200 text-[10px] font-bold">📋 Brief</button>
+                <button id="ddAdminForceBtn" type="button" onclick="loadDailyDigest(true)" title="Admin Only: Re-analyze today with AI (1 call updates all 7 divisions)" class="hidden px-2 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-[10px] font-extrabold shadow">↻ AI</button>
+                <button onclick="toggleWidget('wBodyDailyDigest')" id="wBtn_wBodyDailyDigest" class="hidden px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold">Hide</button>
+              </div>
+            </div>
+            <div id="wBodyDailyDigest" class="space-y-2.5">
+              <div id="ddSummaryBox" class="p-2.5 rounded-xl bg-violet-950/35 border border-violet-500/35 text-xs text-slate-100 leading-relaxed space-y-1.5">
+                <div class="text-slate-400 text-[11px]">Preparing daily district hot-topic brief...</div>
+              </div>
+              <div id="ddDistrictGrid" class="grid grid-cols-1 gap-2"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rpPaneHeatmap" class="hidden space-y-3">
+          <div id="buzzHeatmapCard" class="glass-accent rounded-xl p-3 border-orange-500/40 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0">
+                <h3 class="text-xs font-extrabold text-orange-300 uppercase tracking-wide flex flex-wrap items-center gap-1.5">
+                  <span>🔥 Social &amp; News Buzz Heatmap</span>
+                  <span id="hmScopeBadge" class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-200 text-[9px] font-bold">ALL RAJASTHAN</span>
+                  <span id="hmAiBadge" class="hidden px-1.5 py-0.5 rounded bg-violet-500/25 border border-violet-400/50 text-violet-200 text-[9px] font-extrabold">✨ AI</span>
+                </h3>
+                <p id="hmHeadline" class="text-[11px] text-slate-300 mt-0.5">Live topic heat across X, News, Papers, YouTube &amp; FB — click any tile to filter or run AI Analyze.</p>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button id="hmAiBtn" onclick="loadSocialHeatmap(true, false)" class="px-2 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white text-[10px] font-extrabold shadow">✨ AI Analyze</button>
+                <button id="hmReAnalyzeBtn" onclick="loadSocialHeatmap(true, true)" title="Re-analyze fresh data bypassing cache" class="hidden px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/55 text-amber-200 text-[10px] font-bold">↻</button>
+                <button onclick="loadSocialHeatmap(false, true)" title="Refresh live heatmap" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold">↻</button>
+                <button onclick="toggleWidget('wBodyHeatmap')" id="wBtn_wBodyHeatmap" class="hidden px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white text-[10px] font-bold">Hide</button>
+              </div>
+            </div>
+            <div id="wBodyHeatmap" class="space-y-2">
+              <div id="hmTilesGrid" class="grid grid-cols-2 gap-2"></div>
+              <div id="hmDivStrip" class="hidden pt-1.5 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5 text-[10px]"></div>
+            </div>
+          </div>
         </div>
       </aside>
     </div>
@@ -1853,6 +1875,88 @@
     };
 
     setInterval(() => refreshIntelUpgrades(false), 300000);
+  })();
+  </script>
+
+
+  <script>
+  (function(){
+    window.switchRightPanel = function(tab) {
+      const gp = document.getElementById("graphPane");
+      if (gp && gp.classList.contains("hidden") && typeof window.toggleSection === "function") {
+        window.toggleSection("graphPane");
+      }
+      const tabs = {
+        graphs: ["rpTabGraphs", "rpPaneGraphs", "bg-sky-600 text-white font-extrabold shadow"],
+        digest: ["rpTabDigest", "rpPaneDigest", "bg-violet-600 text-white font-extrabold shadow"],
+        heatmap: ["rpTabHeatmap", "rpPaneHeatmap", "bg-orange-600 text-white font-extrabold shadow"]
+      };
+      const offCls = {
+        graphs: "text-slate-300 hover:bg-slate-800 font-bold",
+        digest: "text-violet-200 hover:bg-slate-800 font-bold",
+        heatmap: "text-orange-200 hover:bg-slate-800 font-bold"
+      };
+      Object.keys(tabs).forEach(k => {
+        const btn = document.getElementById(tabs[k][0]);
+        const pane = document.getElementById(tabs[k][1]);
+        const on = (k === tab);
+        if (pane) pane.classList.toggle("hidden", !on);
+        if (btn) btn.className = "py-1.5 px-2 rounded-lg transition " + (on ? tabs[k][2] : offCls[k]);
+      });
+      if (tab === "digest") {
+        const wb = document.getElementById("wBodyDailyDigest");
+        if (wb) wb.classList.remove("hidden");
+      } else if (tab === "heatmap") {
+        const wh = document.getElementById("wBodyHeatmap");
+        if (wh) wh.classList.remove("hidden");
+      }
+      if (gp && window.innerWidth < 1024) {
+        gp.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    };
+
+    window.toggleDivSubDrawer = function(drawerId, btnId) {
+      const dr = document.getElementById(drawerId);
+      const btn = document.getElementById(btnId);
+      if (!dr) return;
+      const nowOpen = dr.classList.toggle("hidden") === false;
+      if (btn) {
+        btn.classList.toggle("ring-1", nowOpen);
+        btn.classList.toggle("ring-amber-400/70", nowOpen);
+      }
+    };
+
+    // Override scrollToDailyDigest so any button opens Right Sidebar -> AI Digest cleanly
+    const _overrideScroll = function() {
+      window.scrollToDailyDigest = function() { window.switchRightPanel("digest"); };
+    };
+    _overrideScroll();
+    window.addEventListener("load", _overrideScroll);
+
+    // Keep compact count badge on "👑 Leaders (N) ▾" button synced automatically
+    const chipsEl = document.getElementById("divLeadersChips");
+    if (chipsEl && window.MutationObserver) {
+      const _syncLeaderCnt = () => {
+        const b = document.getElementById("divLeadersCntBadge");
+        if (!b) return;
+        const n = chipsEl.children.length;
+        b.textContent = n > 0 ? "(" + n + ")" : "";
+      };
+      new MutationObserver(_syncLeaderCnt).observe(chipsEl, { childList: true });
+      _syncLeaderCnt();
+    }
+
+    // Rename top toggle button text cleanly to "Side Panel: ON/OFF" clarity while keeping original toggleSection behavior
+    const _gpBtn = document.getElementById("toggleGraphPaneBtn");
+    if (_gpBtn && window.MutationObserver) {
+      const _relabel = () => {
+        if (_gpBtn.textContent.startsWith("Graphs:")) {
+          _gpBtn.textContent = _gpBtn.textContent.replace("Graphs:", "Panel:");
+        }
+      };
+      new MutationObserver(_relabel).observe(_gpBtn, { childList: true, characterData: true, subtree: true });
+      _relabel();
+    }
   })();
   </script>
 
