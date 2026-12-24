@@ -2030,6 +2030,8 @@ async def load_state():
             USERS_DB.update(a.get("users") or {})
             DEPT_ACCOUNTS_DB.update(a.get("dept_accounts") or {})
             DYNAMIC_ADMINS_DB.update(a.get("dynamic_admins") or {})
+            if isinstance(a.get("fb_runtime_cookies"), list):
+                fb_gql_module.load_runtime_cookies(a.get("fb_runtime_cookies"))
             if isinstance(a.get("auth_settings"), dict):
                 if "otp_login_enabled" in a["auth_settings"]:
                     AUTH_SETTINGS["otp_login_enabled"] = bool(a["auth_settings"]["otp_login_enabled"])
@@ -2247,6 +2249,7 @@ async def save_state(force: bool = False, include_heavy: bool = False, force_day
                 "users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB,
                 "dynamic_admins": DYNAMIC_ADMINS_DB, "sessions": live_sessions,
                 "auth_settings": AUTH_SETTINGS,
+                "fb_runtime_cookies": fb_gql_module.export_runtime_cookies(),
             })
             _queue_set(AUTH_KEY, _kv_pack(auth_raw), 2592000)
 
@@ -2354,6 +2357,13 @@ async def background_collector_loop():
                         await fetch_watchlist_handles(watched_union[:18], force=False)
                     except Exception:
                         pass
+
+            # Automatic 10-minute Facebook Live Feed (exact counterpart of X auto-collector, distributed across all healthy FB IDs!)
+            if not is_fb_gql_paused():
+                try:
+                    await get_fb_live(kw, False)
+                except Exception as e_fb:
+                    log.debug("FB 10m auto collector skip: %s", e_fb)
 
             # Demand-driven "Hot Divisions" warming: keep recently opened divisions warm in background!
             global _HOT_DIV_TURN
@@ -3713,6 +3723,54 @@ async def admin_fb_pool_test(admin: Dict[str, Any] = Depends(require_admin)):
     return {"ok": ok, "message": msg, "fb_pool": rep}
 
 
+class FbCookieUpsertReq(BaseModel):
+    c_user: str = ""
+    xs: str = ""
+    datr: str = ""
+    fr: str = ""
+    label: str = ""
+    cookies_json: str = ""
+
+
+@app.post("/api/admin/fb-pool/cookie")
+async def admin_fb_upsert_cookie(req: FbCookieUpsertReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    """Super Admin Only: Add or live-update a Facebook account cookie directly from the website (persisted in Upstash)."""
+    ok, msg, uid = fb_gql_module.upsert_runtime_cookie(
+        c_user=req.c_user, xs=req.xs, datr=req.datr, fr=req.fr,
+        label=req.label, cookies_json=req.cookies_json, updated_by=super_admin["email"],
+    )
+    if not ok:
+        raise HTTPException(400, msg)
+    mark_auth_dirty(urgent=True)
+    await save_state()
+    record_user_event(
+        super_admin["email"], "FB_COOKIE_UPDATE",
+        f"Super Admin updated live FB cookie (uid:{uid[-4:] if len(uid) >= 4 else '****'})",
+        ip=super_admin["ip"], device=super_admin["device"], actor_name=super_admin["name"],
+    )
+    rep = fb_gql_module.get_fb_pool_report()
+    rep["crawl_status"] = crawl_module.get_crawl_status()
+    return {"ok": True, "message": msg, "fb_pool": rep}
+
+
+@app.delete("/api/admin/fb-pool/cookie/{c_user}")
+async def admin_fb_delete_cookie(c_user: str, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    """Super Admin Only: Delete a website-added FB cookie slot."""
+    ok, msg = fb_gql_module.delete_runtime_cookie(c_user)
+    if not ok:
+        raise HTTPException(400, msg)
+    mark_auth_dirty(urgent=True)
+    await save_state()
+    record_user_event(
+        super_admin["email"], "FB_COOKIE_UPDATE",
+        f"Super Admin deleted UI FB cookie (uid:{c_user[-4:] if len(c_user) >= 4 else '****'})",
+        ip=super_admin["ip"], device=super_admin["device"], actor_name=super_admin["name"],
+    )
+    rep = fb_gql_module.get_fb_pool_report()
+    rep["crawl_status"] = crawl_module.get_crawl_status()
+    return {"ok": True, "message": msg, "fb_pool": rep}
+
+
 class CrawlTestReq(BaseModel):
     url: str
     allow_js: bool = False
@@ -4277,6 +4335,120 @@ async def get_x_leaders_live(force: bool = False):
     res = await swr("x:leaders_stream", 180, factory, force=force, min_gap=25)
     rows = [t for t in all_recent_tweets(time.time(), hours_back=24) if t.get("leaders")]
     return rows, res["status"], res["error"]
+
+FB_AUTO_FEED_TTL: int = max(300, int(os.getenv("FB_AUTO_FEED_SECONDS", "600")))  # 10 min automatic FB refresh!
+_FB_AUTO_QUERY_ROTATION: List[str] = [
+    "Bhajanlal Sharma Rajasthan",
+    "RajCMO Rajasthan government",
+    "Rajasthan BJP Congress news",
+    "RPSC Jaipur Rajasthan news",
+    "Ashok Gehlot Sachin Pilot Rajasthan",
+    "Rajasthan police cabinet news",
+]
+_FB_AUTO_TURN: int = 0
+
+
+async def get_fb_live(kw: List[str], force: bool = False) -> List[Dict[str, Any]]:
+    """
+    Automatic 10-minute Facebook Live Feed (exact counterpart of get_x_live!).
+    Rotates Rajasthan political/news queries across ALL healthy FB accounts automatically
+    without requiring manual search, filters out junk, expands truncated snippets, and ingests into DAY_STORES.
+    """
+    if is_fb_gql_paused():
+        return [m for m in all_recent_media(time.time(), hours_back=24) if m.get("source") in ("FACEBOOK", "INSTAGRAM")]
+
+    async def factory():
+        global _FB_AUTO_TURN
+        now_t = time.time()
+        pool_cnt = len(fb_gql_module.get_fb_cookie_pool())
+        collected: List[Dict[str, Any]] = []
+
+        if fb_gql_module.FGS_INSTALLED and pool_cnt > 0 and not is_fb_gql_paused():
+            # Pick 2 rotating queries per 10-min cycle (or up to 3 if 3+ FB IDs are configured)
+            batch_q_cnt = min(3, max(2, pool_cnt))
+            queries_batch: List[str] = []
+            for _ in range(batch_q_cnt):
+                q_pick = _FB_AUTO_QUERY_ROTATION[_FB_AUTO_TURN % len(_FB_AUTO_QUERY_ROTATION)]
+                _FB_AUTO_TURN += 1
+                queries_batch.append(q_pick)
+
+            for q_run in queries_batch:
+                try:
+                    its, err = await fb_gql_module.search_fb_gql(
+                        q_run, scope="all", rajasthan_only=False, max_items=22, force=force,
+                        ttl_override=FB_AUTO_FEED_TTL,
+                        build_item_fn=build_item, parse_ts_fn=parse_timestamp,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    )
+                    for it in its:
+                        if fb_gql_module.is_political_or_news_fb(it.get("text", ""), it.get("author", "")):
+                            collected.append(it)
+                    if err and "paused" in err.lower():
+                        break
+                except Exception as e:
+                    log.debug("FB auto feed query(%s) skip: %s", q_run, e)
+
+        # Also blend Serper FB if GQL returned few items, and auto-expand truncated snippets via crawler!
+        if len(collected) < 8 and get_serper_keys():
+            try:
+                serp_its = await get_fb_serper(kw or DEFAULT_KEYWORDS, force=False, ttl_override=1800)
+                if serp_its:
+                    await crawl_module.expand_truncated_posts(serp_its, _sem_get, _sem_post, max_expand=3, enrich_fn=enrich_item)
+                    collected.extend(serp_its)
+            except Exception:
+                pass
+
+        if collected:
+            ingest_items(collected)
+            health_ok("FB Auto Feed (10m)", len(collected))
+        fb_gql_module.LAST_AUTO_FEED_TS = time.time()
+        fb_gql_module.NEXT_AUTO_FEED_TS = fb_gql_module.LAST_AUTO_FEED_TS + FB_AUTO_FEED_TTL
+        return {"count": len(collected), "ts": now_t}
+
+    await swr("fb:auto_live_10m", FB_AUTO_FEED_TTL, factory, force=force, min_gap=60)
+    return [m for m in all_recent_media(time.time(), hours_back=24) if m.get("source") in ("FACEBOOK", "INSTAGRAM")]
+
+
+async def get_fb_filter_live(filter_kw: List[str], force: bool = False) -> List[Dict[str, Any]]:
+    """
+    Live Facebook keyword search when a user applies/searches filters (exact counterpart of get_x_filter_live!).
+    Uses multi-ID FB GraphQL + Serper FB + integrated Crawler full-text expansion, and caches results for 10 min.
+    """
+    if not filter_kw:
+        return []
+    key = "fbf:" + "|".join(sorted(k.lower() for k in filter_kw[:4]))
+
+    async def factory():
+        found: List[Dict[str, Any]] = []
+        if fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool() and not is_fb_gql_paused():
+            for kw_item in filter_kw[:2]:
+                try:
+                    gql_its, _ = await fb_gql_module.search_fb_gql(
+                        kw_item, scope="all", rajasthan_only=True, max_items=22, force=force,
+                        ttl_override=FB_AUTO_FEED_TTL,
+                        build_item_fn=build_item, parse_ts_fn=parse_timestamp,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    )
+                    found.extend(gql_its)
+                except Exception:
+                    pass
+        if get_serper_keys() and len(found) < 10:
+            try:
+                s_its, _, _ = await _fb_search_serper_direct(
+                    filter_kw[0], scope="all", window="7d", rajasthan_only=True, force=force, page_num=1, hl_lang="en"
+                )
+                if s_its:
+                    await crawl_module.expand_truncated_posts(s_its, _sem_get, _sem_post, max_expand=3, enrich_fn=enrich_item)
+                    found.extend(s_its)
+            except Exception:
+                pass
+        if found:
+            ingest_items(found)
+            health_ok("FB Filter Live", len(found))
+        return found
+
+    return await swr(key, FB_AUTO_FEED_TTL, factory, force=force, min_gap=20)
+
 
 
 async def get_x_archive(kw: List[str], force: bool, date_window: Tuple[str, str]):
@@ -5951,28 +6123,16 @@ async def api_feed(
     elif live_filter and user_kws:
         # Employee applied/added a filter -> fetch LIVE X + News + Google Sheet Archive (Tweets + News + YouTube + Papers)!
         sheet_extra_media = []
-        # Pre-warm FB GraphQL in the background when a filter is applied so FB quota is used & cache is ready!
-        if fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool() and not is_fb_gql_paused():
-            _q_fb_warm = user_kws[0]
-            async def _warm_fb_kw(_kw: str = _q_fb_warm):
-                try:
-                    _gql_its, _ = await fb_gql_module.search_fb_gql(
-                        _kw, scope="all", rajasthan_only=True, force=False,
-                        build_item_fn=build_item, parse_ts_fn=parse_timestamp,
-                        health_ok_fn=health_ok, health_fail_fn=health_fail,
-                    )
-                    if _gql_its:
-                        ingest_items(_gql_its)
-                except Exception:
-                    pass
-            _t_fb = asyncio.create_task(_warm_fb_kw())
-            BG_TASKS.add(_t_fb)
-            _t_fb.add_done_callback(BG_TASKS.discard)
+        if not is_adm:
+            ok_q, retry_s = check_user_search_quota(user.get("email") or user.get("ip") or "")
+            if not ok_q:
+                raise HTTPException(429, f"Search quota reached ({USER_SEARCH_QUOTA_PER_MIN}/min). Retry in {retry_s}s.")
         lf_tasks = [
             get_x_filter_live(user_kws, True),
             get_news(user_kws, "en", None, True),
             get_news(user_kws, "hi", None, True),
             get_tv(False),
+            get_fb_filter_live(user_kws, True),
         ]
         if GSHEET_WEBHOOK_URL:
             lf_tasks.append(gsheet_query_cached(q=user_kws[0], limit=120))
@@ -5981,9 +6141,9 @@ async def api_feed(
         news_en = lf_res[1] if isinstance(lf_res[1], list) else []
         news_hi = lf_res[2] if isinstance(lf_res[2], list) else []
         live_tv = lf_res[3] if isinstance(lf_res[3], list) else []
-        fb_serp_lf = []
-        if len(lf_res) > 4 and isinstance(lf_res[4], list):
-            for gs_it in lf_res[4]:
+        fb_serp_lf = lf_res[4] if isinstance(lf_res[4], list) else []
+        if len(lf_res) > 5 and isinstance(lf_res[5], list):
+            for gs_it in lf_res[5]:
                 if gs_it.get("source") == "X":
                     sheet_extra_x.append(gs_it)
                 else:
@@ -6005,7 +6165,7 @@ async def api_feed(
                 get_x_filter_live(user_kws, force), get_x_leaders_live(False),
                 get_news(user_kws, "en", None, force), get_news(user_kws, "hi", None, force),
                 get_papers(False), get_youtube(False), get_extra(False), get_tv(False),
-                get_fb_serper(DEFAULT_KEYWORDS, False), get_meta_political_ads(False),
+                get_fb_filter_live(user_kws, force), get_meta_political_ads(False),
             )
             base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
             x_res = (x_res[0] + base_x, x_res[1], x_res[2])
@@ -6014,7 +6174,7 @@ async def api_feed(
                 get_x_live(DEFAULT_KEYWORDS, base_force), get_x_leaders_live(False),
                 get_news(DEFAULT_KEYWORDS, "en", None, base_force), get_news(DEFAULT_KEYWORDS, "hi", None, base_force),
                 get_papers(base_force), get_youtube(base_force), get_extra(base_force), get_tv(base_force),
-                get_fb_serper(DEFAULT_KEYWORDS, False), get_meta_political_ads(False),
+                get_fb_live(DEFAULT_KEYWORDS, base_force), get_meta_political_ads(False),
             )
         x_ld_items = x_ld_res[0] if isinstance(x_ld_res, tuple) else []
         fresh_media = news_hi + news_en + papers + yt_items + extra + (fb_serp if isinstance(fb_serp, list) else []) + (fb_ads if isinstance(fb_ads, list) else [])
@@ -8952,7 +9112,7 @@ async def api_fb_trending(
     tasks: List[Awaitable[Any]] = [get_meta_political_ads(force=force)]
     if gql_on:
         tasks.append(fb_gql_module.search_fb_gql(
-            "Rajasthan", scope="all", rajasthan_only=False, force=force,
+            "Rajasthan BJP Congress CM news", scope="all", rajasthan_only=False, max_items=22, force=force,
             build_item_fn=build_item, parse_ts_fn=parse_timestamp,
             health_ok_fn=health_ok, health_fail_fn=health_fail,
         ))
@@ -9092,6 +9252,16 @@ async def api_fb_keyword_search(
                     live_items.extend(ex_res[0])
 
     if live_items:
+        # Automatically expand truncated '...' Serper FB snippets into full post text via integrated crawler!
+        try:
+            expanded_n = await asyncio.wait_for(
+                crawl_module.expand_truncated_posts(live_items, _sem_get, _sem_post, max_expand=3, enrich_fn=enrich_item),
+                timeout=9.5,
+            )
+            if expanded_n > 0 and "Crawler Full-Text" not in engines_used:
+                engines_used.append(f"Crawler Full-Text ({expanded_n})")
+        except Exception:
+            pass
         now_ing = time.time()
         fresh_to_ingest = [it for it in live_items if not it.get("ts_approx") and (now_ing - float(it.get("ts", 0))) <= 72 * 3600]
         if fresh_to_ingest:
@@ -10595,6 +10765,18 @@ async def _live_web_search_for_ai(raw_query: str, div_key: str = "") -> Tuple[Li
         ]
         if get_serper_keys():
             tasks.append(("Google Web (Serper)", _web_search_serper_general(q_scoped, max_items=8)))
+        if crawl_module.get_crawl_status().get("crawl4ai_configured"):
+            async def _c4_web_items(_q: str = q_scoped) -> List[Dict[str, Any]]:
+                rows = await crawl_module.search_web_crawl4ai(_q, _sem_post, max_items=8)
+                return [
+                    build_item(
+                        id_=f"c4w_{hid(r['url'])}", source="NEWS",
+                        author=r.get("author") or "Web Search", text=r.get("snippet") or r.get("title") or "",
+                        url=r["url"], ts=time.time(),
+                    )
+                    for r in rows
+                ]
+            tasks.append(("Crawl4AI Live Search", _c4_web_items()))
 
         res_list = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
         for (ename, _), res in zip(tasks, res_list):
@@ -10635,6 +10817,14 @@ async def _live_web_search_for_ai(raw_query: str, div_key: str = "") -> Tuple[Li
             if len(dedup) >= 24:
                 break
         if dedup:
+            # Automatically crawl & enrich top 2 web search articles using Direct HTTP -> Crawl4AI -> ScrapingAnt
+            try:
+                await asyncio.wait_for(
+                    crawl_module.expand_truncated_posts(dedup, _sem_get, _sem_post, max_expand=2, enrich_fn=enrich_item),
+                    timeout=10.0,
+                )
+            except Exception:
+                pass
             health_ok("AI Live Web Search", len(dedup))
         return {"items": dedup, "engines": engines}
 
@@ -11423,12 +11613,13 @@ async def api_ai_explain(req: AiExplainReq, user: Dict[str, Any] = Depends(requi
     item_url = (it.get("url") if it else "") or ""
     if item_url and src != "X" and not any(d in item_url.lower() for d in ("x.com/", "twitter.com/", "youtube.com/", "youtu.be/")):
         try:
+            _is_fb_u = "facebook.com" in item_url.lower() or "fb.com" in item_url.lower()
             cr = await asyncio.wait_for(
-                crawl_module.read_article_text(item_url, _sem_get, _sem_post, allow_js=False, max_chars=900),
-                timeout=4.5,
+                crawl_module.read_article_text(item_url, _sem_get, _sem_post, allow_js=_is_fb_u, max_chars=1600),
+                timeout=12.0,
             )
             if cr.get("ok") and cr.get("text"):
-                article_excerpt = f"\nFull Article Excerpt ({cr.get('engine','Web')}): {cr['text'][:750]}"
+                article_excerpt = f"\nFull Article / Post Text ({cr.get('engine','Web')}): {cr['text'][:1400]}"
         except Exception:
             pass
     related.sort(key=lambda x: x.get("ts", 0), reverse=True)
