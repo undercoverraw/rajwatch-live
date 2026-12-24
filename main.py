@@ -149,7 +149,7 @@ def _parse_email_set(raw: str) -> Set[str]:
 
 
 _raw_super = os.getenv("SUPER_ADMIN_EMAILS", "") + " " + os.getenv("SUPER_ADMIN_EMAIL", "")
-SUPER_ADMIN_EMAILS: Set[str] = {"janmejay@alphanc.in"} | _parse_email_set(_raw_super)
+SUPER_ADMIN_EMAILS: Set[str] = {"janmejay@alphanc.in", "janmejay.pandey@alphanc.in"} | _parse_email_set(_raw_super)
 _raw_admins = os.getenv("ADMIN_EMAILS", "") + " " + os.getenv("ADMIN_EMAIL", "")
 ENV_ADMIN_EMAILS: Set[str] = _parse_email_set(_raw_admins)
 ADMIN_EMAILS: Set[str] = SUPER_ADMIN_EMAILS | ENV_ADMIN_EMAILS
@@ -3536,7 +3536,7 @@ async def admin_x_control(req: XControlReq, super_admin: Dict[str, Any] = Depend
     FEED_PAYLOAD_CACHE.clear()
     _bump_data_version()
     mark_auth_dirty(urgent=True)
-    schedule_save(1.0)
+    await save_state()
     record_user_event(
         super_admin["email"], "X_CONTROL",
         f"Super Admin {'PAUSED' if paused else 'RESUMED'} manual/auto X searches",
@@ -6285,6 +6285,8 @@ async def api_feed(
         "mode": "archive" if is_archive else "live", "active_date": active_date, "today_date": today_str,
         "active_division": div_key, "divisions": get_all_divisions(), "division_leaders": div_leaders_summary, "division_media_counts": div_media_counts,
         "division_refreshing": division_refreshing, "x_paused": is_x_search_paused(),
+        "x_paused_by": str(AUTH_SETTINGS.get("x_paused_by") or ""),
+        "x_paused_at_ist": _fmt_ist(float(AUTH_SETTINGS.get("x_paused_at") or 0.0)),
         "saved_days": sorted(DAY_STORES.keys(), reverse=True),
         "count": len(deduped),
         "learning": {"tokens": len(LEARNED_LEXICON), "overrides": len(ITEM_OVERRIDES)},
@@ -9467,6 +9469,12 @@ def _dedup_models(seq: List[str]) -> List[str]:
     return out
 
 
+def _fmt_exc(e: Exception) -> str:
+    msg = str(e).strip()
+    name = type(e).__name__
+    return f"{name}: {msg[:110]}" if msg else name
+
+
 async def _discover_groq_models(api_key: str) -> List[str]:
     ent = _DISCOVERED_MODELS.get("groq")
     if ent and (time.time() - ent[0]) < 21600:
@@ -9594,8 +9602,8 @@ async def _try_groq(system_prompt: str, user_prompt: str, tier: str, max_tokens:
                     data = _json_loads(r.content)
                     msg = ((data.get("choices") or [{}])[0].get("message") or {})
                     txt = str(msg.get("content") or "").strip()
-                    if "<think>" in txt and "</think>" in txt:
-                        txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S).strip()
+                    if "<think>" in txt:
+                        txt = re.sub(r"<think>.*?(?:</think>|$)", "", txt, flags=re.S).strip()
                     if txt:
                         lat = int((time.monotonic() - t0) * 1000)
                         GROQ_KEY_TURN = (idx + 1) % n
@@ -9624,7 +9632,7 @@ async def _try_groq(system_prompt: str, user_prompt: str, tier: str, max_tokens:
                 _mark_ai_key_fail("groq", idx, cd_s)
                 break
             except Exception as e:
-                last_err, last_cd, last_reason, last_rl = f"Groq err: {str(e)[:120]}", 60, "Timeout / network error", False
+                last_err, last_cd, last_reason, last_rl = f"Groq err: {_fmt_exc(e)}", 60, "Timeout / network error", False
                 _mark_ai_key_fail("groq", idx, 60)
                 break
     if tried > 0 and last_err:
@@ -9662,9 +9670,12 @@ async def _try_gemini(system_prompt: str, user_prompt: str, tier: str, max_token
             model = m_list[m_i]
             m_i += 1
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
-            gen_cfg: Dict[str, Any] = {"temperature": 0.15 if json_mode else 0.25, "maxOutputTokens": max_tokens}
+            eff_out_toks = max(max_tokens, 2048) if (json_mode or "gemini-2.5" in model or "gemini-3" in model) else max_tokens
+            gen_cfg: Dict[str, Any] = {"temperature": 0.15 if json_mode else 0.25, "maxOutputTokens": eff_out_toks}
             if json_mode and not enable_grounding:
                 gen_cfg["responseMimeType"] = "application/json"
+            if json_mode and "gemini-2.5" in model:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
             body: Dict[str, Any] = {
                 "systemInstruction": {"parts": [{"text": system_prompt[:3500]}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt[:9000]}]}],
@@ -9675,15 +9686,16 @@ async def _try_gemini(system_prompt: str, user_prompt: str, tier: str, max_token
             t0 = time.monotonic()
             try:
                 r = await _sem_post(url, kind="http", headers={"Content-Type": "application/json"}, json=body, timeout=24)
-                if r.status_code == 400 and (json_mode or enable_grounding):
+                if r.status_code == 400 and (json_mode or enable_grounding or "thinkingConfig" in gen_cfg):
                     body.pop("tools", None)
                     gen_cfg.pop("responseMimeType", None)
+                    gen_cfg.pop("thinkingConfig", None)
                     r = await _sem_post(url, kind="http", headers={"Content-Type": "application/json"}, json=body, timeout=24)
                 if r.status_code == 200:
                     data = _json_loads(r.content)
                     cands = data.get("candidates") or []
                     parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
-                    txt = "".join(str(p.get("text") or "") for p in parts).strip()
+                    txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
                     if txt:
                         lat = int((time.monotonic() - t0) * 1000)
                         AI_KEY_TURN["gemini"] = (idx + 1) % n
@@ -9706,7 +9718,7 @@ async def _try_gemini(system_prompt: str, user_prompt: str, tier: str, max_token
                 _mark_ai_key_fail("gemini", idx, cd_s)
                 break
             except Exception as e:
-                last_err, last_cd, last_reason, last_rl = f"Gemini err: {str(e)[:120]}", 60, "Timeout / network error", False
+                last_err, last_cd, last_reason, last_rl = f"Gemini err: {_fmt_exc(e)}", 60, "Timeout / network error", False
                 _mark_ai_key_fail("gemini", idx, 60)
                 break
     if tried > 0 and last_err:
@@ -9768,9 +9780,12 @@ async def _try_cloudflare(system_prompt: str, user_prompt: str, tier: str, max_t
                         continue
                     txt = ""
                     if isinstance(data, dict) and data.get("choices"):
-                        txt = (data["choices"][0]["message"]["content"] or "").strip()
+                        c0 = (data["choices"][0] or {}).get("message") or {}
+                        raw_c = c0.get("content")
+                        txt = (_json_dumps(raw_c) if isinstance(raw_c, (dict, list)) else str(raw_c or "")).strip()
                     elif isinstance(data, dict) and isinstance(data.get("result"), dict):
-                        txt = str(data["result"].get("response") or "").strip()
+                        raw_r = data["result"].get("response")
+                        txt = (_json_dumps(raw_r) if isinstance(raw_r, (dict, list)) else str(raw_r or "")).strip()
                     if txt:
                         lat = int((time.monotonic() - t0) * 1000)
                         AI_KEY_TURN["cloudflare"] = (idx + 1) % n
@@ -9787,7 +9802,7 @@ async def _try_cloudflare(system_prompt: str, user_prompt: str, tier: str, max_t
                     _mark_ai_key_fail("cloudflare", idx, cd_s)
                     break
             except Exception as e:
-                last_err, last_cd, last_reason, last_rl = f"Cloudflare err: {str(e)[:120]}", 60, "Timeout / network error", False
+                last_err, last_cd, last_reason, last_rl = f"Cloudflare err: {_fmt_exc(e)}", 60, "Timeout / network error", False
         if last_err and "HTTP 401" not in last_err and "HTTP 403" not in last_err:
             _mark_ai_key_fail("cloudflare", idx, last_cd)
     if tried > 0 and last_err:
@@ -9829,11 +9844,13 @@ async def _discover_nvidia_models(api_key: str, tier: str = "smart") -> List[str
 
             def _nv_rank(m: str):
                 ml = m.lower()
-                is_inst = 0 if ("instruct" in ml or "chat" in ml or "nemotron" in ml or "deepseek" in ml or "qwen" in ml) else 1
-                is_big = 0 if any(sz in ml for sz in ("70b", "72b", "120b", "253b", "405b", "671b", "49b", "32b", "27b", "24b")) else 1
-                is_small = 0 if any(sz in ml for sz in ("8b", "7b", "9b", "4b", "3b", "mini", "nano", "flash", "lite", "14b", "12b")) else 1
-                fam = 0 if "nemotron" in ml else (1 if "llama" in ml else (2 if "qwen" in ml else (3 if "deepseek" in ml else (4 if "mistral" in ml else 5))))
-                return (is_inst, is_small if tier == "fast" else is_big, fam, m)
+                # Avoid reasoning/omni models first because they burn max_tokens on reasoning_content and leave content=null!
+                is_reason = 1 if any(k in ml for k in ("reasoning", "thinking", "-omni", "qwq", "-r1", "deepseek-r1")) else 0
+                is_inst = 0 if ("instruct" in ml or "chat" in ml) else (1 if any(k in ml for k in ("llama", "qwen", "mistral", "gemma", "nemotron")) else 2)
+                is_big = 0 if any(sz in ml for sz in ("70b", "72b", "120b", "49b", "32b", "27b", "24b")) else 1
+                is_small = 0 if any(sz in ml for sz in ("8b", "7b", "9b", "12b", "14b", "4b", "3b", "mini", "flash", "lite")) else 1
+                fam = 0 if "llama" in ml else (1 if "mistral" in ml else (2 if "gemma" in ml else (3 if "qwen" in ml else (4 if "nemotron" in ml else 5))))
+                return (is_reason, is_inst, is_small if tier == "fast" else is_big, fam, m)
 
             cands.sort(key=_nv_rank)
             chosen = cands[:8]
@@ -9919,14 +9936,18 @@ async def _try_nvidia(system_prompt: str, user_prompt: str, tier: str, max_token
                     data = _json_loads(r.content)
                     msg = ((data.get("choices") or [{}])[0].get("message") or {})
                     txt = str(msg.get("content") or "").strip()
-                    if "<think>" in txt and "</think>" in txt:
-                        txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S).strip()
+                    if "<think>" in txt:
+                        txt = re.sub(r"<think>.*?(?:</think>|$)", "", txt, flags=re.S).strip()
                     if txt:
                         lat = int((time.monotonic() - t0) * 1000)
                         AI_KEY_TURN["nvidia"] = (idx + 1) % n
                         _mark_ai_ok("nvidia", model, lat, key_idx=idx, tier=tier)
                         health_ok("NVIDIA NIM", int(AI_PROVIDER_STATS["nvidia"]["calls_ok"]))
                         return txt, f"NVIDIA ({model})", ""
+                    last_err, last_cd, last_reason, last_rl = f"NVIDIA ({model}) returned empty content (skipped)", 45, "Empty model reply", False
+                    if m_i < len(m_list):
+                        continue
+                    break
                 err_s = f"NVIDIA ({model}) HTTP {r.status_code}: {r.text[:140]}"
                 cd_s, reason, is_rl = _classify_ai_cooldown(r.status_code, r.text, r)
                 last_err, last_cd, last_reason, last_rl = err_s, cd_s, reason, is_rl
@@ -9947,7 +9968,7 @@ async def _try_nvidia(system_prompt: str, user_prompt: str, tier: str, max_token
                 _mark_ai_key_fail("nvidia", idx, cd_s)
                 break
             except Exception as e:
-                last_err, last_cd, last_reason, last_rl = f"NVIDIA err: {str(e)[:120]}", 60, "Timeout / network error", False
+                last_err, last_cd, last_reason, last_rl = f"NVIDIA err: {_fmt_exc(e)}", 60, "Timeout / network error", False
                 if m_i < len(m_list):
                     continue
                 _mark_ai_key_fail("nvidia", idx, 60)
@@ -9977,6 +9998,10 @@ async def _try_openrouter(system_prompt: str, user_prompt: str, tier: str, max_t
             continue
         tried += 1
         api_key = keys[idx]
+        if not api_key.startswith("sk-or-"):
+            last_err, last_cd, last_reason, last_rl = "Invalid OPENROUTER_API_KEY format (OpenRouter keys must start with sk-or-)", 1800, "Invalid API key format", False
+            _mark_ai_key_fail("openrouter", idx, 1800)
+            continue
         for model in models:
             payload: Dict[str, Any] = {
                 "model": model,
@@ -10035,7 +10060,7 @@ async def _try_openrouter(system_prompt: str, user_prompt: str, tier: str, max_t
                     _mark_ai_key_fail("openrouter", idx, cd_s)
                     break
             except Exception as e:
-                last_err, last_cd, last_reason, last_rl = f"OpenRouter err: {str(e)[:120]}", 60, "Timeout / network error", False
+                last_err, last_cd, last_reason, last_rl = f"OpenRouter err: {_fmt_exc(e)}", 60, "Timeout / network error", False
         if last_err and "HTTP 401" not in last_err:
             _mark_ai_key_fail("openrouter", idx, last_cd)
     if tried > 0 and last_err:
@@ -10066,8 +10091,17 @@ def _is_weak_ai_answer(txt: str, json_mode: bool) -> Tuple[bool, str]:
         obj = _parse_ai_json(raw)
         if not obj:
             return True, "Invalid JSON"
-        body = str(obj.get("summary") or obj.get("deep_summary") or obj.get("ai_headline") or obj.get("diagnosis") or "").strip()
-        if not body and not obj.get("tiles"):
+        body = str(
+            obj.get("summary")
+            or obj.get("state_summary")
+            or obj.get("deep_summary")
+            or obj.get("ai_headline")
+            or obj.get("diagnosis")
+            or obj.get("top_state_topic")
+            or ""
+        ).strip()
+        has_struct = bool(obj.get("tiles") or obj.get("divisions") or obj.get("actions") or obj.get("patch"))
+        if not body and not has_struct:
             return True, "Empty summary JSON"
         check_text = body
     if len(check_text) < 220 and _WEAK_AI_REFUSAL_RX.search(check_text):
@@ -10450,8 +10484,14 @@ async def _live_web_search_for_ai(raw_query: str, div_key: str = "") -> Tuple[Li
 
 def _parse_ai_json(raw: str) -> Dict[str, Any]:
     s = (raw or "").strip()
-    if s.startswith("```"):
-        s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.S).strip()
+    if "<think>" in s:
+        s = re.sub(r"<think>.*?(?:</think>|$)", "", s, flags=re.S).strip()
+    if "```" in s:
+        m_f = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", s, re.S)
+        if m_f:
+            s = m_f.group(1).strip()
+        else:
+            s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.S).strip()
     try:
         obj = _json_loads(s)
         if isinstance(obj, dict):
@@ -11702,7 +11742,7 @@ async def api_division_daily_digest(
                 try:
                     # Prefer fast/low-cost tier first to minimize AI token & credit usage!
                     raw_txt, provider, _ = await _call_ai_with_trace(
-                        sys_p, usr_p, tier="fast", max_tokens=850, json_mode=True,
+                        sys_p, usr_p, tier="fast", max_tokens=1100, json_mode=True,
                         feature=f"Daily Digest ({target_date})",
                     )
                     parsed = _parse_ai_json(raw_txt)
