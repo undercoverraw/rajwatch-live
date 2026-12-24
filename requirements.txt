@@ -8,3 +8,4 @@ feedparser>=6.0.11
 pydantic>=2.7.0
 twifork>=2.4.0
 facebook-gql-scraper==0.13.0
+youtube-transcript-api
