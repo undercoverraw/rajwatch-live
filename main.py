@@ -167,6 +167,7 @@ AUTH_KEY = "ciuwatch:auth:v1"
 SESS_KEY_PREFIX = "ciuwatch:sess:"
 DAY_KEY_PREFIX = "ciuwatch:day:"
 AUDIT_KEY_PREFIX = "ciuwatch:audit:"
+DIGEST_KEY_PREFIX = "ciuwatch:digest:"
 LEGACY_STATE_KEYS = ["ciuwatch:state:v4", "ciuwatch:state:v3"]
 RETENTION_DAYS = max(2, min(7, int(os.getenv("RETENTION_DAYS", "3"))))
 AUDIT_RETENTION_DAYS = max(3, min(14, int(os.getenv("AUDIT_RETENTION_DAYS", "7"))))
@@ -528,6 +529,7 @@ DIVISION_REGION_HINTS: Dict[str, List[str]] = {
 }
 CUSTOM_DIVISIONS_DB: Dict[str, List[str]] = {}
 HIDDEN_ITEM_IDS: Set[str] = set()
+HIDDEN_ITEM_META: Dict[str, Dict[str, Any]] = {}
 DEFAULT_DIVISION_LEADERS: Dict[str, List[Dict[str, str]]] = {
     "Jaipur": [
         {"name": "Bhajanlal Sharma", "handle": "BhajanlalBjp", "role": "Chief Minister", "party": "BJP"},
@@ -1195,7 +1197,19 @@ cookie_turn = 0
 AUTH_SETTINGS: Dict[str, Any] = {
     "otp_login_enabled": os.getenv("OTP_LOGIN_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on"),
     "ai_smart_mode": AI_SMART_MODE if AI_SMART_MODE in ("balanced", "failover") else "balanced",
+    "x_search_paused": False,
+    "x_paused_by": "",
+    "x_paused_at": 0.0,
+    "anti_inspect_enabled": True,
 }
+DAILY_DIGESTS_CACHE: Dict[str, Dict[str, Any]] = {}  # date_str -> 1x/day all-7-divisions + districts AI digest
+LAST_DIVISION_VIEWED: Dict[str, float] = {}          # div_key -> last viewed ts (for demand-driven bg warming)
+_DIV_BG_TASKS: Dict[str, asyncio.Task] = {}          # "div:win_tag" -> active single-flight bg refresh task
+_HOT_DIV_TURN: int = 0
+
+
+def is_x_search_paused() -> bool:
+    return bool(AUTH_SETTINGS.get("x_search_paused", False))
 USERS_DB: Dict[str, Dict[str, Any]] = {}        # email/id -> profile + counters
 DYNAMIC_ADMINS_DB: Dict[str, Dict[str, Any]] = {}  # email -> {email, name, added_by, added_at, pwd_salt, pwd_hash}
 DEPT_ACCOUNTS_DB: Dict[str, Dict[str, Any]] = {}  # dept_id -> {id, name, notes, pwd_hash, pwd_salt, max_users, disabled, created_at, created_by, source}
@@ -1955,6 +1969,8 @@ async def load_state():
                         DIVISION_LEADERS_DB[dk] = dlist
             if isinstance(m.get("hidden_item_ids"), list):
                 HIDDEN_ITEM_IDS.update(str(x) for x in m.get("hidden_item_ids") if x)
+            if isinstance(m.get("hidden_item_meta"), dict):
+                HIDDEN_ITEM_META.update(m.get("hidden_item_meta") or {})
             if isinstance(m.get("keywords"), list) and m["keywords"]:
                 ACTIVE_KEYWORDS[:] = m["keywords"][:10]
         except Exception as e:
@@ -1971,6 +1987,12 @@ async def load_state():
                     AUTH_SETTINGS["otp_login_enabled"] = bool(a["auth_settings"]["otp_login_enabled"])
                 if a["auth_settings"].get("ai_smart_mode") in ("balanced", "failover"):
                     AUTH_SETTINGS["ai_smart_mode"] = a["auth_settings"]["ai_smart_mode"]
+                if "x_search_paused" in a["auth_settings"]:
+                    AUTH_SETTINGS["x_search_paused"] = bool(a["auth_settings"]["x_search_paused"])
+                    AUTH_SETTINGS["x_paused_by"] = str(a["auth_settings"].get("x_paused_by") or "")
+                    AUTH_SETTINGS["x_paused_at"] = float(a["auth_settings"].get("x_paused_at") or 0.0)
+                if "anti_inspect_enabled" in a["auth_settings"]:
+                    AUTH_SETTINGS["anti_inspect_enabled"] = bool(a["auth_settings"]["anti_inspect_enabled"])
             now = time.time()
             for tok, s in (a.get("sessions") or {}).items():
                 if isinstance(s, dict) and s.get("expires_at", 0) > now:
@@ -2160,6 +2182,7 @@ async def save_state(force: bool = False, include_heavy: bool = False, force_day
                 "custom_divisions": CUSTOM_DIVISIONS_DB,
                 "division_leaders": DIVISION_LEADERS_DB,
                 "hidden_item_ids": list(HIDDEN_ITEM_IDS)[-400:],
+                "hidden_item_meta": {k: HIDDEN_ITEM_META[k] for k in list(HIDDEN_ITEM_IDS)[-400:] if k in HIDDEN_ITEM_META},
             })
             _queue_set(META_KEY, _kv_pack(meta_raw), 1209600)
 
@@ -2262,21 +2285,35 @@ async def background_collector_loop():
             if media_batch:
                 ingest_items(media_batch)
 
-            if time.time() >= X_CF_PAUSE_UNTIL:
+            if (not is_x_search_paused()) and time.time() >= X_CF_PAUSE_UNTIL:
                 try:
                     await get_x_live(kw, False)
                 except Exception:
                     pass
-                if time.time() >= X_CF_PAUSE_UNTIL:
+                if (not is_x_search_paused()) and time.time() >= X_CF_PAUSE_UNTIL:
                     try:
                         await get_x_leaders_live(False)
                     except Exception:
                         pass
-                if watched_union and time.time() >= X_CF_PAUSE_UNTIL:
+                if watched_union and (not is_x_search_paused()) and time.time() >= X_CF_PAUSE_UNTIL:
                     try:
                         await fetch_watchlist_handles(watched_union[:18], force=False)
                     except Exception:
                         pass
+
+            # Demand-driven "Hot Divisions" warming: keep recently opened divisions warm in background!
+            global _HOT_DIV_TURN
+            hot_divs = [
+                dk for dk, ts_v in sorted(LAST_DIVISION_VIEWED.items(), key=lambda x: x[1], reverse=True)
+                if (time.time() - ts_v) <= 3600
+            ]
+            if hot_divs:
+                pick_div = hot_divs[_HOT_DIV_TURN % len(hot_divs)]
+                _HOT_DIV_TURN += 1
+                try:
+                    await _run_division_refresh_core(pick_div, None, force=False)
+                except Exception as e:
+                    log.debug("Hot division warm(%s) skip: %s", pick_div, e)
 
             LAST_BG_COLLECT_TS = time.time()
             await save_state(include_heavy=True)
@@ -2365,7 +2402,50 @@ class RateLimitMiddleware:
         await self.app(scope, receive, send)
 
 
-app = FastAPI(title="CIU Watch", lifespan=lifespan, default_response_class=FastJSONResponse)
+class StealthSecurityMiddleware:
+    """Removes server/framework headers and applies hardened anti-sniffing HTTP security headers."""
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path") or ""
+
+        async def send_wrapper(message):
+            if message.get("type") == "http.response.start":
+                raw_hdrs = message.get("headers") or []
+                clean_hdrs = [
+                    (k, v) for (k, v) in raw_hdrs
+                    if k.lower() not in (b"server", b"x-powered-by")
+                ]
+                clean_hdrs.extend([
+                    (b"server", b"edge"),
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"x-frame-options", b"SAMEORIGIN"),
+                    (b"referrer-policy", b"no-referrer"),
+                    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+                ])
+                if path == "/" or path.startswith("/api/"):
+                    has_cc = any(k.lower() == b"cache-control" for (k, _) in clean_hdrs)
+                    if not has_cc:
+                        clean_hdrs.append((b"cache-control", b"no-store, no-cache, must-revalidate, max-age=0"))
+                message["headers"] = clean_hdrs
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+app = FastAPI(
+    title="Portal",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+    default_response_class=FastJSONResponse,
+)
+app.add_middleware(StealthSecurityMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
@@ -3005,6 +3085,7 @@ def _build_admin_dataset(
         "admins": _list_admins(viewer_email=viewer_email, viewer_is_super=viewer_is_super),
         "admin_password_ready": bool(ADMIN_PASSWORD),
         "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
+        "anti_inspect_enabled": bool(AUTH_SETTINGS.get("anti_inspect_enabled", True)),
     }
 
 
@@ -3130,6 +3211,7 @@ async def admin_list_admins(admin: Dict[str, Any] = Depends(require_admin)):
         "is_super_admin": bool(admin.get("is_super_admin")),
         "admin_password_ready": bool(ADMIN_PASSWORD),
         "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
+        "anti_inspect_enabled": bool(AUTH_SETTINGS.get("anti_inspect_enabled", True)),
         "admins": _list_admins(viewer_email=admin["email"], viewer_is_super=bool(admin.get("is_super_admin"))),
     }
 
@@ -3207,21 +3289,32 @@ async def admin_remove_coadmin(req: RemoveCoAdminReq, super_admin: Dict[str, Any
 
 
 class AuthSettingsReq(BaseModel):
-    otp_login_enabled: bool
+    otp_login_enabled: Optional[bool] = None
+    anti_inspect_enabled: Optional[bool] = None
 
 
 @app.post("/api/admin/auth-settings")
 async def admin_update_auth_settings(req: AuthSettingsReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
-    AUTH_SETTINGS["otp_login_enabled"] = bool(req.otp_login_enabled)
-    state_lbl = "ENABLED" if AUTH_SETTINGS["otp_login_enabled"] else "DISABLED"
-    record_user_event(
-        super_admin["email"], "AUTH_SETTING",
-        f"Email OTP Login {state_lbl}",
-        ip=super_admin["ip"], device=super_admin["device"],
-    )
-    mark_auth_dirty(urgent=True)
-    schedule_save(1.0)
-    return {"ok": True, "otp_login_enabled": AUTH_SETTINGS["otp_login_enabled"]}
+    notes: List[str] = []
+    if req.otp_login_enabled is not None:
+        AUTH_SETTINGS["otp_login_enabled"] = bool(req.otp_login_enabled)
+        notes.append(f"Email OTP {'ENABLED' if AUTH_SETTINGS['otp_login_enabled'] else 'DISABLED'}")
+    if req.anti_inspect_enabled is not None:
+        AUTH_SETTINGS["anti_inspect_enabled"] = bool(req.anti_inspect_enabled)
+        notes.append(f"Stealth Shield {'ENABLED' if AUTH_SETTINGS['anti_inspect_enabled'] else 'DISABLED'}")
+    if notes:
+        record_user_event(
+            super_admin["email"], "AUTH_SETTING",
+            " | ".join(notes),
+            ip=super_admin["ip"], device=super_admin["device"],
+        )
+        mark_auth_dirty(urgent=True)
+        schedule_save(1.0)
+    return {
+        "ok": True,
+        "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
+        "anti_inspect_enabled": bool(AUTH_SETTINGS.get("anti_inspect_enabled", True)),
+    }
 
 
 def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
@@ -3288,6 +3381,7 @@ async def admin_list_departments(admin: Dict[str, Any] = Depends(require_admin))
         "admin_password_ready": bool(ADMIN_PASSWORD),
         "is_super_admin": bool(admin.get("is_super_admin")),
         "otp_login_enabled": bool(AUTH_SETTINGS.get("otp_login_enabled", False)),
+        "anti_inspect_enabled": bool(AUTH_SETTINGS.get("anti_inspect_enabled", True)),
         "departments": _list_dept_accounts(),
         "admins": _list_admins(viewer_email=admin["email"], viewer_is_super=bool(admin.get("is_super_admin"))),
     }
@@ -3428,6 +3522,35 @@ async def admin_x_pool(admin: Dict[str, Any] = Depends(require_admin)):
     return get_x_pool_report()
 
 
+class XControlReq(BaseModel):
+    paused: bool
+
+
+@app.post("/api/admin/x-control")
+async def admin_x_control(req: XControlReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
+    """Super Admin Only: Manually Pause or Resume all outbound X (Twitter) searches globally."""
+    paused = bool(req.paused)
+    AUTH_SETTINGS["x_search_paused"] = paused
+    AUTH_SETTINGS["x_paused_by"] = super_admin["email"] if paused else ""
+    AUTH_SETTINGS["x_paused_at"] = time.time() if paused else 0.0
+    FEED_PAYLOAD_CACHE.clear()
+    _bump_data_version()
+    mark_auth_dirty(urgent=True)
+    schedule_save(1.0)
+    record_user_event(
+        super_admin["email"], "X_CONTROL",
+        f"Super Admin {'PAUSED' if paused else 'RESUMED'} manual/auto X searches",
+        ip=super_admin["ip"], device=super_admin["device"], actor_name=super_admin["name"],
+    )
+    return {
+        "ok": True,
+        "x_paused": paused,
+        "x_paused_by": AUTH_SETTINGS["x_paused_by"],
+        "x_paused_at": AUTH_SETTINGS["x_paused_at"],
+        "x_pool": get_x_pool_report(),
+    }
+
+
 @app.post("/api/admin/x-pool/reset")
 async def admin_x_pool_reset(admin: Dict[str, Any] = Depends(require_admin)):
     global X_CF_PAUSE_UNTIL
@@ -3558,8 +3681,8 @@ async def _bg_refresh(key: str, factory: Callable[[], Awaitable[Any]], lock: asy
 
 def _put(key: str, val: Any):
     CACHE[key] = {"ts": time.time(), "val": val}
-    if len(CACHE) > 60:
-        for k in sorted(CACHE, key=lambda x: CACHE[x]["ts"])[:20]:
+    if len(CACHE) > 300:
+        for k in sorted(CACHE, key=lambda x: CACHE[x]["ts"])[:60]:
             CACHE.pop(k, None)
 
 
@@ -3790,6 +3913,9 @@ def get_x_pool_report() -> Dict[str, Any]:
         "bg_interval_s": BG_COLLECT_INTERVAL,
         "next_bg_scan_s": next_bg_s,
         "last_bg_scan_ist": _fmt_ist(LAST_BG_COLLECT_TS),
+        "x_paused": is_x_search_paused(),
+        "x_paused_by": str(AUTH_SETTINGS.get("x_paused_by") or ""),
+        "x_paused_at_ist": _fmt_ist(float(AUTH_SETTINGS.get("x_paused_at") or 0.0)),
         "cookies": rows,
     }
 
@@ -3863,6 +3989,8 @@ def parse_tweets(tweets, kw: List[str]) -> List[Dict[str, Any]]:
 
 async def x_search_query(q: str, kw: List[str], count: int, force: bool = False, extra_pages: int = 0):
     global cookie_turn
+    if is_x_search_paused():
+        raise RuntimeError("X search is paused by Super Admin")
     pool = get_cookie_pool()
     if not pool:
         raise RuntimeError("no_cookies")
@@ -3981,6 +4109,8 @@ def _needs_today_backfill() -> bool:
 
 
 async def get_x_live(kw: List[str], force: bool):
+    if is_x_search_paused():
+        return stored_tweets_for(kw, time.time(), include_leaders=True), "paused", "X search is manually paused by Super Admin (showing saved posts)."
     if not get_cookie_pool():
         return [], "no_cookies", "Please configure X_AUTH_TOKEN and X_CT0 in Render Environment settings."
     key = "x:" + "|".join(sorted(k.lower() for k in kw[:8]))
@@ -4003,6 +4133,9 @@ async def get_x_live(kw: List[str], force: bool):
 
 
 async def get_x_leaders_live(force: bool = False):
+    if is_x_search_paused():
+        rows = [t for t in all_recent_tweets(time.time(), hours_back=24) if t.get("leaders")]
+        return rows, "paused", ""
     if not get_cookie_pool():
         return [], "no_cookies", ""
 
@@ -4022,6 +4155,8 @@ async def get_x_leaders_live(force: bool = False):
 
 
 async def get_x_archive(kw: List[str], force: bool, date_window: Tuple[str, str]):
+    if is_x_search_paused():
+        return [], "paused", "X search is manually paused by Super Admin."
     if not get_cookie_pool():
         return [], "no_cookies", "Please configure X_AUTH_TOKEN and X_CT0 in Render Environment settings."
     key = f"xa:{'|'.join(sorted(k.lower() for k in kw[:8]))}:{date_window[0]}"
@@ -4995,6 +5130,105 @@ async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, A
     return await swr(cache_key, 900, factory, force=force, min_gap=60)
 
 
+def _division_has_warm_cache(div_key: str, date_window: Optional[Tuple[str, str]]) -> bool:
+    win_tag = f"{date_window[0]}:{date_window[1]}" if date_window else "live"
+    return any(
+        f"{p}:{div_key}:{win_tag}" in CACHE
+        for p in ("div_web", "div_paper", "div_yt")
+    )
+
+
+def _division_cache_needs_refresh(div_key: str, date_window: Optional[Tuple[str, str]]) -> bool:
+    win_tag = f"{date_window[0]}:{date_window[1]}" if date_window else "live"
+    ent = CACHE.get(f"div_web:{div_key}:{win_tag}")
+    if not ent:
+        return True
+    ttl = 900 if date_window else 180
+    return (time.time() - float(ent.get("ts", 0))) >= ttl
+
+
+async def _run_division_refresh_core(div_key: str, date_window: Optional[Tuple[str, str]], force: bool = False) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Single-flight division refresh core (Web, Papers, YouTube, FB, Key Leaders X & Division X)."""
+    div_terms = division_search_terms(div_key)
+    if not div_terms:
+        return [], []
+    is_arch = date_window is not None
+    div_leaders_cfg = get_division_leaders(div_key)
+    div_leader_handles = {
+        normalize_x_handle(l.get("handle", "")).lower()
+        for l in div_leaders_cfg
+        if normalize_x_handle(l.get("handle", ""))
+    }
+    div_tasks: List[Awaitable[Any]] = [
+        get_division_web_news(div_key, date_window, force=force),
+        get_division_papers(div_key, date_window, force=force),
+        get_division_youtube(div_key, date_window, force=force),
+    ]
+    if not is_arch:
+        div_tasks.append(get_division_fb(div_key, force=force))
+        if get_cookie_pool() and not is_x_search_paused():
+            if div_leader_handles:
+                div_tasks.append(fetch_watchlist_handles(sorted(div_leader_handles)[:12], force=force))
+            div_tasks.append(get_x_filter_live(div_terms[:6], force))
+    if GSHEET_WEBHOOK_URL:
+        div_tasks.append(gsheet_query_cached(q=div_terms[0], date=(date_window[0] if is_arch else ""), limit=150))
+
+    div_res = await asyncio.gather(*div_tasks, return_exceptions=True)
+    extra_div_media: List[Dict[str, Any]] = []
+    extra_div_x: List[Dict[str, Any]] = []
+    for dr in div_res:
+        if isinstance(dr, list):
+            for it in dr:
+                if it.get("source") == "X":
+                    extra_div_x.append(it)
+                else:
+                    extra_div_media.append(it)
+        elif isinstance(dr, tuple) and isinstance(dr[0], list):
+            extra_div_x.extend(dr[0])
+
+    newly_ingested = 0
+    if extra_div_media:
+        before_m = sum(len(b["media"]) for b in DAY_STORES.values())
+        ingest_items(extra_div_media)
+        newly_ingested += max(0, sum(len(b["media"]) for b in DAY_STORES.values()) - before_m)
+    if extra_div_x:
+        before_x = sum(len(b["tweets"]) for b in DAY_STORES.values())
+        ingest_items(extra_div_x)
+        newly_ingested += max(0, sum(len(b["tweets"]) for b in DAY_STORES.values()) - before_x)
+    if newly_ingested > 0 or extra_div_media or extra_div_x:
+        for k_del in [k for k in list(FEED_PAYLOAD_CACHE.keys()) if f":{div_key}:" in k]:
+            FEED_PAYLOAD_CACHE.pop(k_del, None)
+        _schedule_division_persist()
+    return extra_div_x, extra_div_media
+
+
+def _trigger_division_bg_refresh(div_key: str, date_window: Optional[Tuple[str, str]], force: bool = False) -> bool:
+    """Starts a single-flight background refresh for div_key without blocking the user's request!"""
+    win_tag = f"{date_window[0]}:{date_window[1]}" if date_window else "live"
+    tkey = f"{div_key}:{win_tag}"
+    existing = _DIV_BG_TASKS.get(tkey)
+    if existing and not existing.done():
+        return True
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+
+    async def _runner():
+        try:
+            await _run_division_refresh_core(div_key, date_window, force=force)
+        except Exception as e:
+            log.warning("Division bg refresh(%s) skip: %s", div_key, e)
+        finally:
+            _DIV_BG_TASKS.pop(tkey, None)
+
+    task = loop.create_task(_runner())
+    _DIV_BG_TASKS[tkey] = task
+    BG_TASKS.add(task)
+    task.add_done_callback(BG_TASKS.discard)
+    return True
+
+
 async def get_tv(force: bool):
     async def factory():
         yt_items = await get_youtube(False)
@@ -5224,14 +5458,7 @@ async def serve_home():
 
 @app.get("/health")
 async def health():
-    return {
-        "ok": True, "days": sorted(DAY_STORES.keys(), reverse=True),
-        "orjson": _orjson is not None, "collector_s": BG_COLLECT_INTERVAL,
-        "dash_cache_entries": len(FEED_PAYLOAD_CACHE), "upstash_batches": UPSTASH_BATCH_SAVES,
-        "upstash_zlib": True, "heavy_flush_s": HEAVY_FLUSH_INTERVAL,
-        "upstash_kb_raw": round(UPSTASH_BYTES_RAW / 1024, 1),
-        "upstash_kb_sent": round(UPSTASH_BYTES_SENT / 1024, 1),
-    }
+    return {"ok": True}
 
 
 @app.get("/api/ping")
@@ -5241,21 +5468,58 @@ async def ping():
         "auth_required": True,
         "auth_mode": "hybrid_password_otp" if otp_on else "password_only",
         "otp_login_enabled": otp_on,
+        "anti_inspect_enabled": bool(AUTH_SETTINGS.get("anti_inspect_enabled", True)),
         "admin_password_ready": bool(ADMIN_PASSWORD),
         "otp_ready": bool((BREVO_API_KEY and OTP_FROM_EMAIL) or (SMTP_EMAIL and SMTP_APP_PASSWORD)),
     }
 
 
 @app.get("/api/pulse")
-async def pulse(since: float = Query(default=0.0), keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)), user: Dict[str, Any] = Depends(require_user)):
+async def pulse(
+    since: float = Query(default=0.0),
+    keywords: str = Query(default=",".join(DEFAULT_KEYWORDS)),
+    division: str = Query(default=""),
+    user: Dict[str, Any] = Depends(require_user),
+):
     now_ts = time.time()
-    x_items = stored_tweets_for(sanitize_keywords(keywords) or DEFAULT_KEYWORDS, now_ts, include_leaders=True)
-    new_x = sum(1 for it in x_items if it.get("ingested_at", it.get("ts", 0)) > since)
-    new_media = sum(
-        1 for it in all_recent_media(now_ts, hours_back=24) + list(MANUAL_STORE.values())
-        if it.get("ingested_at", it.get("ts", 0)) > since and it.get("ts", 0) >= (now_ts - 86400)
-    )
-    return {"server_time": now_ts, "new_x": new_x, "new_media": new_media, "new_total": new_x + new_media}
+    div_key = resolve_division_name(division)
+    if div_key:
+        div_handles = {
+            normalize_x_handle(l.get("handle", "")).lower()
+            for l in get_division_leaders(div_key)
+            if normalize_x_handle(l.get("handle", ""))
+        }
+        x_pool = [
+            it for it in all_recent_tweets(now_ts, hours_back=24)
+            if it["id"] not in HIDDEN_ITEM_IDS and (
+                ((it.get("handle") or "").lstrip("@").lower() in div_handles) or item_matches_division(it, div_key)
+            )
+        ]
+        m_pool = [
+            it for it in all_recent_media(now_ts, hours_back=48) + list(MANUAL_STORE.values())
+            if it["id"] not in HIDDEN_ITEM_IDS and item_matches_division(it, div_key)
+        ]
+        new_x = sum(1 for it in x_pool if it.get("ingested_at", it.get("ts", 0)) > since)
+        new_media = sum(1 for it in m_pool if it.get("ingested_at", it.get("ts", 0)) > since)
+        t_bg = _DIV_BG_TASKS.get(f"{div_key}:live")
+        div_ref = bool(t_bg and not t_bg.done())
+    else:
+        x_items = stored_tweets_for(sanitize_keywords(keywords) or DEFAULT_KEYWORDS, now_ts, include_leaders=True)
+        new_x = sum(1 for it in x_items if it.get("ingested_at", it.get("ts", 0)) > since)
+        new_media = sum(
+            1 for it in all_recent_media(now_ts, hours_back=24) + list(MANUAL_STORE.values())
+            if it.get("ingested_at", it.get("ts", 0)) > since and it.get("ts", 0) >= (now_ts - 86400)
+        )
+        div_ref = False
+    return {
+        "server_time": now_ts,
+        "new_x": new_x,
+        "new_media": new_media,
+        "new_total": new_x + new_media,
+        "division": div_key,
+        "division_refreshing": div_ref,
+        "x_paused": is_x_search_paused(),
+    }
 
 
 @app.get("/api/custom-graph")
@@ -5435,6 +5699,8 @@ async def get_x_filter_live(filter_kw: List[str], force: bool):
     """Dedicated fast LIVE X fetch for an employee's active filter (private to their query, never touches other users)."""
     if not filter_kw:
         return [], "live", ""
+    if is_x_search_paused():
+        return stored_tweets_for(filter_kw, time.time(), include_leaders=False), "paused", "X search is manually paused by Super Admin (showing saved posts)."
     if not get_cookie_pool():
         return [], "no_cookies", "Please configure X_AUTH_TOKEN and X_CT0 in Render Environment settings."
     key = "xf:" + "|".join(sorted(k.lower() for k in filter_kw[:6]))
@@ -5683,47 +5949,36 @@ async def api_feed(
         for l in div_leaders_cfg
         if normalize_x_handle(l.get("handle", ""))
     }
+    division_refreshing = False
     if div_key and div_terms:
+        LAST_DIVISION_VIEWED[div_key] = now_ts
         try:
             dw_arg = date_window if is_archive else None
-            div_tasks: List[Awaitable[Any]] = [
-                get_division_web_news(div_key, dw_arg, force=force),
-                get_division_papers(div_key, dw_arg, force=force),
-                get_division_youtube(div_key, dw_arg, force=force),
-            ]
-            if not is_archive:
-                div_tasks.append(get_division_fb(div_key, force=force))
-                if get_cookie_pool():
-                    if div_leader_handles:
-                        div_tasks.append(fetch_watchlist_handles(sorted(div_leader_handles)[:12], force=force))
-                    div_tasks.append(get_x_filter_live(div_terms[:6], force))
-            if GSHEET_WEBHOOK_URL:
-                div_tasks.append(gsheet_query_cached(q=div_terms[0], date=(active_date if is_archive else ""), limit=150))
-            div_res = await asyncio.gather(*div_tasks, return_exceptions=True)
-            extra_div_media: List[Dict[str, Any]] = []
+            win_tag = f"{dw_arg[0]}:{dw_arg[1]}" if dw_arg else "live"
             extra_div_x: List[Dict[str, Any]] = []
-            for dr in div_res:
-                if isinstance(dr, list):
-                    for it in dr:
-                        if it.get("source") == "X":
-                            extra_div_x.append(it)
-                        else:
-                            extra_div_media.append(it)
-                elif isinstance(dr, tuple) and isinstance(dr[0], list):
-                    extra_div_x.extend(dr[0])
+            extra_div_media: List[Dict[str, Any]] = []
 
-            # Save all newly searched Division Web, Paper, YouTube, FB & X items to DAY_STORES + Upstash + Google Sheet!
-            newly_ingested = 0
-            if extra_div_media:
-                before_m = sum(len(b["media"]) for b in DAY_STORES.values())
-                ingest_items(extra_div_media)
-                newly_ingested += max(0, sum(len(b["media"]) for b in DAY_STORES.values()) - before_m)
-            if extra_div_x:
-                before_x = sum(len(b["tweets"]) for b in DAY_STORES.values())
-                ingest_items(extra_div_x)
-                newly_ingested += max(0, sum(len(b["tweets"]) for b in DAY_STORES.values()) - before_x)
-            if newly_ingested > 0 or extra_div_media:
-                _schedule_division_persist()
+            if force:
+                # Explicit Refresh Division / Scan Now -> run full live search now!
+                extra_div_x, extra_div_media = await _run_division_refresh_core(div_key, dw_arg, force=True)
+            else:
+                # Instant Shared Cache first! Collect any already-warm division caches immediately (<1ms)
+                for pfx in ("div_web", "div_paper", "div_yt"):
+                    ent_c = CACHE.get(f"{pfx}:{div_key}:{win_tag}")
+                    if ent_c and isinstance(ent_c.get("val"), list):
+                        extra_div_media.extend(ent_c["val"])
+                if not is_archive:
+                    ent_fb = CACHE.get(f"div_fb:{div_key}")
+                    if ent_fb and isinstance(ent_fb.get("val"), list):
+                        extra_div_media.extend(ent_fb["val"])
+                    if div_leader_handles:
+                        extra_div_x.extend(_cached_tweets_for_handles(sorted(div_leader_handles)))
+                # If cold or stale -> trigger single-flight background search (User sees cached data immediately, fresh updates stream in!)
+                if (not _division_has_warm_cache(div_key, dw_arg)) or _division_cache_needs_refresh(div_key, dw_arg):
+                    division_refreshing = _trigger_division_bg_refresh(div_key, dw_arg, force=False)
+                else:
+                    t_cur = _DIV_BG_TASKS.get(f"{div_key}:{win_tag}")
+                    division_refreshing = bool(t_cur and not t_cur.done())
 
             # Allow up to 48h for Division Papers/YouTube/FB when live so fresh results aren't dropped
             div_media_cutoff = now_ts - 48 * 3600
@@ -6029,6 +6284,7 @@ async def api_feed(
         "server_time": now_ts, "updated_at": now_ist.strftime("%d %b %Y, %I:%M:%S %p IST"),
         "mode": "archive" if is_archive else "live", "active_date": active_date, "today_date": today_str,
         "active_division": div_key, "divisions": get_all_divisions(), "division_leaders": div_leaders_summary, "division_media_counts": div_media_counts,
+        "division_refreshing": division_refreshing, "x_paused": is_x_search_paused(),
         "saved_days": sorted(DAY_STORES.keys(), reverse=True),
         "count": len(deduped),
         "learning": {"tokens": len(LEARNED_LEXICON), "overrides": len(ITEM_OVERRIDES)},
@@ -6051,10 +6307,11 @@ async def api_feed(
         "live_tv": live_tv,
     }
 
-    FEED_PAYLOAD_CACHE[dash_key] = {
-        "ts": now_ts, "ver": DATA_VERSION, "base": base_payload, "items": deduped,
-        "x_status": x_status, "x_error": x_error,
-    }
+    if not division_refreshing:
+        FEED_PAYLOAD_CACHE[dash_key] = {
+            "ts": now_ts, "ver": DATA_VERSION, "base": base_payload, "items": deduped,
+            "x_status": x_status, "x_error": x_error,
+        }
     if len(FEED_PAYLOAD_CACHE) > 40:
         for old_k in sorted(FEED_PAYLOAD_CACHE, key=lambda k: FEED_PAYLOAD_CACHE[k]["ts"])[:15]:
             FEED_PAYLOAD_CACHE.pop(old_k, None)
@@ -6092,6 +6349,8 @@ async def _fetch_twikit_trends() -> Tuple[List[Dict[str, Any]], List[Dict[str, A
       - Jaipur / Rajasthan Local Trends: get_place_trends(2295401)
     """
     global cookie_turn
+    if is_x_search_paused():
+        return [], []
     pool = get_cookie_pool()
     if not pool:
         return [], []
@@ -6510,6 +6769,8 @@ async def fetch_watchlist_handles(handles: List[str], force: bool = False) -> Tu
     clean_h = list(dict.fromkeys(clean_h))
     if not clean_h:
         return [], "idle", ""
+    if is_x_search_paused():
+        return _cached_tweets_for_handles(clean_h), "paused", "X search is manually paused by Super Admin (showing saved tweets)."
     if not get_cookie_pool():
         return _cached_tweets_for_handles(clean_h), "no_cookies", "Please configure X API cookies in Render Environment settings."
 
@@ -10385,16 +10646,65 @@ async def admin_hide_item(req: HideItemReq, admin: Dict[str, Any] = Depends(requ
     iid = (req.item_id or "").strip()
     if not iid:
         raise HTTPException(400, "Invalid item ID.")
+    it = _find_item(iid)
     HIDDEN_ITEM_IDS.add(iid)
+    HIDDEN_ITEM_META[iid] = {
+        "id": iid,
+        "source": (it.get("source") if it else "") or "POST",
+        "author": (it.get("author") if it else "")[:80],
+        "text": clean_text((it.get("text") if it else "") or req.reason)[:160],
+        "hidden_by": admin["email"],
+        "hidden_at": _fmt_ist(time.time()),
+    }
     if len(HIDDEN_ITEM_IDS) > 500:
         for old_id in list(HIDDEN_ITEM_IDS)[:100]:
             HIDDEN_ITEM_IDS.discard(old_id)
+            HIDDEN_ITEM_META.pop(old_id, None)
     FEED_PAYLOAD_CACHE.clear()
     _bump_data_version()
     mark_meta_dirty()
     schedule_save(1.5)
-    record_user_event(admin["email"], "ADMIN_MOD", f"Removed/hid post {iid} ({clean_text(req.reason)[:60]})", ip=admin["ip"], device=admin["device"], actor_name=admin["name"])
-    return {"ok": True, "item_id": iid}
+    record_user_event(admin["email"], "ADMIN_MOD", f"Globally hid post {iid} ({clean_text(req.reason)[:60]})", ip=admin["ip"], device=admin["device"], actor_name=admin["name"])
+    return {"ok": True, "item_id": iid, "hidden_count": len(HIDDEN_ITEM_IDS)}
+
+
+@app.post("/api/admin/items/unhide")
+async def admin_unhide_item(req: HideItemReq, admin: Dict[str, Any] = Depends(require_admin)):
+    iid = (req.item_id or "").strip()
+    if iid == "__ALL__":
+        HIDDEN_ITEM_IDS.clear()
+        HIDDEN_ITEM_META.clear()
+    elif iid:
+        HIDDEN_ITEM_IDS.discard(iid)
+        HIDDEN_ITEM_META.pop(iid, None)
+    else:
+        raise HTTPException(400, "Invalid item ID.")
+    FEED_PAYLOAD_CACHE.clear()
+    _bump_data_version()
+    mark_meta_dirty()
+    schedule_save(1.5)
+    record_user_event(admin["email"], "ADMIN_MOD", f"Globally unhid post {iid}", ip=admin["ip"], device=admin["device"], actor_name=admin["name"])
+    return {"ok": True, "item_id": iid, "hidden_count": len(HIDDEN_ITEM_IDS)}
+
+
+@app.get("/api/admin/items/hidden")
+async def admin_list_hidden_items(admin: Dict[str, Any] = Depends(require_admin)):
+    rows = []
+    for iid in sorted(HIDDEN_ITEM_IDS):
+        meta = HIDDEN_ITEM_META.get(iid)
+        if meta:
+            rows.append(meta)
+        else:
+            it = _find_item(iid)
+            rows.append({
+                "id": iid,
+                "source": (it.get("source") if it else "POST"),
+                "author": (it.get("author") if it else "")[:80],
+                "text": clean_text((it.get("text") if it else iid))[:160],
+                "hidden_by": "Admin",
+                "hidden_at": "-",
+            })
+    return {"ok": True, "count": len(rows), "items": rows}
 
 
 @app.post("/api/divisions")
@@ -10648,6 +10958,124 @@ async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require
         "items": matched[:50],
         "quota": quota,
     }
+
+
+# ---- Smart Search (Database First -> Automatic AI + Live Web Fallback if Not Found!) ----
+class SmartSearchReq(BaseModel):
+    q: str
+    date: str = ""
+    division: str = ""
+    include_archive: bool = True
+    force_ai: bool = False
+
+
+@app.post("/api/smart-search")
+async def api_smart_search(req: SmartSearchReq, user: Dict[str, Any] = Depends(require_user)):
+    """
+    Database-First Smart Search:
+      1) Searches Live Memory (DAY_STORES, MANUAL_STORE, WATCH_CACHE) + Google Sheet Archive FIRST (0 AI credits!).
+      2) If matches are found (and force_ai is False), returns them instantly with a summary and 0 AI quota used.
+      3) If NO matches are found in the database (or force_ai=True), automatically falls back to Multi-AI + Live Web Search!
+    """
+    q_clean = clean_text(req.q)[:100]
+    div_key = resolve_division_name(req.division)
+    if len(q_clean) < 2 and not div_key:
+        raise HTTPException(400, "Please enter at least 2 characters or select a Division.")
+    is_adm = bool(user.get("is_admin"))
+    target_date = req.date.strip()
+
+    # Step 1: Gather ALL internal database records (all stored days + manual + watchlist + Google Sheet)
+    pool_map: Dict[str, Dict[str, Any]] = {}
+    for b in DAY_STORES.values():
+        for sub in ("tweets", "media"):
+            for iid, it in b[sub].items():
+                if iid not in HIDDEN_ITEM_IDS:
+                    pool_map[iid] = it
+    for iid, it in MANUAL_STORE.items():
+        if iid not in HIDDEN_ITEM_IDS:
+            pool_map[iid] = it
+    for bucket in WATCH_CACHE.values():
+        for iid, it in bucket.items():
+            if iid not in HIDDEN_ITEM_IDS and iid not in pool_map:
+                pool_map[iid] = it
+
+    sheet_hits = 0
+    if req.include_archive and GSHEET_WEBHOOK_URL:
+        try:
+            core_q = _extract_clean_web_query(q_clean) if q_clean else ""
+            gs_rows = await gsheet_query_cached(
+                q=core_q or q_clean or (division_search_terms(div_key)[0] if div_key else ""),
+                date=target_date,
+                limit=200,
+            )
+            sheet_hits = len(gs_rows)
+            for it in gs_rows:
+                if it.get("id") and it["id"] not in pool_map and it["id"] not in HIDDEN_ITEM_IDS:
+                    pool_map[it["id"]] = it
+        except Exception as e:
+            log.debug("smart-search gsheet skip: %s", e)
+
+    db_matched: List[Dict[str, Any]] = []
+    for it in sorted(pool_map.values(), key=lambda x: x.get("ts", 0), reverse=True):
+        if target_date and it.get("date_ist") != target_date:
+            continue
+        if div_key and not item_matches_division(it, div_key):
+            continue
+        hay = f"{it.get('text', '')} {it.get('author', '')} {it.get('handle', '')} {it.get('district', '')} {it.get('department', '')}"
+        if q_clean and not (_matches_smart_query(hay, q_clean) or matches_any_keyword(hay, [q_clean])):
+            continue
+        db_matched.append(it)
+        if len(db_matched) >= 50:
+            break
+
+    # If Database has hits and user didn't force AI -> Return instantly with ZERO AI credits used!
+    if db_matched and not req.force_ai:
+        pos = sum(1 for x in db_matched if x.get("sentiment") == "positive")
+        neg = sum(1 for x in db_matched if x.get("sentiment") == "negative")
+        neu = sum(1 for x in db_matched if x.get("sentiment") == "neutral")
+        x_cnt = sum(1 for x in db_matched if x.get("source") == "X")
+        arch_cnt = sum(1 for x in db_matched if x.get("_from_archive"))
+        fb_obj = _build_code_search_fallback(db_matched, q_clean, div_key, pos, neg, neu, x_cnt, arch_cnt)
+        record_user_event(
+            user["email"], "SEARCH",
+            f'[DB Smart Search] q="{q_clean or div_key}" div={div_key or "ALL"} -> {len(db_matched)} DB hits (0 AI)',
+            ip=user["ip"], device=user["device"], actor_name=user["name"],
+        )
+        return {
+            "ok": True,
+            "source_mode": "database",
+            "used_ai": False,
+            "db_hits": len(db_matched),
+            "provider": "Database Search (0 AI Credits)",
+            "ai_fallback": True,
+            "query": q_clean,
+            "division": div_key,
+            "matched_count": len(db_matched),
+            "web_hits": 0,
+            "sheet_hits": sheet_hits if is_adm else 0,
+            "counts": {"positive": pos, "negative": neg, "neutral": neu, "x": x_cnt, "archive": arch_cnt, "web": 0},
+            "summary": fb_obj.get("summary") or f"Found {len(db_matched)} matching record(s) in the database.",
+            "key_points": fb_obj.get("key_points") or [],
+            "positive_highlights": fb_obj.get("positive_highlights") or [],
+            "negative_risks": fb_obj.get("negative_risks") or [],
+            "action_advice": fb_obj.get("action_advice") or "",
+            "sentiment_fixes": [],
+            "items": db_matched[:50],
+            "quota": _user_ai_quota_info(user["email"]),
+        }
+
+    # Step 2: Nothing found in Database (or force_ai=True) -> Automatically fall back to Multi-AI + Live Web Search!
+    ai_res = await api_ai_search(
+        AiSearchReq(
+            q=q_clean, date=target_date, division=div_key,
+            include_archive=req.include_archive, verify_sentiment=True, code_only=False,
+        ),
+        user=user,
+    )
+    ai_res["source_mode"] = "ai_fallback" if not req.force_ai else "ai_forced"
+    ai_res["used_ai"] = not bool(ai_res.get("ai_fallback"))
+    ai_res["db_hits"] = len(db_matched)
+    return ai_res
 
 
 # ---- Per-Card Ask AI + Deep Gather + Follow-Up Question (With Code Fallback!) ----
@@ -10979,6 +11407,376 @@ async def api_ai_heatmap(
     out_res = dict(result)
     out_res["provider"] = _public_provider_label(provider, is_adm, fallback=False)
     return {**out_res, "quota": quota}
+
+
+# ---- 1-PER-DAY ULTRA-LOW-CREDIT DAILY DIVISION & DISTRICT HOT-TOPIC AI DIGEST ----
+def _extract_district_topics(items: List[Dict[str, Any]], max_topics: int = 3) -> List[Dict[str, Any]]:
+    """Zero-credit deterministic topic & hashtag extractor for a district/division."""
+    counts: Dict[str, Dict[str, Any]] = {}
+    tag_rx = re.compile(r"#[\w\u0900-\u097F]{2,32}")
+    for it in items:
+        txt = it.get("text", "")
+        low = txt.lower()
+        sent = it.get("sentiment", "neutral")
+        hit_any = False
+        for code, rx in _TOPIC_CANON_RX:
+            if rx.search(low):
+                lbl = _HOT_TOPIC_LABELS.get(code, code.replace("T:", "").title())
+                sq = lbl.split("/")[0].split("&")[0].strip()
+                r = counts.setdefault(code, {"topic": lbl, "search_query": sq, "count": 0, "pos": 0, "neg": 0, "neu": 0})
+                r["count"] += 1
+                r["pos" if sent == "positive" else ("neg" if sent == "negative" else "neu")] += 1
+                hit_any = True
+        for tg in set(tag_rx.findall(txt)):
+            tl = tg.lower()
+            if tl in ("#rajasthan", "#राजस्थान", "#india", "#news", "#breaking", "#jaipur", "#जयपुर"):
+                continue
+            r = counts.setdefault(f"TAG:{tl}", {"topic": tg, "search_query": tg, "count": 0, "pos": 0, "neg": 0, "neu": 0})
+            r["count"] += 1
+            r["pos" if sent == "positive" else ("neg" if sent == "negative" else "neu")] += 1
+            hit_any = True
+        if not hit_any:
+            dept = it.get("department") or "General / Admin"
+            if dept != "General / Admin":
+                r = counts.setdefault(f"DEPT:{dept}", {"topic": dept, "search_query": dept.split("&")[0].strip(), "count": 0, "pos": 0, "neg": 0, "neu": 0})
+                r["count"] += 1
+                r["pos" if sent == "positive" else ("neg" if sent == "negative" else "neu")] += 1
+    ranked = sorted(counts.values(), key=lambda x: (x["count"], x["neg"]), reverse=True)
+    return ranked[:max_topics]
+
+
+def _build_all_divisions_quant_digest(
+    target_date: str,
+    day_pool: List[Dict[str, Any]],
+    prev_pool: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Zero-AI-credit full Rajasthan Division -> District breakdown + Yesterday comparison.
+    """
+    all_divs = get_all_divisions()
+    prev_div_counts: Dict[str, Dict[str, int]] = {}
+    prev_dist_counts: Dict[str, Dict[str, int]] = {}
+    for pit in prev_pool:
+        pd = pit.get("district") or "Statewide"
+        pdiv = pit.get("division") or detect_division(pd, pit.get("text", ""))
+        ps = pit.get("sentiment", "neutral")
+        if pdiv in all_divs:
+            row = prev_div_counts.setdefault(pdiv, {"total": 0, "neg": 0})
+            row["total"] += 1
+            if ps == "negative":
+                row["neg"] += 1
+        if pd and pd != "Statewide":
+            drow = prev_dist_counts.setdefault(pd, {"total": 0, "neg": 0})
+            drow["total"] += 1
+            if ps == "negative":
+                drow["neg"] += 1
+
+    def _trend_tag(cur_tot: int, cur_neg: int, prev_obj: Optional[Dict[str, int]]) -> Dict[str, Any]:
+        if not prev_obj or prev_obj.get("total", 0) == 0:
+            return {"status": "new" if cur_tot > 0 else "quiet", "label": "🆕 Fresh Activity" if cur_tot > 0 else "Quiet", "delta_total": cur_tot, "delta_neg": cur_neg}
+        dt = cur_tot - prev_obj["total"]
+        dn = cur_neg - prev_obj["neg"]
+        if dn >= 2 or (dt >= 4 and cur_neg >= prev_obj["neg"]):
+            return {"status": "rising", "label": f"📈 Rising (+{dt} posts, {dn:+d} neg vs prev day)", "delta_total": dt, "delta_neg": dn}
+        if dn <= -2 or dt <= -4:
+            return {"status": "cooling", "label": f"📉 Cooling ({dt:+d} posts, {dn:+d} neg vs prev day)", "delta_total": dt, "delta_neg": dn}
+        return {"status": "steady", "label": f"➡ Steady ({dt:+d} posts vs prev day)", "delta_total": dt, "delta_neg": dn}
+
+    divisions_out: Dict[str, Dict[str, Any]] = {}
+    for div_name, dist_list in all_divs.items():
+        div_items = [it for it in day_pool if item_matches_division(it, div_name)]
+        div_pos = sum(1 for x in div_items if x.get("sentiment") == "positive")
+        div_neg = sum(1 for x in div_items if x.get("sentiment") == "negative")
+        div_neu = len(div_items) - div_pos - div_neg
+        div_x = sum(1 for x in div_items if x.get("source") == "X")
+        div_topics = _extract_district_topics(div_items, max_topics=4)
+        div_trend = _trend_tag(len(div_items), div_neg, prev_div_counts.get(div_name))
+
+        dist_rows: List[Dict[str, Any]] = []
+        for dist_name in dist_list:
+            aliases = [dist_name.lower()] + [a.lower() for a in DISTRICTS.get(dist_name, [])]
+            d_items = [
+                it for it in div_items
+                if (it.get("district") == dist_name) or any(a in (it.get("text", "").lower()) for a in aliases if len(a) >= 3)
+            ]
+            d_pos = sum(1 for x in d_items if x.get("sentiment") == "positive")
+            d_neg = sum(1 for x in d_items if x.get("sentiment") == "negative")
+            d_neu = len(d_items) - d_pos - d_neu if False else (len(d_items) - d_pos - d_neg)
+            d_topics = _extract_district_topics(d_items, max_topics=3)
+            top_topic = d_topics[0]["topic"] if d_topics else ("General Civic Updates" if d_items else "No major spike")
+            top_sq = d_topics[0]["search_query"] if d_topics else dist_name
+            d_sorted = sorted(d_items, key=lambda x: (1 if x.get("sentiment") == "negative" else 0, x.get("likes", 0) + x.get("retweets", 0), x.get("ts", 0)), reverse=True)
+            samples = [
+                {"source": x.get("source", "NEWS"), "author": x.get("author", ""), "text": x.get("text", "")[:140], "url": x.get("url", ""), "sentiment": x.get("sentiment", "neutral"), "time_str": x.get("time_str", "")}
+                for x in d_sorted[:2]
+            ]
+            dom_s = "negative" if d_neg > max(d_pos, d_neu) else ("positive" if d_pos > max(d_neg, d_neu) else "neutral")
+            dist_rows.append({
+                "district": dist_name,
+                "total": len(d_items),
+                "positive": d_pos,
+                "negative": d_neg,
+                "neutral": d_neu,
+                "sentiment": dom_s,
+                "hot_topic": top_topic,
+                "search_query": top_sq,
+                "topics": d_topics,
+                "why_hot": (samples[0]["text"][:115] if samples else "Quiet activity on this date."),
+                "trend": _trend_tag(len(d_items), d_neg, prev_dist_counts.get(dist_name)),
+                "samples": samples,
+            })
+
+        dist_rows.sort(key=lambda r: (r["total"], r["negative"]), reverse=True)
+        hottest_d = dist_rows[0] if (dist_rows and dist_rows[0]["total"] > 0) else None
+        div_top_topic = div_topics[0]["topic"] if div_topics else (hottest_d["hot_topic"] if hottest_d else "Low Activity")
+        div_dom_s = "negative" if div_neg > max(div_pos, div_neu) else ("positive" if div_pos > max(div_neg, div_neu) else "neutral")
+
+        divisions_out[div_name] = {
+            "division": div_name,
+            "total": len(div_items),
+            "x_count": div_x,
+            "media_count": len(div_items) - div_x,
+            "positive": div_pos,
+            "negative": div_neg,
+            "neutral": div_neu,
+            "sentiment": div_dom_s,
+            "hot_topic": div_top_topic,
+            "search_query": div_topics[0]["search_query"] if div_topics else div_name,
+            "hottest_district": hottest_d["district"] if hottest_d else (dist_list[0] if dist_list else div_name),
+            "hottest_district_topic": hottest_d["hot_topic"] if hottest_d else div_top_topic,
+            "summary": (
+                f"{div_name} Division recorded {len(div_items)} posts (+{div_pos}/-{div_neg}) on {target_date}, "
+                f"led by {hottest_d['district']} ({hottest_d['total']} posts) around {div_top_topic}."
+                if hottest_d else
+                f"{div_name} Division had minimal recorded activity ({len(div_items)} posts) on {target_date}."
+            ),
+            "trend": div_trend,
+            "top_topics": div_topics,
+            "districts": dist_rows,
+        }
+
+    ranked_divs = sorted(divisions_out.values(), key=lambda x: (x["total"], x["negative"]), reverse=True)
+    hottest_div = ranked_divs[0]["division"] if (ranked_divs and ranked_divs[0]["total"] > 0) else "Jaipur"
+    hottest_dist_overall = ranked_divs[0]["hottest_district"] if (ranked_divs and ranked_divs[0]["total"] > 0) else "Jaipur"
+    top_state_topic = ranked_divs[0]["hot_topic"] if (ranked_divs and ranked_divs[0]["total"] > 0) else "Rajasthan Governance Updates"
+
+    return {
+        "date": target_date,
+        "total_scanned": len(day_pool),
+        "hottest_division": hottest_div,
+        "hottest_district": hottest_dist_overall,
+        "top_state_topic": top_state_topic,
+        "state_summary": (
+            f"On {target_date}, {hottest_div} Division ({hottest_dist_overall} district) saw the highest buzz "
+            f"across {len(day_pool)} total posts, centered on {top_state_topic}."
+            if day_pool else f"No archived posts found yet for {target_date}."
+        ),
+        "divisions": divisions_out,
+    }
+
+
+async def _load_day_pool_for_digest(target_date: str, today_str: str) -> List[Dict[str, Any]]:
+    is_arch = (target_date != today_str)
+    await ensure_day_loaded(target_date)
+    b = _day_bucket(target_date)
+    pool_map: Dict[str, Dict[str, Any]] = {}
+    for sub in ("tweets", "media"):
+        for iid, it in b[sub].items():
+            if iid not in HIDDEN_ITEM_IDS and it.get("date_ist") == target_date:
+                pool_map[iid] = it
+    for iid, it in MANUAL_STORE.items():
+        if iid not in HIDDEN_ITEM_IDS and it.get("date_ist") == target_date:
+            pool_map[iid] = it
+    if GSHEET_WEBHOOK_URL and (len(pool_map) < 25 or is_arch):
+        try:
+            gs_rows = await gsheet_query_cached(date=target_date, limit=500)
+            for it in gs_rows:
+                if it.get("id") and it["id"] not in pool_map and it["id"] not in HIDDEN_ITEM_IDS:
+                    pool_map[it["id"]] = it
+        except Exception:
+            pass
+    return list(pool_map.values())
+
+
+async def _load_cached_daily_digest(target_date: str) -> Optional[Dict[str, Any]]:
+    mem = DAILY_DIGESTS_CACHE.get(target_date)
+    if mem:
+        return mem
+    raw = await _kv_get_key(DIGEST_KEY_PREFIX + target_date)
+    if raw:
+        try:
+            obj = _json_loads(raw)
+            if isinstance(obj, dict) and obj.get("date") == target_date:
+                DAILY_DIGESTS_CACHE[target_date] = obj
+                return obj
+        except Exception:
+            pass
+    return None
+
+
+async def _save_cached_daily_digest(target_date: str, obj: Dict[str, Any]):
+    DAILY_DIGESTS_CACHE[target_date] = obj
+    if len(DAILY_DIGESTS_CACHE) > 20:
+        for old_d in sorted(DAILY_DIGESTS_CACHE.keys())[:len(DAILY_DIGESTS_CACHE) - 20]:
+            DAILY_DIGESTS_CACHE.pop(old_d, None)
+    try:
+        packed = _kv_pack(_json_dumps(obj))
+        await _kv_set_key(DIGEST_KEY_PREFIX + target_date, packed, ttl=14 * 86400)
+    except Exception as e:
+        log.warning("Save daily digest(%s) fail: %s", target_date, e)
+
+
+@app.get("/api/division/daily-digest")
+async def api_division_daily_digest(
+    date: str = Query(default=""),
+    division: str = Query(default=""),
+    force: bool = Query(default=False),
+    generate: bool = Query(default=True),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """
+    Ultra-Low-Credit 1x/Day Daily Division & District Hot-Topic AI Digest:
+      - ONE single compact AI call covers ALL 7 Divisions + their hottest Districts for that date,
+        and caches the result in Upstash Redis for 14 days (0 credits for all subsequent views & all divisions!).
+      - Normal users NEVER burn extra AI credits or personal quota; only Admin can pass force=true to re-analyze.
+    """
+    is_adm = bool(user.get("is_admin"))
+    if force and not is_adm:
+        raise HTTPException(403, "Only an Administrator can trigger a manual AI re-analysis today.")
+
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%Y-%m-%d")
+    dw = validate_date(date, today_str)
+    target_date = dw[0] if dw else today_str
+    div_key = resolve_division_name(division)
+
+    prev_dt = (datetime.strptime(target_date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+    day_pool, prev_pool = await asyncio.gather(
+        _load_day_pool_for_digest(target_date, today_str),
+        _load_day_pool_for_digest(prev_dt, today_str),
+    )
+    quant = _build_all_divisions_quant_digest(target_date, day_pool, prev_pool)
+
+    # 1. Check persistent 1x/day cache FIRST (memory + Upstash Redis) -> 0 AI credits!
+    cached = await _load_cached_daily_digest(target_date)
+    ai_block: Optional[Dict[str, Any]] = cached if (cached and not force) else None
+    used_fresh_ai = False
+    ai_err_note = ""
+
+    # 2. Run ONE single compact AI call ONLY if not yet analyzed for this date (or Admin clicked Force Re-Analyze)
+    if ai_block is None and (generate or force) and len(day_pool) >= 3:
+        lock = LOCKS.setdefault(f"digest_lock:{target_date}", asyncio.Lock())
+        async with lock:
+            # Double-check inside single-flight lock so concurrent users NEVER fire 2 AI calls!
+            recheck = await _load_cached_daily_digest(target_date)
+            if recheck and not force:
+                ai_block = recheck
+            else:
+                # Build ultra-compact pre-aggregated prompt (~450 tokens) covering ALL 7 divisions & their active districts!
+                compact_lines: List[str] = []
+                for dname, dobj in quant["divisions"].items():
+                    active_dists = [dr for dr in dobj["districts"] if dr["total"] > 0][:4]
+                    if not active_dists and dobj["total"] == 0:
+                        continue
+                    d_bits = "; ".join(
+                        f"{dr['district']}({dr['total']}p,+{dr['positive']}/-{dr['negative']},top:{dr['hot_topic']},ex:{dr['why_hot'][:65]})"
+                        for dr in active_dists
+                    )
+                    compact_lines.append(f"- {dname} Div (tot={dobj['total']}, +{dobj['positive']}/-{dobj['negative']}): {d_bits or dobj['hot_topic']}")
+
+                sys_p = (
+                    "You are CIU Watch Rajasthan Daily Intelligence Analyst. "
+                    "Given pre-aggregated division & district counts for one date, identify the #1 hottest topic in Rajasthan "
+                    "and the #1 hottest topic + hottest district for each active Division. Be crisp, factual, and concise."
+                )
+                usr_p = (
+                    f"Date: {target_date} | Total Posts: {len(day_pool)}\n"
+                    f"Division & District Data:\n" + ("\n".join(compact_lines[:8]) or "Minimal posts.") + "\n\n"
+                    'Return strict JSON ONLY:\n'
+                    '{"state_summary": "2-3 crisp sentences on Rajasthan\'s biggest hot topics today across divisions", '
+                    '"hottest_division": "DivisionName", "hottest_district": "DistrictName", "top_state_topic": "Short 3-6 word topic", '
+                    '"divisions": {"Jaipur": {"hot_topic": "Short topic", "hottest_district": "District", "summary": "1-2 short sentences", '
+                    '"district_notes": {"DistrictName": "1 crisp line on hot issue in this district"}}}}'
+                    " (Include every active division from the data above.)"
+                )
+                try:
+                    # Prefer fast/low-cost tier first to minimize AI token & credit usage!
+                    raw_txt, provider, _ = await _call_ai_with_trace(
+                        sys_p, usr_p, tier="fast", max_tokens=850, json_mode=True,
+                        feature=f"Daily Digest ({target_date})",
+                    )
+                    parsed = _parse_ai_json(raw_txt)
+                    if parsed and isinstance(parsed, dict) and (parsed.get("state_summary") or parsed.get("divisions")):
+                        ai_block = {
+                            "date": target_date,
+                            "ai_generated": True,
+                            "generated_at_ts": time.time(),
+                            "generated_at_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+                            "generated_by": user["email"] if force else "auto_daily_once",
+                            "provider": provider,
+                            "posts_at_ai_run": len(day_pool),
+                            "state_summary": clean_text(str(parsed.get("state_summary") or ""))[:500],
+                            "hottest_division": clean_text(str(parsed.get("hottest_division") or quant["hottest_division"]))[:40],
+                            "hottest_district": clean_text(str(parsed.get("hottest_district") or quant["hottest_district"]))[:40],
+                            "top_state_topic": clean_text(str(parsed.get("top_state_topic") or quant["top_state_topic"]))[:90],
+                            "divisions": parsed.get("divisions") if isinstance(parsed.get("divisions"), dict) else {},
+                        }
+                        await _save_cached_daily_digest(target_date, ai_block)
+                        used_fresh_ai = True
+                        record_user_event(
+                            user["email"], "AI_DIGEST",
+                            f"{'Admin forced' if force else 'Auto 1x/day'} AI Digest for {target_date} ({len(day_pool)} posts, {provider})",
+                            ip=user["ip"], device=user["device"], actor_name=user["name"],
+                        )
+                except Exception as e:
+                    ai_err_note = str(getattr(e, "detail", e))[:180]
+                    log.warning("Daily AI digest(%s) fallback to quant: %s", target_date, ai_err_note)
+
+    # 3. Merge live quantitative district stats with cached 1x/day AI narrative (0 credits!)
+    ai_divs = (ai_block.get("divisions") or {}) if isinstance(ai_block, dict) else {}
+    for dname, dobj in quant["divisions"].items():
+        # Match division key case-insensitively
+        ai_d = ai_divs.get(dname) or next((v for k, v in ai_divs.items() if isinstance(v, dict) and k.lower().startswith(dname.lower())), None)
+        if isinstance(ai_d, dict):
+            if ai_d.get("hot_topic"):
+                dobj["hot_topic"] = clean_text(str(ai_d["hot_topic"]))[:90]
+            if ai_d.get("hottest_district"):
+                dobj["hottest_district"] = clean_text(str(ai_d["hottest_district"]))[:45]
+            if ai_d.get("summary"):
+                dobj["summary"] = clean_text(str(ai_d["summary"]))[:320]
+            dnotes = ai_d.get("district_notes") if isinstance(ai_d.get("district_notes"), dict) else {}
+            for dr in dobj["districts"]:
+                dn_txt = dnotes.get(dr["district"]) or next((v for k, v in dnotes.items() if k.lower() == dr["district"].lower()), "")
+                if dn_txt:
+                    dr["why_hot"] = clean_text(str(dn_txt))[:160]
+
+    posts_at_run = int(ai_block.get("posts_at_ai_run", 0)) if ai_block else 0
+    new_since_ai = max(0, len(day_pool) - posts_at_run) if ai_block else len(day_pool)
+
+    resp: Dict[str, Any] = {
+        "ok": True,
+        "date": target_date,
+        "today_date": today_str,
+        "division": div_key,
+        "ai_cached": bool(ai_block and not used_fresh_ai),
+        "ai_generated": bool(ai_block),
+        "used_fresh_ai": used_fresh_ai,
+        "generated_at_ist": ai_block.get("generated_at_ist", "") if ai_block else "",
+        "generated_by": (ai_block.get("generated_by", "") if is_adm else "") if ai_block else "",
+        "provider": _public_provider_label(ai_block.get("provider", ""), is_adm, fallback=not bool(ai_block)) if ai_block else "Live Analytics Engine (0 AI Credits)",
+        "total_scanned": len(day_pool),
+        "posts_at_ai_run": posts_at_run,
+        "new_posts_since_ai": new_since_ai,
+        "state_summary": (ai_block.get("state_summary") if ai_block and ai_block.get("state_summary") else quant["state_summary"]),
+        "hottest_division": (ai_block.get("hottest_division") if ai_block and ai_block.get("hottest_division") else quant["hottest_division"]),
+        "hottest_district": (ai_block.get("hottest_district") if ai_block and ai_block.get("hottest_district") else quant["hottest_district"]),
+        "top_state_topic": (ai_block.get("top_state_topic") if ai_block and ai_block.get("top_state_topic") else quant["top_state_topic"]),
+        "can_force_refresh": is_adm,
+        "admin_note": ai_err_note if is_adm else "",
+        "active_division_digest": quant["divisions"].get(div_key) if div_key else None,
+        "divisions": sorted(quant["divisions"].values(), key=lambda x: (x["total"], x["negative"]), reverse=True),
+    }
+    return resp
 
 
 # ---- ADMIN AI ROUTER MONITOR (ALL ADMINS) + SUPER ADMIN CODE PATCHER ----
