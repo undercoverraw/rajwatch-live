@@ -1226,6 +1226,23 @@ def is_fb_gql_paused() -> bool:
     return bool(AUTH_SETTINGS.get("fb_gql_paused", False))
 
 
+USER_SEARCH_QUOTA_PER_MIN: int = max(5, int(os.getenv("USER_SEARCH_QUOTA_PER_MIN", "20")))
+_USER_SEARCH_HITS: Dict[str, List[float]] = {}
+
+
+def check_user_search_quota(user_key: str) -> Tuple[bool, int]:
+    now = time.time()
+    key = (user_key or "anon").strip().lower()
+    arr = [t for t in _USER_SEARCH_HITS.get(key, []) if (now - t) < 60.0]
+    if len(arr) >= USER_SEARCH_QUOTA_PER_MIN:
+        retry_s = max(1, int(60.0 - (now - arr[0])))
+        _USER_SEARCH_HITS[key] = arr
+        return False, retry_s
+    arr.append(now)
+    _USER_SEARCH_HITS[key] = arr
+    return True, 0
+
+
 fb_gql_module.bind_pause_getter(lambda: {
     "fb_paused": bool(AUTH_SETTINGS.get("fb_gql_paused", False)),
     "fb_paused_by": str(AUTH_SETTINGS.get("fb_paused_by") or ""),

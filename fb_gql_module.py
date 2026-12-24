@@ -45,16 +45,14 @@ COOKIE_TMP_DIR = Path(tempfile.gettempdir()) / "ciu_fb_cookies"
 FB_MIN_CALL_GAP: float = max(4.0, float(os.getenv("FB_MIN_CALL_GAP", "6.0")))
 FB_MAX_CALL_GAP: float = max(FB_MIN_CALL_GAP + 2.0, float(os.getenv("FB_MAX_CALL_GAP", "14.5")))
 FB_GQL_CACHE_TTL: int = max(300, int(os.getenv("FB_GQL_CACHE_TTL", "1800")))  # 30 min shared cache
-FB_MAX_ITEMS_PER_QUERY: int = max(5, min(20, int(os.getenv("FB_GQL_MAX_ITEMS", "12"))))
+FB_MAX_ITEMS_PER_QUERY: int = max(5, min(30, int(os.getenv("FB_GQL_MAX_ITEMS", "20"))))
 FB_ALLOW_ANON: bool = os.getenv("FB_ALLOW_ANON", "false").strip().lower() in ("1", "true", "yes", "on")
 
-# Per-account quotas & rest windows (keeps multiple FB IDs balanced and safe)
-FB_MAX_CALLS_PER_HOUR: int = max(2, int(os.getenv("FB_MAX_CALLS_PER_HOUR", "12")))
-FB_MAX_CALLS_PER_DAY: int = max(FB_MAX_CALLS_PER_HOUR, int(os.getenv("FB_MAX_CALLS_PER_DAY", "60")))
-FB_ACCOUNT_MIN_REST_S: float = max(15.0, float(os.getenv("FB_ACCOUNT_MIN_REST_S", "45.0")))
-FB_REST_AFTER_CALLS: int = max(2, int(os.getenv("FB_REST_AFTER_CALLS", "5")))
-FB_REST_WINDOW_MIN_S: int = max(60, int(os.getenv("FB_REST_WINDOW_MIN_S", "180")))  # 3 min
-FB_REST_WINDOW_MAX_S: int = max(FB_REST_WINDOW_MIN_S + 30, int(os.getenv("FB_REST_WINDOW_MAX_S", "300")))  # 5 min
+# Per-account polite pacing & multi-ID load distribution (no hard hourly/daily quota cap on FB accounts)
+FB_ACCOUNT_MIN_REST_S: float = max(5.0, float(os.getenv("FB_ACCOUNT_MIN_REST_S", "12.0")))
+FB_REST_AFTER_CALLS: int = max(3, int(os.getenv("FB_REST_AFTER_CALLS", "8")))
+FB_REST_WINDOW_MIN_S: int = max(30, int(os.getenv("FB_REST_WINDOW_MIN_S", "60")))
+FB_REST_WINDOW_MAX_S: int = max(FB_REST_WINDOW_MIN_S + 20, int(os.getenv("FB_REST_WINDOW_MAX_S", "120")))
 
 # ---------------- Runtime Pool State ----------------
 FB_POOL_STATS: Dict[int, Dict[str, Any]] = {}
@@ -255,37 +253,26 @@ def _prune_account_usage(st: Dict[str, Any], now: float) -> Tuple[int, int]:
 
 def _account_block_info(idx: int, st: Dict[str, Any], now: float, force: bool = False) -> Tuple[bool, float, str]:
     """
-    Checks whether account `idx` is currently resting / rate-capped / cooling down.
-    Returns (is_available, wait_until_ts, reason_str).
+    Checks whether account `idx` has a hard cooldown/checkpoint or brief spacing.
+    No hard hourly/daily quota blocks so multi-ID pool can serve rich FB feed data.
     """
-    h_cnt, d_cnt = _prune_account_usage(st, now)
+    _prune_account_usage(st, now)
 
     # 1. Explicit error/rate-limit/checkpoint cooldown
     cd_until, is_hard = FB_COOLDOWN.get(idx, (0.0, False))
     if cd_until > now and (is_hard or not force):
         return False, cd_until, st.get("cooldown_reason", "Cooldown active")
 
-    # 2. Daily quota cap
-    if d_cnt >= FB_MAX_CALLS_PER_DAY:
-        until = _next_midnight_ist_ts(now)
-        return False, until, f"Daily cap ({d_cnt}/{FB_MAX_CALLS_PER_DAY}) — resets midnight IST"
-
-    # 3. Hourly quota cap
-    if h_cnt >= FB_MAX_CALLS_PER_HOUR:
-        oldest = min(st["hour_calls"]) if st["hour_calls"] else now
-        until = oldest + 3600.0
-        return False, until, f"Hourly cap ({h_cnt}/{FB_MAX_CALLS_PER_HOUR}) — resting"
-
-    # 4. Scheduled idle rest window (e.g., 3–5 min breather after 5 calls)
+    # 2. Optional short breather window (only blocks if no other account is ready)
     rest_until = float(st.get("rest_until", 0.0))
-    if rest_until > now:
-        return False, rest_until, f"Idle rest window ({int(rest_until - now)}s left)"
+    if rest_until > now and not force:
+        return False, rest_until, f"Breather ({int(rest_until - now)}s left)"
 
-    # 5. Per-account minimum rest between two calls of the SAME ID
+    # 3. Light per-account spacing so multiple FB IDs share load
     last_slot = float(st.get("last_slot_call_ts", 0.0))
-    if last_slot > 0 and (now - last_slot) < FB_ACCOUNT_MIN_REST_S:
+    if last_slot > 0 and (now - last_slot) < FB_ACCOUNT_MIN_REST_S and not force:
         until = last_slot + FB_ACCOUNT_MIN_REST_S
-        return False, until, f"Account spacing ({int(until - now)}s rest)"
+        return False, until, f"Load balance ({int(until - now)}s)"
 
     return True, 0.0, ""
 
@@ -314,8 +301,17 @@ def _pick_best_accounts(pool: List[Dict[str, Any]], now: float, force: bool = Fa
                 earliest_reason = reason
 
     if not ready:
+        soft_ready = []
+        for idx, item in enumerate(pool):
+            cd_until, is_hard = FB_COOLDOWN.get(idx, (0.0, False))
+            if not (cd_until > now and is_hard):
+                st = _fb_stat(idx, item)
+                soft_ready.append((int(st.get("calls_ok", 0)), float(st.get("last_slot_call_ts", 0.0)), idx))
+        if soft_ready:
+            soft_ready.sort()
+            return [t[2] for t in soft_ready], ""
         rem = max(1, int(earliest_wait - now)) if earliest_wait > now else 60
-        return [], f"All {len(pool)} FB accounts resting/capped ({earliest_reason or 'cooldown'}, next ready in {rem}s)."
+        return [], f"All {len(pool)} FB accounts cooling down ({earliest_reason or 'checkpoint/limit'}, next ready in {rem}s)."
 
     ready.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
     return [t[4] for t in ready], ""
@@ -738,7 +734,7 @@ def get_fb_pool_report() -> Dict[str, Any]:
         total_fail += int(st.get("calls_fail", 0))
         total_rl += int(st.get("rate_limits", 0))
 
-        quota_note = f"Quota: {h_cnt}/{FB_MAX_CALLS_PER_HOUR} hr · {d_cnt}/{FB_MAX_CALLS_PER_DAY} day"
+        quota_note = f"Used: {h_cnt}/hr · {d_cnt}/day (No quota cap)"
         reason_display = block_reason or (st.get("cooldown_reason", "") if rem > 0 else "")
         err_or_quota = st.get("last_err") or (f"{reason_display} ({quota_note})" if reason_display else quota_note)
 
@@ -756,8 +752,8 @@ def get_fb_pool_report() -> Dict[str, Any]:
             "auth_errors": int(st.get("auth_errors", 0)),
             "calls_this_hour": h_cnt,
             "calls_today": d_cnt,
-            "hourly_limit": FB_MAX_CALLS_PER_HOUR,
-            "daily_limit": FB_MAX_CALLS_PER_DAY,
+            "hourly_limit": 0,
+            "daily_limit": 0,
             "last_used_str": _fmt_ist(st.get("last_used", 0)),
             "last_ok_str": _fmt_ist(st.get("last_ok", 0)),
             "last_err": err_or_quota,
@@ -782,8 +778,8 @@ def get_fb_pool_report() -> Dict[str, Any]:
         "next_cookie_refresh_s": next_cd_s,
         "next_cookie_refresh_ist": datetime.fromtimestamp(earliest_cd, tz=IST).strftime("%I:%M:%S %p IST") if earliest_cd > now else "All Ready",
         "min_gap_s": f"{FB_MIN_CALL_GAP:.0f}-{FB_MAX_CALL_GAP:.0f}",
-        "hourly_cap": FB_MAX_CALLS_PER_HOUR,
-        "daily_cap": FB_MAX_CALLS_PER_DAY,
+        "hourly_cap": 0,
+        "daily_cap": 0,
         "cache_entries": len(FB_QUERY_CACHE),
         "fb_paused": bool(pinfo.get("fb_paused", False)),
         "fb_paused_by": str(pinfo.get("fb_paused_by") or ""),
