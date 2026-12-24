@@ -103,11 +103,11 @@ def add_fb_page(slug: str, name: str = "", category: str = "CUSTOM") -> Tuple[bo
     s = s.strip("/").split("/")[0].split("?")[0]
     s = re.sub(r"[^A-Za-z0-9._-]", "", s)[:50]
     if len(s) < 2:
-        return False, "Valid Facebook page username/slug dijiye (e.g. RajCMO)."
+        return False, "Please provide a valid Facebook page username/slug (e.g. RajCMO)."
     if any(p["slug"].lower() == s.lower() for p in FB_WATCH_PAGES_DB):
-        return False, f"Page '{s}' pehle se watchlist me hai."
+        return False, f"Page '{s}' is already in the watchlist."
     if len(FB_WATCH_PAGES_DB) >= 35:
-        return False, "Max 35 FB pages allowed."
+        return False, "Maximum 35 FB pages allowed."
     FB_WATCH_PAGES_DB.insert(0, {"slug": s, "name": (name or s).strip()[:60], "category": (category or "CUSTOM").upper()[:16]})
     _FB_PAGE_CACHE["ts"] = 0.0
     return True, f"Added FB page: {s}"
@@ -125,11 +125,11 @@ def add_tg_channel(username: str, name: str = "", category: str = "CUSTOM") -> T
     u = u.strip("/").split("/")[0].split("?")[0].lstrip("@")
     u = re.sub(r"[^A-Za-z0-9_]", "", u)[:40]
     if len(u) < 3:
-        return False, "Valid public Telegram channel username dijiye (e.g. zeerajasthan)."
+        return False, "Please provide a valid public Telegram channel username (e.g. zeerajasthan)."
     if any(c["username"].lower() == u.lower() for c in TG_CHANNELS_DB):
-        return False, f"Channel @{u} pehle se added hai."
+        return False, f"Channel @{u} is already added."
     if len(TG_CHANNELS_DB) >= 35:
-        return False, "Max 35 Telegram channels allowed."
+        return False, "Maximum 35 Telegram channels allowed."
     TG_CHANNELS_DB.insert(0, {"username": u, "name": (name or f"@{u}").strip()[:60], "category": (category or "CUSTOM").upper()[:16]})
     _TG_CACHE["ts"] = 0.0
     return True, f"Added Telegram channel: @{u}"
@@ -413,7 +413,6 @@ def detect_cross_platform_surges(
     alerts: List[Dict[str, Any]] = []
     for b in buckets.values():
         p_cnt = len(b["platforms"])
-        # Trigger if 2+ platforms (with >=3 total neg posts) OR 3+ platforms immediately!
         if (p_cnt >= 3 and b["count"] >= 3) or (p_cnt >= 2 and b["count"] >= 3):
             sev = "CRITICAL" if (p_cnt >= 3 or b["count"] >= 7) else "HIGH"
             alerts.append({
@@ -453,7 +452,6 @@ def _sync_fetch_yt_transcript(video_id: str) -> Dict[str, Any]:
 
     langs = ["hi", "hi-IN", "en-IN", "en"]
     try:
-        # Support both youtube-transcript-api v1.x (instance .fetch) and v0.6.x (static .get_transcript)
         if hasattr(YouTubeTranscriptApi, "get_transcript"):
             raw_segs = YouTubeTranscriptApi.get_transcript(video_id, languages=langs)
             lang_used = "hi/en"
@@ -476,7 +474,7 @@ def _sync_fetch_yt_transcript(video_id: str) -> Dict[str, Any]:
 
         full_text = " ".join(parts)[:12000].strip()
         if not full_text:
-            return {"ok": False, "text": "", "lang": lang_used, "segments": [], "error": "Is video par captions/transcript available nahi hain."}
+            return {"ok": False, "text": "", "lang": lang_used, "segments": [], "error": "Captions/transcripts are not available for this video."}
         return {"ok": True, "text": full_text, "lang": lang_used, "segments": segs[:120], "error": ""}
     except Exception as e:
         return {"ok": False, "text": "", "lang": "", "segments": [], "error": str(e)[:180]}
