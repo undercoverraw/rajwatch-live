@@ -1,0 +1,792 @@
+"""
+CIU Watch — Plug-and-Play Facebook GraphQL Engine & Multi-ID Pool (fb_gql_module.py)
+====================================================================================
+Drop-in replacement — sirf is file ko replace karein, main.py ya index.html chhedne ki
+zaroorat nahi hai!
+
+Multi-ID Smart Protection & Polite Pacing Features:
+  1) Random Human-Like Pacing (Jitter): har call ke beech variable delay (6s–14.5s)
+     + har 4–6 searches ke baad ek chhota natural breather pause (10s–18s extra).
+  2) Per-Account Hourly & Daily Quotas: har FB ID par safe cap (default 12/hour, 60/day)
+     taaki koi bhi ID overuse na ho.
+  3) Per-Account Rest Window + Smart LRU Rotation:
+     - Multiple FB IDs hone par hamesha sabse kam use hui & sabse zyada rest kar chuki ID chunta hai.
+     - Har ID ko apni pichhli call ke baad min 45s rest + har 5 calls par 3–5 min auto-rest milta hai.
+  4) Up to 20 FB Accounts supported via Render Environment Variables:
+     - Option A (DevTools): FB_C_USER, FB_XS, FB_DATR, FB_FR  (aur _2 ... _20)
+     - Option B (JSON):     FB_COOKIES_JSON                   (aur _2 ... _20)
+     - Option C (List):     FB_COOKIES_LIST = "c_user1:xs1;c_user2:xs2"
+"""
+import asyncio
+import hashlib
+import json
+import os
+import random
+import re
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+try:
+    import facebook_gql_scraper as _fgs
+    FGS_INSTALLED = True
+    FGS_IMPORT_ERR = ""
+except Exception as _imp_err:
+    _fgs = None
+    FGS_INSTALLED = False
+    FGS_IMPORT_ERR = str(_imp_err)[:140]
+
+IST = timezone(timedelta(hours=5, minutes=30))
+COOKIE_TMP_DIR = Path(tempfile.gettempdir()) / "ciu_fb_cookies"
+
+# ---------------- Configurable Polite Pacing & Quota Settings ----------------
+FB_MIN_CALL_GAP: float = max(4.0, float(os.getenv("FB_MIN_CALL_GAP", "6.0")))
+FB_MAX_CALL_GAP: float = max(FB_MIN_CALL_GAP + 2.0, float(os.getenv("FB_MAX_CALL_GAP", "14.5")))
+FB_GQL_CACHE_TTL: int = max(300, int(os.getenv("FB_GQL_CACHE_TTL", "1800")))  # 30 min shared cache
+FB_MAX_ITEMS_PER_QUERY: int = max(5, min(20, int(os.getenv("FB_GQL_MAX_ITEMS", "12"))))
+FB_ALLOW_ANON: bool = os.getenv("FB_ALLOW_ANON", "false").strip().lower() in ("1", "true", "yes", "on")
+
+# Per-account quotas & rest windows (keeps multiple FB IDs balanced and safe)
+FB_MAX_CALLS_PER_HOUR: int = max(2, int(os.getenv("FB_MAX_CALLS_PER_HOUR", "12")))
+FB_MAX_CALLS_PER_DAY: int = max(FB_MAX_CALLS_PER_HOUR, int(os.getenv("FB_MAX_CALLS_PER_DAY", "60")))
+FB_ACCOUNT_MIN_REST_S: float = max(15.0, float(os.getenv("FB_ACCOUNT_MIN_REST_S", "45.0")))
+FB_REST_AFTER_CALLS: int = max(2, int(os.getenv("FB_REST_AFTER_CALLS", "5")))
+FB_REST_WINDOW_MIN_S: int = max(60, int(os.getenv("FB_REST_WINDOW_MIN_S", "180")))  # 3 min
+FB_REST_WINDOW_MAX_S: int = max(FB_REST_WINDOW_MIN_S + 30, int(os.getenv("FB_REST_WINDOW_MAX_S", "300")))  # 5 min
+
+# ---------------- Runtime Pool State ----------------
+FB_POOL_STATS: Dict[int, Dict[str, Any]] = {}
+FB_COOLDOWN: Dict[int, Tuple[float, bool]] = {}  # idx -> (until_ts, is_hard)
+FB_GLOBAL_PAUSE_UNTIL: float = 0.0
+FB_LAST_CALL_TS: float = 0.0
+FB_CALL_LOCK: Optional[asyncio.Lock] = None
+FB_SESSION_CALLS_SINCE_BREAK: int = 0
+FB_NEXT_BREAK_AT: int = random.randint(4, 6)
+
+# Shared Query Cache & Single-Flight Locks
+FB_QUERY_CACHE: Dict[str, Dict[str, Any]] = {}
+FB_QUERY_LOCKS: Dict[str, asyncio.Lock] = {}
+
+# Pause state callback wired by main.py (persisted in AUTH_SETTINGS)
+_PAUSE_STATE_GETTER: Optional[Callable[[], Dict[str, Any]]] = None
+
+
+def bind_pause_getter(fn: Callable[[], Dict[str, Any]]):
+    global _PAUSE_STATE_GETTER
+    _PAUSE_STATE_GETTER = fn
+
+
+def _pause_info() -> Dict[str, Any]:
+    if _PAUSE_STATE_GETTER:
+        try:
+            return _PAUSE_STATE_GETTER() or {}
+        except Exception:
+            pass
+    return {"fb_paused": False, "fb_paused_by": "", "fb_paused_at": 0.0}
+
+
+def is_fb_gql_paused() -> bool:
+    return bool(_pause_info().get("fb_paused", False))
+
+
+def _fmt_ist(ts: float) -> str:
+    if not ts:
+        return "-"
+    return datetime.fromtimestamp(float(ts), tz=IST).strftime("%d %b %Y, %I:%M %p")
+
+
+def _today_ist(now: Optional[float] = None) -> str:
+    return datetime.fromtimestamp(now if now is not None else time.time(), tz=IST).strftime("%Y-%m-%d")
+
+
+def _next_midnight_ist_ts(now: Optional[float] = None) -> float:
+    dt = datetime.fromtimestamp(now if now is not None else time.time(), tz=IST)
+    nxt = (dt + timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0)
+    return nxt.timestamp()
+
+
+def _mask_val(val: str) -> str:
+    s = (val or "").strip()
+    if len(s) <= 6:
+        return "****"
+    return f"{s[:3]}...{s[-3:]}"
+
+
+def _normalize_cookies_list(raw_obj: Any) -> Tuple[List[Dict[str, Any]], str]:
+    """Converts Cookie-Editor array or {name: value} dict into standard Facebook cookies list + c_user."""
+    cookies: List[Dict[str, Any]] = []
+    c_user = ""
+    xs = ""
+
+    if isinstance(raw_obj, dict):
+        if "cookies" in raw_obj and isinstance(raw_obj["cookies"], list):
+            raw_obj = raw_obj["cookies"]
+        else:
+            for k, v in raw_obj.items():
+                ks = str(k).strip()
+                vs = str(v).strip()
+                if ks and vs:
+                    cookies.append({"name": ks, "value": vs, "domain": ".facebook.com", "path": "/"})
+                    if ks == "c_user":
+                        c_user = vs
+                    elif ks == "xs":
+                        xs = vs
+
+    if isinstance(raw_obj, list):
+        for row in raw_obj:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("name") or "").strip()
+            val = str(row.get("value") or "").strip()
+            if not name or not val:
+                continue
+            cookies.append({
+                "name": name,
+                "value": val,
+                "domain": str(row.get("domain") or ".facebook.com"),
+                "path": str(row.get("path") or "/"),
+            })
+            if name == "c_user":
+                c_user = val
+            elif name == "xs":
+                xs = val
+
+    if not c_user or not xs:
+        return [], ""
+    return cookies, c_user
+
+
+def get_fb_cookie_pool() -> List[Dict[str, Any]]:
+    """Loads up to 20 Facebook cookie accounts from Render Environment Variables."""
+    pool: List[Dict[str, Any]] = []
+    seen_users: Set[str] = set()
+
+    def _add(cookies: List[Dict[str, Any]], c_user: str, env_name: str):
+        if not cookies or not c_user or c_user in seen_users:
+            return
+        seen_users.add(c_user)
+        pool.append({
+            "slot": len(pool) + 1,
+            "env": env_name,
+            "c_user": c_user,
+            "masked": f"uid:{_mask_val(c_user)}",
+            "cookies": cookies,
+        })
+
+    suffixes = [""] + [f"_{i}" for i in range(2, 21)]
+    for suf in suffixes:
+        raw_json = os.getenv(f"FB_COOKIES_JSON{suf}", "").strip()
+        if raw_json:
+            try:
+                parsed = json.loads(raw_json)
+                ck, uid = _normalize_cookies_list(parsed)
+                _add(ck, uid, f"FB_COOKIES_JSON{suf}")
+            except Exception:
+                pass
+
+        cu = os.getenv(f"FB_C_USER{suf}", "").strip().strip('"').strip("'")
+        xs = os.getenv(f"FB_XS{suf}", "").strip().strip('"').strip("'")
+        if cu and xs:
+            ck_map = {"c_user": cu, "xs": xs}
+            # Accept standard FB_DATR (and FB_DTR typo fallback) + FB_FR
+            datr = (
+                os.getenv(f"FB_DATR{suf}", "").strip()
+                or os.getenv(f"FB_DTR{suf}", "").strip()
+            ).strip('"').strip("'")
+            fr = os.getenv(f"FB_FR{suf}", "").strip().strip('"').strip("'")
+            if datr:
+                ck_map["datr"] = datr
+            if fr:
+                ck_map["fr"] = fr
+            ck, uid = _normalize_cookies_list(ck_map)
+            _add(ck, uid, f"FB_C_USER{suf}")
+
+    raw_list = os.getenv("FB_COOKIES_LIST", "").strip()
+    if raw_list:
+        for i, part in enumerate(re.split(r"[;\n]+", raw_list), start=1):
+            part = part.strip()
+            sep = ":" if ":" in part else ("|" if "|" in part else "")
+            if sep:
+                cu, xs = [x.strip() for x in part.split(sep, 1)]
+                ck, uid = _normalize_cookies_list({"c_user": cu, "xs": xs})
+                _add(ck, uid, f"FB_COOKIES_LIST[{i}]")
+
+    return pool
+
+
+def _write_slot_cookie_file(slot_item: Dict[str, Any]) -> str:
+    COOKIE_TMP_DIR.mkdir(parents=True, exist_ok=True)
+    h = hashlib.md5(slot_item["c_user"].encode("utf-8")).hexdigest()[:10]
+    fpath = COOKIE_TMP_DIR / f"fb_slot_{slot_item['slot']}_{h}.json"
+    fpath.write_text(json.dumps(slot_item["cookies"], ensure_ascii=False), encoding="utf-8")
+    return str(fpath)
+
+
+def _fb_stat(idx: int, item: Dict[str, Any]) -> Dict[str, Any]:
+    st = FB_POOL_STATS.setdefault(idx, {
+        "slot": item["slot"], "env": item["env"], "masked": item["masked"],
+        "status": "IDLE", "calls_ok": 0, "calls_fail": 0, "rate_limits": 0, "auth_errors": 0,
+        "last_used": 0.0, "last_slot_call_ts": 0.0, "last_ok": 0.0, "last_err": "",
+        "cooldown_until": 0.0, "cooldown_reason": "",
+        "hour_calls": [],         # unix timestamps in last 3600s
+        "day_key": _today_ist(),
+        "day_calls": 0,
+        "streak_calls": 0,        # consecutive calls before idle rest window
+        "rest_until": 0.0,
+    })
+    st["slot"], st["env"], st["masked"] = item["slot"], item["env"], item["masked"]
+    return st
+
+
+def _prune_account_usage(st: Dict[str, Any], now: float) -> Tuple[int, int]:
+    """Updates sliding 1-hour window and IST daily counter. Returns (calls_last_hour, calls_today)."""
+    cutoff = now - 3600.0
+    hc = [t for t in st.get("hour_calls", []) if t > cutoff]
+    st["hour_calls"] = hc
+    today = _today_ist(now)
+    if st.get("day_key") != today:
+        st["day_key"] = today
+        st["day_calls"] = 0
+        st["streak_calls"] = 0
+    return len(hc), int(st.get("day_calls", 0))
+
+
+def _account_block_info(idx: int, st: Dict[str, Any], now: float, force: bool = False) -> Tuple[bool, float, str]:
+    """
+    Checks whether account `idx` is currently resting / rate-capped / cooling down.
+    Returns (is_available, wait_until_ts, reason_str).
+    """
+    h_cnt, d_cnt = _prune_account_usage(st, now)
+
+    # 1. Explicit error/rate-limit/checkpoint cooldown
+    cd_until, is_hard = FB_COOLDOWN.get(idx, (0.0, False))
+    if cd_until > now and (is_hard or not force):
+        return False, cd_until, st.get("cooldown_reason", "Cooldown active")
+
+    # 2. Daily quota cap
+    if d_cnt >= FB_MAX_CALLS_PER_DAY:
+        until = _next_midnight_ist_ts(now)
+        return False, until, f"Daily cap ({d_cnt}/{FB_MAX_CALLS_PER_DAY}) — resets midnight IST"
+
+    # 3. Hourly quota cap
+    if h_cnt >= FB_MAX_CALLS_PER_HOUR:
+        oldest = min(st["hour_calls"]) if st["hour_calls"] else now
+        until = oldest + 3600.0
+        return False, until, f"Hourly cap ({h_cnt}/{FB_MAX_CALLS_PER_HOUR}) — resting"
+
+    # 4. Scheduled idle rest window (e.g., 3–5 min breather after 5 calls)
+    rest_until = float(st.get("rest_until", 0.0))
+    if rest_until > now:
+        return False, rest_until, f"Idle rest window ({int(rest_until - now)}s left)"
+
+    # 5. Per-account minimum rest between two calls of the SAME ID
+    last_slot = float(st.get("last_slot_call_ts", 0.0))
+    if last_slot > 0 and (now - last_slot) < FB_ACCOUNT_MIN_REST_S:
+        until = last_slot + FB_ACCOUNT_MIN_REST_S
+        return False, until, f"Account spacing ({int(until - now)}s rest)"
+
+    return True, 0.0, ""
+
+
+def _pick_best_accounts(pool: List[Dict[str, Any]], now: float, force: bool = False) -> Tuple[List[int], str]:
+    """
+    Smart Multi-ID Picker:
+      - Filters out accounts that are in cooldown, idle rest, or at hourly/daily cap.
+      - Ranks ready accounts by lowest hourly usage, lowest daily usage, and longest idle time (LRU)
+        with tiny random jitter so traffic distributes naturally across all FB IDs.
+    """
+    ready: List[Tuple[int, int, float, float, int]] = []
+    earliest_wait = 0.0
+    earliest_reason = ""
+
+    for idx, item in enumerate(pool):
+        st = _fb_stat(idx, item)
+        avail, wait_until, reason = _account_block_info(idx, st, now, force=force)
+        if avail:
+            h_cnt, d_cnt = _prune_account_usage(st, now)
+            last_slot = float(st.get("last_slot_call_ts", 0.0))
+            ready.append((h_cnt, d_cnt, last_slot, random.random(), idx))
+        elif wait_until > now:
+            if earliest_wait == 0.0 or wait_until < earliest_wait:
+                earliest_wait = wait_until
+                earliest_reason = reason
+
+    if not ready:
+        rem = max(1, int(earliest_wait - now)) if earliest_wait > now else 60
+        return [], f"All {len(pool)} FB accounts resting/capped ({earliest_reason or 'cooldown'}, next ready in {rem}s)."
+
+    ready.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
+    return [t[4] for t in ready], ""
+
+
+def _mark_fb_ok(idx: int, item: Dict[str, Any]):
+    now = time.time()
+    FB_COOLDOWN.pop(idx, None)
+    st = _fb_stat(idx, item)
+    _prune_account_usage(st, now)
+    st["calls_ok"] = int(st.get("calls_ok", 0)) + 1
+    st["last_used"] = now
+    st["last_slot_call_ts"] = now
+    st["last_ok"] = now
+    st["last_err"] = ""
+    st["hour_calls"].append(now)
+    st["day_calls"] = int(st.get("day_calls", 0)) + 1
+    st["streak_calls"] = int(st.get("streak_calls", 0)) + 1
+
+    # Trigger automatic idle rest window after FB_REST_AFTER_CALLS consecutive searches
+    if st["streak_calls"] >= FB_REST_AFTER_CALLS:
+        rest_s = random.randint(FB_REST_WINDOW_MIN_S, FB_REST_WINDOW_MAX_S)
+        st["streak_calls"] = 0
+        st["rest_until"] = now + rest_s
+        st["status"] = "ACTIVE"
+        st["cooldown_until"] = now + rest_s
+        st["cooldown_reason"] = f"Auto idle rest ({rest_s // 60}m breather)"
+    else:
+        st["rest_until"] = 0.0
+        st["status"] = "ACTIVE"
+        st["cooldown_until"] = 0.0
+        st["cooldown_reason"] = ""
+
+
+def _mark_fb_fail(idx: int, item: Dict[str, Any], err: Any) -> str:
+    global FB_GLOBAL_PAUSE_UNTIL
+    now = time.time()
+    msg = (str(err) or repr(err)).strip()
+    low = msg.lower()
+
+    is_checkpoint = any(k in low for k in (
+        "checkpoint", "login", "unauthorized", "401", "suspended", "disabled",
+        "not logged in", "invalid cookie", "expired", "session", "two-factor", "2fa",
+    ))
+    is_rl = (not is_checkpoint) and any(k in low for k in (
+        "429", "rate limit", "rate-limit", "too many", "temporarily blocked",
+        "slow down", "try again later", "1675004", "368", "spam",
+    ))
+
+    st = _fb_stat(idx, item)
+    _prune_account_usage(st, now)
+    st["calls_fail"] = int(st.get("calls_fail", 0)) + 1
+    st["last_used"] = now
+    st["last_slot_call_ts"] = now
+    st["last_err"] = msg[:160]
+    st["streak_calls"] = 0
+
+    if is_checkpoint:
+        cd = 7200  # 2 hour backoff so checkpointed account is NOT poked repeatedly
+        st["auth_errors"] = int(st.get("auth_errors", 0)) + 1
+        st["status"] = "DEAD"
+        st["cooldown_until"] = now + cd
+        st["cooldown_reason"] = "Checkpoint / Cookie expired (2h pause)"
+        FB_COOLDOWN[idx] = (now + cd, True)
+        return "checkpoint"
+    if is_rl:
+        cd = random.randint(1800, 2400)  # 30–40 min randomized cooldown
+        FB_GLOBAL_PAUSE_UNTIL = max(FB_GLOBAL_PAUSE_UNTIL, now + random.randint(90, 140))
+        st["rate_limits"] = int(st.get("rate_limits", 0)) + 1
+        st["status"] = "COOLDOWN"
+        st["cooldown_until"] = now + cd
+        st["cooldown_reason"] = f"FB Rate Limit ({cd // 60}m cooldown)"
+        FB_COOLDOWN[idx] = (now + cd, True)
+        return "rate_limit"
+
+    cd = random.randint(90, 150)
+    st["status"] = "ERROR"
+    st["cooldown_until"] = now + cd
+    st["cooldown_reason"] = f"Temp error ({cd}s retry)"
+    FB_COOLDOWN[idx] = (now + cd, False)
+    return "temp"
+
+
+async def _pace_fb_call():
+    """Polite randomized pacing with occasional natural breather pause (non-fixed rhythm)."""
+    global FB_LAST_CALL_TS, FB_CALL_LOCK, FB_SESSION_CALLS_SINCE_BREAK, FB_NEXT_BREAK_AT
+    if FB_CALL_LOCK is None:
+        FB_CALL_LOCK = asyncio.Lock()
+    async with FB_CALL_LOCK:
+        target_gap = random.uniform(FB_MIN_CALL_GAP, FB_MAX_CALL_GAP)
+        if FB_SESSION_CALLS_SINCE_BREAK >= FB_NEXT_BREAK_AT:
+            target_gap += random.uniform(10.0, 18.0)
+            FB_SESSION_CALLS_SINCE_BREAK = 0
+            FB_NEXT_BREAK_AT = random.randint(4, 6)
+        elapsed = time.time() - FB_LAST_CALL_TS if FB_LAST_CALL_TS > 0 else target_gap
+        wait = target_gap - elapsed
+        if wait > 0:
+            await asyncio.sleep(wait)
+        FB_LAST_CALL_TS = time.time()
+        FB_SESSION_CALLS_SINCE_BREAK += 1
+
+
+def _extract_attr(obj: Any, *names: str, default: Any = "") -> Any:
+    for nm in names:
+        if isinstance(obj, dict) and nm in obj and obj[nm] is not None:
+            return obj[nm]
+        if hasattr(obj, nm):
+            v = getattr(obj, nm, None)
+            if v is not None:
+                return v
+    return default
+
+
+def _extract_post_record(raw: Any) -> Optional[Dict[str, Any]]:
+    """Flexibly normalizes a post/item returned by facebook-gql-scraper into standard fields."""
+    if raw is None:
+        return None
+    text = str(_extract_attr(raw, "text", "message", "body", "caption", "description", "title", default="") or "").strip()
+    if not text and isinstance(raw, dict):
+        msg_obj = raw.get("message")
+        if isinstance(msg_obj, dict):
+            text = str(msg_obj.get("text") or "").strip()
+    if len(text) < 6:
+        return None
+
+    pid = str(_extract_attr(raw, "post_id", "id", "fbid", "feedback_id", default="") or "").strip()
+    url = str(_extract_attr(raw, "url", "post_url", "permalink", "link", default="") or "").strip()
+    if not url and pid:
+        url = f"https://www.facebook.com/{pid}"
+
+    author_raw = _extract_attr(raw, "author", "author_name", "actor", "user", "page_name", "name", default="Facebook")
+    if isinstance(author_raw, dict):
+        author = str(author_raw.get("name") or author_raw.get("username") or "Facebook")
+    elif hasattr(author_raw, "name"):
+        author = str(getattr(author_raw, "name", "") or "Facebook")
+    else:
+        author = str(author_raw or "Facebook")
+
+    ts_raw = _extract_attr(raw, "creation_time", "timestamp", "created_time", "published_at", "time", "date", default=None)
+    likes_raw = _extract_attr(raw, "reactions_count", "reaction_count", "likes", "like_count", default=0)
+    shares_raw = _extract_attr(raw, "shares_count", "share_count", "shares", "comments_count", "comment_count", default=0)
+
+    def _safe_int(v: Any) -> int:
+        if isinstance(v, (int, float)):
+            return max(0, int(v))
+        if isinstance(v, dict):
+            return max(0, int(v.get("count") or v.get("total_count") or 0))
+        try:
+            return max(0, int(re.sub(r"\D+", "", str(v)) or 0))
+        except Exception:
+            return 0
+
+    return {
+        "pid": pid or hashlib.md5((url or text[:80]).encode("utf-8")).hexdigest()[:16],
+        "author": author[:80],
+        "text": text[:900],
+        "url": url,
+        "ts_raw": ts_raw,
+        "likes": _safe_int(likes_raw),
+        "shares": _safe_int(shares_raw),
+    }
+
+
+def _sync_gql_search(cookies_file: Optional[str], query: str, scope: str, max_items: int) -> List[Dict[str, Any]]:
+    """Blocking call executed inside asyncio.to_thread so FastAPI event loop stays 100% non-blocking."""
+    if not FGS_INSTALLED or _fgs is None:
+        raise RuntimeError(f"facebook-gql-scraper not installed ({FGS_IMPORT_ERR})")
+
+    ctx = _fgs.FacebookContext(cookies_file=cookies_file, quiet=True) if cookies_file else _fgs.FacebookContext(quiet=True)
+    engine = _fgs.SearchEngine(ctx)
+
+    filter_map = {"all": "post", "posts": "post", "groups": "group", "reels": "video"}
+    ftype = filter_map.get(scope, "post")
+
+    iterator = None
+    gen = getattr(engine, "general", None)
+    if gen is not None and hasattr(gen, "search"):
+        try:
+            iterator = gen.search(query, filter_type=ftype)
+        except TypeError:
+            iterator = gen.search(query)
+    elif hasattr(engine, "posts") and hasattr(engine.posts, "search"):
+        iterator = engine.posts.search(query)
+    elif hasattr(engine, "search"):
+        iterator = engine.search(query)
+    else:
+        raise RuntimeError("Unsupported facebook-gql-scraper SearchEngine version")
+
+    rows: List[Dict[str, Any]] = []
+    if iterator is None:
+        return rows
+
+    # Slight natural variance in item count (e.g. 9-12 instead of identical 12 every time)
+    eff_limit = random.randint(max(5, max_items - 3), max_items) if max_items > 5 else max_items
+    for raw_item in iterator:
+        rec = _extract_post_record(raw_item)
+        if rec:
+            rows.append(rec)
+        if len(rows) >= eff_limit:
+            break
+    return rows
+
+
+async def search_fb_gql(
+    query: str,
+    scope: str = "all",
+    rajasthan_only: bool = True,
+    max_items: int = FB_MAX_ITEMS_PER_QUERY,
+    force: bool = False,
+    build_item_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    parse_ts_fn: Optional[Callable[[Any], Optional[float]]] = None,
+    health_ok_fn: Optional[Callable[[str, int], None]] = None,
+    health_fail_fn: Optional[Callable[[str, Any], None]] = None,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """
+    Safe, jitter-paced, multi-ID LRU load-balanced Facebook GraphQL keyword search.
+    Returns (items, error_message).
+    """
+    q_clean = re.sub(r"\s+", " ", (query or "").strip())[:90]
+    if len(q_clean) < 2:
+        return [], ""
+
+    if is_fb_gql_paused():
+        return [], "FB GQL search is manually paused by Super Admin."
+    if not FGS_INSTALLED:
+        return [], "facebook-gql-scraper package is not installed yet (add it to requirements.txt)."
+
+    q_eff = f"{q_clean} Rajasthan" if (rajasthan_only and "rajasthan" not in q_clean.lower() and "राजस्थान" not in q_clean) else q_clean
+    cache_key = f"fbgql:{scope}:{q_eff.lower()}"
+    now = time.time()
+
+    # 1. Shared Cache Check (0 FB calls!)
+    if not force:
+        ent = FB_QUERY_CACHE.get(cache_key)
+        if ent and (now - float(ent.get("ts", 0))) < FB_GQL_CACHE_TTL:
+            return list(ent.get("items") or []), ""
+
+    # Single-flight per query so concurrent users never hit FB twice for the same keyword
+    qlock = FB_QUERY_LOCKS.setdefault(cache_key, asyncio.Lock())
+    async with qlock:
+        if not force:
+            ent2 = FB_QUERY_CACHE.get(cache_key)
+            if ent2 and (time.time() - float(ent2.get("ts", 0))) < FB_GQL_CACHE_TTL:
+                return list(ent2.get("items") or []), ""
+
+        if FB_GLOBAL_PAUSE_UNTIL > time.time():
+            rem = int(FB_GLOBAL_PAUSE_UNTIL - time.time())
+            return [], f"FB anti-block temporary pause ({rem}s remaining)"
+
+        pool = get_fb_cookie_pool()
+        if not pool and not FB_ALLOW_ANON:
+            return [], "No FB cookies configured (add FB_C_USER / FB_XS / FB_DATR / FB_FR or FB_COOKIES_JSON in Render Env)."
+
+        raw_records: List[Dict[str, Any]] = []
+        last_err = ""
+        used_ok = False
+
+        if pool:
+            candidate_idxs, pool_msg = _pick_best_accounts(pool, time.time(), force=force)
+            if not candidate_idxs:
+                if health_fail_fn:
+                    health_fail_fn("FB GraphQL", pool_msg)
+                return [], pool_msg
+
+            # Try at most 2 ready accounts per request so multiple IDs are never burned together
+            for idx in candidate_idxs[:2]:
+                slot_item = pool[idx]
+                try:
+                    await _pace_fb_call()
+                    cpath = _write_slot_cookie_file(slot_item)
+                    raw_records = await asyncio.wait_for(
+                        asyncio.to_thread(_sync_gql_search, cpath, q_eff, scope, max_items),
+                        timeout=22,
+                    )
+                    _mark_fb_ok(idx, slot_item)
+                    used_ok = True
+                    break
+                except Exception as e:
+                    last_err = str(e)[:150]
+                    kind = _mark_fb_fail(idx, slot_item, e)
+                    if kind == "rate_limit":
+                        break  # Stop immediately on rate limit to protect remaining FB accounts
+        elif FB_ALLOW_ANON:
+            try:
+                await _pace_fb_call()
+                raw_records = await asyncio.wait_for(
+                    asyncio.to_thread(_sync_gql_search, None, q_eff, scope, max_items),
+                    timeout=20,
+                )
+                used_ok = True
+            except Exception as e:
+                last_err = str(e)[:150]
+
+        if not used_ok:
+            if health_fail_fn:
+                health_fail_fn("FB GraphQL", last_err or "All FB cookies resting/cooling")
+            return [], last_err or "All FB accounts are currently resting or cooling down."
+
+        out_items: List[Dict[str, Any]] = []
+        for rec in raw_records:
+            ts_val = parse_ts_fn(rec["ts_raw"]) if parse_ts_fn else None
+            if build_item_fn:
+                it = build_item_fn(
+                    id_=f"fbgql_{rec['pid']}",
+                    source="FACEBOOK",
+                    author=rec["author"],
+                    text=rec["text"],
+                    url=rec["url"],
+                    ts=ts_val,
+                    likes=rec["likes"],
+                    retweets=rec["shares"],
+                )
+                it["fb_kind"] = "gql"
+                if "/groups/" in (rec["url"] or "").lower():
+                    it["fb_sub"] = "group"
+                elif any(x in (rec["url"] or "").lower() for x in ("/reel/", "/watch", "/videos/")):
+                    it["fb_sub"] = "reel"
+                else:
+                    it["fb_sub"] = "post"
+                out_items.append(it)
+            else:
+                out_items.append(rec)
+
+        FB_QUERY_CACHE[cache_key] = {"ts": time.time(), "items": out_items}
+        if len(FB_QUERY_CACHE) > 120:
+            for old_k in sorted(FB_QUERY_CACHE, key=lambda k: FB_QUERY_CACHE[k]["ts"])[:30]:
+                FB_QUERY_CACHE.pop(old_k, None)
+        if health_ok_fn:
+            health_ok_fn("FB GraphQL", len(out_items))
+        return out_items, ""
+
+
+def reset_fb_pool() -> Dict[str, Any]:
+    global FB_GLOBAL_PAUSE_UNTIL, FB_SESSION_CALLS_SINCE_BREAK
+    FB_GLOBAL_PAUSE_UNTIL = 0.0
+    FB_SESSION_CALLS_SINCE_BREAK = 0
+    FB_COOLDOWN.clear()
+    for st in FB_POOL_STATS.values():
+        st["cooldown_until"] = 0.0
+        st["cooldown_reason"] = ""
+        st["rest_until"] = 0.0
+        st["last_slot_call_ts"] = 0.0
+        st["streak_calls"] = 0
+        st["hour_calls"] = []
+        if st.get("status") in ("COOLDOWN", "ERROR", "DEAD"):
+            st["status"] = "IDLE"
+    return get_fb_pool_report()
+
+
+async def test_fb_pool() -> Tuple[bool, str, Dict[str, Any]]:
+    """Tests configured FB cookie slots ONE-BY-ONE with jitter pacing (stops immediately on rate-limit)."""
+    global FB_GLOBAL_PAUSE_UNTIL
+    if not FGS_INSTALLED:
+        return False, "facebook-gql-scraper is not installed. Add facebook-gql-scraper to requirements.txt.", get_fb_pool_report()
+    pool = get_fb_cookie_pool()
+    if not pool:
+        return False, "No FB cookies configured. Add FB_C_USER / FB_XS / FB_DATR / FB_FR or FB_COOKIES_JSON in Render Environment.", get_fb_pool_report()
+
+    FB_GLOBAL_PAUSE_UNTIL = 0.0
+    rl_hit = False
+    for idx, slot_item in enumerate(pool):
+        st = _fb_stat(idx, slot_item)
+        st["last_used"] = time.time()
+        try:
+            await _pace_fb_call()
+            cpath = _write_slot_cookie_file(slot_item)
+            await asyncio.wait_for(
+                asyncio.to_thread(_sync_gql_search, cpath, "Rajasthan", "posts", 3),
+                timeout=18,
+            )
+            _mark_fb_ok(idx, slot_item)
+        except Exception as e:
+            kind = _mark_fb_fail(idx, slot_item, e)
+            if kind == "rate_limit":
+                rl_hit = True
+                break
+
+    rep = get_fb_pool_report()
+    msg = (
+        "Facebook rate-limit detected — stopped testing to protect remaining accounts (auto-retry after cooldown)."
+        if rl_hit else f"FB cookie test complete: {rep['working']}/{rep['total']} active."
+    )
+    return (not rl_hit and rep["working"] > 0), msg, rep
+
+
+def get_fb_pool_report() -> Dict[str, Any]:
+    pool = get_fb_cookie_pool()
+    now = time.time()
+    pinfo = _pause_info()
+    gp_rem = max(0, int(FB_GLOBAL_PAUSE_UNTIL - now))
+    rows: List[Dict[str, Any]] = []
+    working = cooling = temp_err = dead = 0
+    total_ok = total_fail = total_rl = 0
+    earliest_cd = FB_GLOBAL_PAUSE_UNTIL if gp_rem > 0 else 0.0
+
+    for idx, item in enumerate(pool):
+        st = _fb_stat(idx, item)
+        h_cnt, d_cnt = _prune_account_usage(st, now)
+        avail, wait_until, block_reason = _account_block_info(idx, st, now, force=False)
+
+        cd_until = max(float(st.get("cooldown_until", 0.0)), wait_until)
+        rem = max(0, int(cd_until - now))
+        eff_status = st.get("status", "IDLE")
+
+        if eff_status == "DEAD" and rem > 0:
+            dead += 1
+        elif not avail and rem > 0:
+            if eff_status == "ERROR":
+                temp_err += 1
+            else:
+                eff_status = "COOLDOWN"
+                cooling += 1
+            if cd_until > now and (earliest_cd == 0.0 or cd_until < earliest_cd):
+                earliest_cd = cd_until
+        else:
+            eff_status = "ACTIVE" if st.get("calls_ok", 0) > 0 else "IDLE"
+            working += 1
+
+        total_ok += int(st.get("calls_ok", 0))
+        total_fail += int(st.get("calls_fail", 0))
+        total_rl += int(st.get("rate_limits", 0))
+
+        quota_note = f"Quota: {h_cnt}/{FB_MAX_CALLS_PER_HOUR} hr · {d_cnt}/{FB_MAX_CALLS_PER_DAY} day"
+        reason_display = block_reason or (st.get("cooldown_reason", "") if rem > 0 else "")
+        err_or_quota = st.get("last_err") or (f"{reason_display} ({quota_note})" if reason_display else quota_note)
+
+        rows.append({
+            "slot": item["slot"],
+            "env": item["env"],
+            "masked": item["masked"],
+            "status": eff_status,
+            "cooldown_remaining_s": rem,
+            "refresh_at_ist": datetime.fromtimestamp(cd_until, tz=IST).strftime("%I:%M:%S %p") if rem > 0 else "Ready Now",
+            "cooldown_reason": reason_display,
+            "calls_ok": int(st.get("calls_ok", 0)),
+            "calls_fail": int(st.get("calls_fail", 0)),
+            "rate_limits": int(st.get("rate_limits", 0)),
+            "auth_errors": int(st.get("auth_errors", 0)),
+            "calls_this_hour": h_cnt,
+            "calls_today": d_cnt,
+            "hourly_limit": FB_MAX_CALLS_PER_HOUR,
+            "daily_limit": FB_MAX_CALLS_PER_DAY,
+            "last_used_str": _fmt_ist(st.get("last_used", 0)),
+            "last_ok_str": _fmt_ist(st.get("last_ok", 0)),
+            "last_err": err_or_quota,
+        })
+
+    tot_calls = total_ok + total_fail
+    next_cd_s = max(0, int(earliest_cd - now)) if earliest_cd > now else 0
+    return {
+        "server_time": now,
+        "installed": FGS_INSTALLED,
+        "import_error": FGS_IMPORT_ERR,
+        "total": len(pool),
+        "working": working,
+        "cooling_down": cooling,
+        "temp_error": temp_err,
+        "dead": dead,
+        "global_pause_s": gp_rem,
+        "total_ok": total_ok,
+        "total_fail": total_fail,
+        "total_429": total_rl,
+        "success_rate_pct": round((total_ok / tot_calls) * 100, 1) if tot_calls else 100.0,
+        "next_cookie_refresh_s": next_cd_s,
+        "next_cookie_refresh_ist": datetime.fromtimestamp(earliest_cd, tz=IST).strftime("%I:%M:%S %p IST") if earliest_cd > now else "All Ready",
+        "min_gap_s": f"{FB_MIN_CALL_GAP:.0f}-{FB_MAX_CALL_GAP:.0f}",
+        "hourly_cap": FB_MAX_CALLS_PER_HOUR,
+        "daily_cap": FB_MAX_CALLS_PER_DAY,
+        "cache_entries": len(FB_QUERY_CACHE),
+        "fb_paused": bool(pinfo.get("fb_paused", False)),
+        "fb_paused_by": str(pinfo.get("fb_paused_by") or ""),
+        "fb_paused_at_ist": _fmt_ist(float(pinfo.get("fb_paused_at") or 0.0)),
+        "cookies": rows,
+    }
