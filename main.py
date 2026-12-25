@@ -1063,6 +1063,12 @@ def parse_timestamp(val: Any) -> Optional[float]:
     now_ts = time.time()
     if val is None or val == "":
         return None
+    if isinstance(val, time.struct_time):
+        try:
+            dt = datetime(*val[:6], tzinfo=timezone.utc)
+            return min(dt.timestamp(), now_ts)
+        except Exception:
+            return None
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         fv = float(val)
         if fv > 1e12:
@@ -1075,6 +1081,9 @@ def parse_timestamp(val: Any) -> Optional[float]:
     s = str(val).strip()
     if not s:
         return None
+    # Normalize trailing IST timezone label so email.utils.parsedate_to_datetime handles Indian RSS feeds
+    if s.upper().endswith(" IST"):
+        s = s[:-4].strip() + " +0530"
     if re.fullmatch(r"\d{10,13}", s):
         fv = float(s)
         if fv > 1e12:
@@ -1181,7 +1190,7 @@ X_POOL_STATS: Dict[int, Dict[str, Any]] = {}
 X_CALL_LOCK: Optional[asyncio.Lock] = None
 X_LAST_CALL_TS: float = 0.0
 X_CF_PAUSE_UNTIL: float = 0.0
-X_MIN_CALL_GAP: float = max(1.5, float(os.getenv("X_MIN_CALL_GAP", "2.2")))
+X_MIN_CALL_GAP: float = max(1.5, float(os.getenv("X_MIN_CALL_GAP", "1.2")))
 WATCH_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}  # handle_lower -> {tweet_id: item}
 LAST_BG_COLLECT_TS: float = 0.0
 NEXT_BG_COLLECT_TS: float = 0.0
@@ -1386,6 +1395,8 @@ def ingest_items(items: List[Dict[str, Any]]):
         return
     min_date = (datetime.now(IST) - timedelta(days=RETENTION_DAYS)).strftime("%Y-%m-%d")
     for it in items:
+        if it.get("source") in ("NEWS", "NEWSPAPER", "YOUTUBE") and not it.get("manual") and it.get("ts_approx"):
+            continue
         if it.get("source") in ("FACEBOOK", "INSTAGRAM") and not it.get("manual") and it.get("fb_kind") != "clipped":
             if it.get("ts_approx"):
                 continue
@@ -4070,11 +4081,9 @@ def _mark_cookie_fail(idx: int, item: Dict[str, Any], err: Any) -> str:
     is_rl = (not is_cf) and (
         ("429" in low) or ("rate limit" in low) or ("rate-limit" in low) or ("too many requests" in low)
     )
-    # 3. Genuine cookie auth failure / suspended account
-    is_dead = (not is_cf) and (
-        any(k in low for k in ("401", "unauthorized", "could not authenticate", "suspended", "locked", "bad token", "invalid_token", "expired"))
-        or ("403" in low)
-    )
+    # 3. Genuine cookie auth failure / suspended account (treat generic 403 as short temp cooldown)
+    is_dead = (not is_cf) and any(k in low for k in ("401", "unauthorized", "could not authenticate", "suspended", "locked", "bad token", "invalid_token", "expired"))
+    is_403_temp = (not is_cf) and (not is_dead) and ("403" in low)
 
     st = _cookie_stat(idx, item)
     st["calls_fail"] = int(st.get("calls_fail", 0)) + 1
@@ -4105,10 +4114,10 @@ def _mark_cookie_fail(idx: int, item: Dict[str, Any], err: Any) -> str:
         st["cooldown_reason"] = "Cookie expired / Auth failed"
         X_COOLDOWN[idx] = (now + cd, True)
         return "dead"
-    cd = 45
-    st["status"] = "ERROR"
+    cd = 180 if is_403_temp else 45
+    st["status"] = "COOLDOWN" if is_403_temp else "ERROR"
     st["cooldown_until"] = now + cd
-    st["cooldown_reason"] = "Temp error (45s retry)"
+    st["cooldown_reason"] = "HTTP 403 temp pause (3m retry)" if is_403_temp else "Temp error (45s retry)"
     X_COOLDOWN[idx] = (now + cd, False)
     return "temp"
 
@@ -4266,15 +4275,24 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
         raise RuntimeError(f"Cloudflare temporary pause (auto-retry in {rem}s)")
 
     n, last_err = len(pool), None
-    max_tries = min(n, 3)  # Never burn all 20 cookies in a single failing request
+    # Prioritize healthy/active cookies first and skip DEAD cookies so working accounts respond immediately
+    ordered_indices = []
     for step in range(n):
+        i_c = (cookie_turn + step) % n
+        st_c = _cookie_stat(i_c, pool[i_c])
+        cd_u, is_rl_c = X_COOLDOWN.get(i_c, (0.0, False))
+        if st_c.get("status") == "DEAD" and cd_u > time.time():
+            continue
+        if cd_u > time.time() and (is_rl_c or not force):
+            continue
+        prio = 0 if int(st_c.get("calls_ok", 0)) > 0 and st_c.get("status") in ("ACTIVE", "IDLE") else 1
+        ordered_indices.append((prio, step, i_c))
+    ordered_indices.sort()
+    max_tries = min(len(ordered_indices), 4)
+    for _prio, _step, idx in ordered_indices:
         if max_tries <= 0:
             break
-        idx = (cookie_turn + step) % n
         item = pool[idx]
-        cd_until, is_rl = X_COOLDOWN.get(idx, (0.0, False))
-        if cd_until > time.time() and (is_rl or not force):
-            continue
         max_tries -= 1
         try:
             await _pace_x_call()
@@ -4285,7 +4303,7 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
                 client = Client("en-US")
                 client.set_cookies({"auth_token": item["auth_token"], "ct0": item["ct0"]})
                 X_CLIENTS[idx] = client
-            res = await asyncio.wait_for(client.search_tweet(q, "Latest", count=count), timeout=20)
+            res = await asyncio.wait_for(client.search_tweet(q, "Latest", count=count), timeout=12)
             items = parse_tweets(res, kw)
             cur = res
             for _ in range(extra_pages):
@@ -4764,8 +4782,8 @@ def _parse_rss_entries_common(
         it_id = f"yt_{vid}" if (source == "YOUTUBE" and vid) else f"{prefix}_{hid(link or title)}"
         if it_id in seen_ids:
             continue
-        parsed_ts = parse_timestamp(e.get("published") or e.get("updated") or "")
-        if source == "YOUTUBE" and parsed_ts is None:
+        parsed_ts = parse_timestamp(e.get("published") or e.get("updated") or e.get("published_parsed") or e.get("updated_parsed") or "")
+        if parsed_ts is None and source in ("YOUTUBE", "NEWS", "NEWSPAPER", "FACEBOOK", "INSTAGRAM"):
             continue
         if parsed_ts is not None:
             if date_window:
@@ -5091,8 +5109,12 @@ async def _read_rss(name: str, url: str, source: str, limit: int = 12) -> List[D
         if "news.google.com" in url and " - " in title:
             title = title.rsplit(" - ", 1)[0].strip()
         if title:
-            link, pub = e.get("link", ""), e.get("published") or e.get("updated") or ""
-            out.append(build_item(id_=f"{source.lower()}_{hid(link or title)}", source=source, author=name, text=title, url=link, ts=parse_timestamp(pub)))
+            link = e.get("link", "")
+            pub = e.get("published") or e.get("updated") or e.get("published_parsed") or e.get("updated_parsed") or ""
+            ts_val = parse_timestamp(pub)
+            if ts_val is None:
+                continue
+            out.append(build_item(id_=f"{source.lower()}_{hid(link or title)}", source=source, author=name, text=title, url=link, ts=ts_val))
     return out
 
 
@@ -6405,23 +6427,28 @@ async def api_feed(
             ok_q, retry_s = check_user_search_quota(user.get("email") or user.get("ip") or "")
             if not ok_q:
                 raise HTTPException(429, f"Search quota reached ({USER_SEARCH_QUOTA_PER_MIN}/min). Retry in {retry_s}s.")
+        # Fire FB filter search in background so filter clicks never hang waiting on Serper/Crawler
+        try:
+            _bg_fb = asyncio.create_task(get_fb_filter_live(user_kws, True))
+            BG_TASKS.add(_bg_fb)
+            _bg_fb.add_done_callback(BG_TASKS.discard)
+        except Exception:
+            pass
         lf_tasks = [
-            get_x_filter_live(user_kws, True),
-            get_news(user_kws, "en", None, True),
-            get_news(user_kws, "hi", None, True),
-            get_tv(False),
-            get_fb_filter_live(user_kws, True),
+            asyncio.wait_for(get_x_filter_live(user_kws, True), timeout=7.5),
+            asyncio.wait_for(get_news(user_kws, "en", None, True), timeout=7.5),
+            asyncio.wait_for(get_news(user_kws, "hi", None, True), timeout=7.5),
         ]
         if GSHEET_WEBHOOK_URL:
-            lf_tasks.append(gsheet_query_cached(q=user_kws[0], limit=120))
+            lf_tasks.append(asyncio.wait_for(gsheet_query_cached(q=user_kws[0], limit=120), timeout=6.0))
         lf_res = await asyncio.gather(*lf_tasks, return_exceptions=True)
         xf_res = lf_res[0] if isinstance(lf_res[0], tuple) else ([], "warning", "")
         news_en = lf_res[1] if isinstance(lf_res[1], list) else []
         news_hi = lf_res[2] if isinstance(lf_res[2], list) else []
-        live_tv = lf_res[3] if isinstance(lf_res[3], list) else []
-        fb_serp_lf = lf_res[4] if isinstance(lf_res[4], list) else []
-        if len(lf_res) > 5 and isinstance(lf_res[5], list):
-            for gs_it in lf_res[5]:
+        live_tv = (CACHE.get("tv") or {}).get("val", [])
+        fb_serp_lf = []
+        if len(lf_res) > 3 and isinstance(lf_res[3], list):
+            for gs_it in lf_res[3]:
                 if gs_it.get("source") == "X":
                     sheet_extra_x.append(gs_it)
                 else:
@@ -6473,7 +6500,7 @@ async def api_feed(
 
     deduped_media, seen_media = [], set()
     for it in sorted(media_pool, key=lambda x: x["ts"], reverse=True):
-        if it.get("ts_approx") and (it.get("source") == "YOUTUBE" or (it.get("source") in ("FACEBOOK", "INSTAGRAM") and not it.get("manual") and it.get("fb_kind") != "clipped")):
+        if it.get("ts_approx") and not it.get("manual") and it.get("fb_kind") != "clipped" and it.get("source") in ("YOUTUBE", "NEWS", "NEWSPAPER", "FACEBOOK", "INSTAGRAM"):
             continue
         if is_archive and it.get("date_ist") != active_date:
             continue
