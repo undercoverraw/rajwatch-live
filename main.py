@@ -497,24 +497,21 @@ DISTRICTS = {
     "Bundi": ["bundi", "बूंदी"],
     "Baran": ["baran", "बारां"],
     "Jhalawar": ["jhalawar", "झालावाड़"],
-    "Ajmer": ["ajmer", "अजमेर"],
+    "Ajmer": ["ajmer", "अजमेर", "kekri", "केकड़ी"],
     "Bhilwara": ["bhilwara", "भीलवाड़ा"],
     "Nagaur": ["nagaur", "नागौर"],
     "Tonk": ["tonk", "टोंक"],
     "Beawar": ["beawar", "ब्यावर"],
     "Didwana-Kuchaman": ["didwana", "kuchaman", "डीडवाना", "कुचामन"],
-    "Kekri": ["kekri", "केकड़ी"],
     "Bikaner": ["bikaner", "बीकानेर"],
     "Churu": ["churu", "चूरू"],
-    "Ganganagar": ["ganganagar", "sri ganganagar", "गंगानगर", "श्रीगंगानगर"],
+    "Ganganagar": ["ganganagar", "sri ganganagar", "गंगानगर", "श्रीगंगानगर", "anupgarh", "अनूपगढ़"],
     "Hanumangarh": ["hanumangarh", "हनुमानगढ़"],
-    "Anupgarh": ["anupgarh", "अनूपगढ़"],
     "Bharatpur": ["bharatpur", "भरतपुर"],
     "Dholpur": ["dholpur", "धौलपुर"],
     "Karauli": ["karauli", "करौली"],
-    "Sawai Madhopur": ["sawai madhopur", "सवाई माधोपुर"],
+    "Sawai Madhopur": ["sawai madhopur", "सवाई माधोपुर", "gangapur", "गंगापुर सिटी"],
     "Deeg": ["deeg", "डीग"],
-    "Gangapur City": ["gangapur", "गंगापुर सिटी"],
 }
 
 RAJASTHAN_DIVISIONS: Dict[str, List[str]] = {
@@ -522,9 +519,9 @@ RAJASTHAN_DIVISIONS: Dict[str, List[str]] = {
     "Jodhpur": ["Jodhpur", "Barmer", "Jaisalmer", "Jalore", "Pali", "Sirohi", "Balotra", "Phalodi"],
     "Udaipur": ["Udaipur", "Chittorgarh", "Banswara", "Dungarpur", "Rajsamand", "Pratapgarh", "Salumbar"],
     "Kota": ["Kota", "Bundi", "Baran", "Jhalawar"],
-    "Ajmer": ["Ajmer", "Bhilwara", "Nagaur", "Tonk", "Beawar", "Didwana-Kuchaman", "Kekri"],
-    "Bikaner": ["Bikaner", "Churu", "Ganganagar", "Hanumangarh", "Anupgarh"],
-    "Bharatpur": ["Bharatpur", "Dholpur", "Karauli", "Sawai Madhopur", "Deeg", "Gangapur City"],
+    "Ajmer": ["Ajmer", "Bhilwara", "Nagaur", "Tonk", "Beawar", "Didwana-Kuchaman"],
+    "Bikaner": ["Bikaner", "Churu", "Ganganagar", "Hanumangarh"],
+    "Bharatpur": ["Bharatpur", "Dholpur", "Karauli", "Sawai Madhopur", "Deeg"],
 }
 DIVISION_REGION_HINTS: Dict[str, List[str]] = {
     "Jaipur": ["jaipur division", "जयपुर संभाग", "shekhawati", "शेखावाटी", "dhundhar", "ढूंढाड़"],
@@ -1208,8 +1205,8 @@ AUTH_SETTINGS: Dict[str, Any] = {
     "x_search_paused": False,
     "x_paused_by": "",
     "x_paused_at": 0.0,
-    "fb_gql_paused": False,
-    "fb_paused_by": "",
+    "fb_gql_paused": True,
+    "fb_paused_by": "SYSTEM_SAFE_MODE (Cookie-Free FB Active)",
     "fb_paused_at": 0.0,
     "anti_inspect_enabled": True,
 }
@@ -3816,7 +3813,7 @@ async def admin_crawl_fb_now(req: CrawlFbNowReq, admin: Dict[str, Any] = Depends
     q_in = clean_text(req.query)[:80] or "Bhajanlal Rajasthan"
     items, err = await crawl_module.search_fb_via_crawler(
         q_in, _sem_get, _sem_post, scope=(req.scope or "all"), rajasthan_only=True,
-        max_items=12, force=True, build_item_fn=build_item, enrich_fn=enrich_item,
+        max_items=12, force=True, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
         health_ok_fn=health_ok, health_fail_fn=health_fail,
     )
     if items:
@@ -4439,7 +4436,7 @@ async def get_fb_live(kw: List[str], force: bool = False) -> List[Dict[str, Any]
             try:
                 cr_its, _ = await crawl_module.search_fb_via_crawler(
                     q_pick_primary, _sem_get, _sem_post, scope="all", rajasthan_only=False,
-                    max_items=12, force=force, build_item_fn=build_item, enrich_fn=enrich_item,
+                    max_items=12, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
                     health_ok_fn=health_ok, health_fail_fn=health_fail,
                 )
                 for it in cr_its:
@@ -4448,13 +4445,29 @@ async def get_fb_live(kw: List[str], force: bool = False) -> List[Dict[str, Any]
             except Exception as e_cr:
                 log.debug("FB auto crawler fallback skip: %s", e_cr)
 
-        # Also blend Serper FB if still < 8 items, and auto-expand truncated snippets via crawler!
-        if len(collected) < 8 and get_serper_keys():
+        # Primary Cookie-Free Layer: Serper Google FB Index (EN + HI strict recent) + 0-credit og:image photo enrichment!
+        if len(collected) < 10 and get_serper_keys():
             try:
                 serp_its = await get_fb_serper(kw or DEFAULT_KEYWORDS, force=False, ttl_override=1800)
-                if serp_its:
-                    await crawl_module.expand_truncated_posts(serp_its, _sem_get, _sem_post, max_expand=3, enrich_fn=enrich_item)
-                    collected.extend(serp_its)
+                s_en, _, _ = await _fb_search_serper_direct(
+                    q_pick_primary, scope="posts", window="24h", rajasthan_only=True, force=force, page_num=1, hl_lang="en"
+                )
+                s_hi, _, _ = await _fb_search_serper_direct(
+                    "राजस्थान OR भजनलाल OR भाजपा OR कांग्रेस", scope="posts", window="24h", rajasthan_only=True, force=force, page_num=1, hl_lang="hi"
+                )
+                serp_combo = list(serp_its or []) + list(s_en or []) + list(s_hi or [])
+                if serp_combo:
+                    await crawl_module.expand_truncated_posts(serp_combo, _sem_get, _sem_post, max_expand=3, enrich_fn=enrich_item)
+                    collected.extend(serp_combo)
+            except Exception:
+                pass
+
+        # Official Meta Ad Library Political Ads (100% official Meta API, zero ban risk!)
+        if META_AD_TOKEN:
+            try:
+                ads_its = await get_meta_political_ads(force=False)
+                if ads_its:
+                    collected.extend(ads_its[:10])
             except Exception:
                 pass
 
@@ -4496,7 +4509,7 @@ async def get_fb_filter_live(filter_kw: List[str], force: bool = False) -> List[
             try:
                 cr_its, _ = await crawl_module.search_fb_via_crawler(
                     filter_kw[0], _sem_get, _sem_post, scope="all", rajasthan_only=True,
-                    max_items=10, force=force, build_item_fn=build_item, enrich_fn=enrich_item,
+                    max_items=10, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
                     health_ok_fn=health_ok, health_fail_fn=health_fail,
                 )
                 found.extend(cr_its)
@@ -5490,7 +5503,7 @@ async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, A
             try:
                 cr_div, _ = await crawl_module.search_fb_via_crawler(
                     f"{div_key} news BJP Congress", _sem_get, _sem_post, scope="all", rajasthan_only=True,
-                    max_items=10, force=force, build_item_fn=build_item, enrich_fn=enrich_item,
+                    max_items=10, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
                     health_ok_fn=health_ok, health_fail_fn=health_fail,
                 )
                 items.extend(cr_div)
@@ -9209,7 +9222,7 @@ async def api_fb_trending(
         try:
             cr_tr, _ = await crawl_module.search_fb_via_crawler(
                 "Bhajanlal RajCMO Rajasthan BJP Congress", _sem_get, _sem_post,
-                scope="all", rajasthan_only=False, max_items=12, force=force,
+                scope="all", rajasthan_only=False, max_items=12, force=force, window="7d",
                 build_item_fn=build_item, enrich_fn=enrich_item,
                 health_ok_fn=health_ok, health_fail_fn=health_fail,
             )
@@ -9336,7 +9349,7 @@ async def api_fb_keyword_search(
         try:
             cr_its, cr_err = await crawl_module.search_fb_via_crawler(
                 query_clean, _sem_get, _sem_post, scope=sc, rajasthan_only=rajasthan_only,
-                max_items=12, force=force, build_item_fn=build_item, enrich_fn=enrich_item,
+                max_items=12, force=force, window=win, build_item_fn=build_item, enrich_fn=enrich_item,
                 health_ok_fn=health_ok, health_fail_fn=health_fail,
             )
             if cr_its:
@@ -9374,10 +9387,44 @@ async def api_fb_keyword_search(
         if fresh_to_ingest:
             ingest_items(fresh_to_ingest)
 
-    # Merge matching local/cached/clipped/RSS/Ad Facebook items across all stored days while honoring the chosen window
+    # Strictly enforce selected time window on ALL live FB results (GraphQL, Serper & Crawler) so old/undated posts NEVER sneak in!
     now_ts = time.time()
     max_age = _window_max_age_seconds(win)
-    pool: List[Dict[str, Any]] = list(live_items)
+    verified_live: List[Dict[str, Any]] = []
+    for it in live_items:
+        if max_age is not None:
+            if it.get("ts_approx") or (now_ts - float(it.get("ts", 0))) > max_age:
+                filtered_old += 1
+                continue
+        verified_live.append(it)
+
+    # 0-credit visual photo + true timestamp enrichment on top 4 FB results missing an image
+    need_img = [it for it in verified_live if not it.get("image_url") and it.get("url")][:4]
+    if need_img:
+        try:
+            metas = await asyncio.wait_for(
+                asyncio.gather(*(crawl_module.enrich_fb_visual_meta(it["url"], _sem_get) for it in need_img), return_exceptions=True),
+                timeout=5.5,
+            )
+            for it, mt in zip(need_img, metas):
+                if isinstance(mt, dict):
+                    if mt.get("image_url"):
+                        it["image_url"] = mt["image_url"]
+                    if mt.get("post_ts") is not None and (it.get("ts_approx") or (float(it.get("ts", 0)) - float(mt["post_ts"])) > 6 * 3600):
+                        it["ts"] = float(mt["post_ts"])
+                        it["ts_approx"] = False
+                        it["date_only"] = bool(mt.get("date_only", False))
+                        enrich_item(it)
+        except Exception:
+            pass
+
+    # Re-check max_age after HTML creation_time recovery
+    pool: List[Dict[str, Any]] = []
+    for it in verified_live:
+        if max_age is not None and (it.get("ts_approx") or (now_ts - float(it.get("ts", 0))) > max_age):
+            filtered_old += 1
+            continue
+        pool.append(it)
     stored_media = [m for b in DAY_STORES.values() for m in b["media"].values()]
     for it in list(MANUAL_STORE.values()) + stored_media:
         if it.get("source") not in ("FACEBOOK", "INSTAGRAM"):
@@ -9437,6 +9484,201 @@ async def api_fb_keyword_search(
         "setup_hint": setup_hint if user.get("is_admin") else "",
         "errors": errors if user.get("is_admin") else [],
         "items": final_items[:80],
+    }
+
+
+# ============================================================================
+# 1-HOUR VISUAL FACEBOOK POLITICAL FEED (Major Rajasthan Political Activity + Photos)
+# ============================================================================
+FB_VISUAL_POL_TTL: int = 3600  # 1-hour refresh to keep FB cookies & credits super light!
+FB_VISUAL_CURATED_PAGES: List[Dict[str, str]] = [
+    {"slug": "RajCMO", "name": "CMO Rajasthan", "cat": "govt"},
+    {"slug": "BhajanlalBjp", "name": "Bhajanlal Sharma", "cat": "bjp"},
+    {"slug": "BJP4Rajasthan", "name": "BJP Rajasthan", "cat": "bjp"},
+    {"slug": "KumariDiya", "name": "Diya Kumari", "cat": "bjp"},
+    {"slug": "VasundharaBJP", "name": "Vasundhara Raje", "cat": "bjp"},
+    {"slug": "DrKirodilalBJP", "name": "Dr. Kirodi Lal Meena", "cat": "bjp"},
+    {"slug": "INCRajasthan", "name": "Rajasthan Pradesh Congress", "cat": "congress"},
+    {"slug": "ashokgehlot51", "name": "Ashok Gehlot", "cat": "congress"},
+    {"slug": "SachinPilot", "name": "Sachin Pilot", "cat": "congress"},
+    {"slug": "GovindDotasra", "name": "Govind Singh Dotasra", "cat": "congress"},
+    {"slug": "TikaRamJullyINC", "name": "Tikaram Jully", "cat": "congress"},
+    {"slug": "hanumanbeniwal", "name": "Hanuman Beniwal (RLP)", "cat": "opposition"},
+    {"slug": "ZeeRajasthanNews", "name": "Zee Rajasthan", "cat": "media"},
+    {"slug": "FirstIndiaNewsRajasthan", "name": "First India News", "cat": "media"},
+    {"slug": "dainikbhaskar", "name": "Dainik Bhaskar", "cat": "media"},
+    {"slug": "rajasthanpatrika", "name": "Rajasthan Patrika", "cat": "media"},
+]
+
+
+def _classify_fb_pol_category(it: Dict[str, Any]) -> str:
+    hay = f"{it.get('author', '')} {it.get('url', '')} {it.get('text', '')}".lower()
+    if any(k in hay for k in ("rajcmo", "dipr", "cmo rajasthan", "मुख्यमंत्री कार्यालय", "rajasthan govt", "राजस्थान सरकार")):
+        return "govt"
+    if any(k in hay for k in ("zeerajasthan", "firstindia", "news18", "bhaskar", "patrika", "etvbharat", "abplive", "aajtak")):
+        return "media"
+    if any(k in hay for k in ("bjp", "bhajanlal", "diya kumari", "kumaridiya", "vasundhara", "kirodi", "bairwa", "dilawar", "madan rathore", "shekhawat", "भाजपा", "बीजेपी", "भजनलाल")):
+        return "bjp"
+    if any(k in hay for k in ("congress", "incrajasthan", "gehlot", "sachin pilot", "dotasra", "jully", "कांग्रेस", "गहलोत", "पायलट", "डोटासरा", "जूली")):
+        return "congress"
+    if any(k in hay for k in ("beniwal", "rlp", "roat", "bap", "ravindra bhati", "बेनीवाल", "रोत", "विपक्ष")):
+        return "opposition"
+    return "media"
+
+
+@app.get("/api/fb/visual-political")
+async def api_fb_visual_political(
+    category: str = Query(default="all"),
+    division: str = Query(default=""),
+    force: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """
+    1-Hour Cached Visual Facebook Feed strictly for Major Rajasthan Political Activity.
+    Returns genuine post photos (og:image / GraphQL media), exact post timestamps, and FB public embed links.
+    """
+    cat_f = (category or "all").strip().lower()
+    if cat_f not in ("all", "govt", "bjp", "congress", "opposition", "media"):
+        cat_f = "all"
+    div_key = resolve_division_name(division)
+
+    async def factory():
+        now_t = time.time()
+        gathered: List[Dict[str, Any]] = []
+
+        # 1) Start with recent stored/clipped/live Facebook posts (last 7 days, verified date)
+        for it in list(MANUAL_STORE.values()) + all_recent_media(now_t, hours_back=168):
+            if it.get("source") == "FACEBOOK" and not it.get("is_ad"):
+                if fb_gql_module.is_major_rajasthan_political_fb(it.get("text", ""), it.get("author", ""), it.get("url", "")):
+                    gathered.append(dict(it))
+
+        # 2) Run focused 1-hour major Rajasthan political FB discovery (GraphQL + Serper + Crawler)
+        tasks: List[Awaitable[Any]] = []
+        gql_on = bool(fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool() and not is_fb_gql_paused())
+        if gql_on:
+            tasks.append(fb_gql_module.search_fb_gql(
+                "Bhajanlal Sharma RajCMO Rajasthan BJP Congress", scope="posts", rajasthan_only=False,
+                max_items=14, force=force, ttl_override=FB_VISUAL_POL_TTL,
+                build_item_fn=build_item, parse_ts_fn=parse_timestamp,
+                health_ok_fn=health_ok, health_fail_fn=health_fail,
+            ))
+        if get_serper_keys():
+            tasks.append(_fb_search_serper_direct(
+                "RajCMO OR BhajanlalBjp OR BJP4Rajasthan OR INCRajasthan OR ashokgehlot51 OR SachinPilot OR GovindDotasra",
+                scope="posts", window="7d", rajasthan_only=True, force=force, page_num=1, hl_lang="en",
+            ))
+            tasks.append(_fb_search_serper_direct(
+                "भजनलाल OR राजस्थान सरकार OR भाजपा राजस्थान OR कांग्रेस राजस्थान OR गहलोत OR पायलट OR डोटासरा",
+                scope="posts", window="7d", rajasthan_only=True, force=force, page_num=1, hl_lang="hi",
+            ))
+            tasks.append(_fb_search_serper_direct(
+                "ZeeRajasthanNews OR FirstIndiaNewsRajasthan OR dainikbhaskar OR rajasthanpatrika राजनीति",
+                scope="posts", window="7d", rajasthan_only=True, force=force, page_num=1, hl_lang="hi",
+            ))
+
+        if tasks:
+            res_list = await asyncio.gather(*tasks, return_exceptions=True)
+            for res in res_list:
+                if isinstance(res, tuple) and res[0]:
+                    for it in res[0]:
+                        if fb_gql_module.is_major_rajasthan_political_fb(it.get("text", ""), it.get("author", ""), it.get("url", "")):
+                            gathered.append(dict(it))
+
+        # 3) If still fewer than 10 major political FB posts, pull via date-verified Crawler Fallback
+        if len(gathered) < 10:
+            try:
+                cr_pol, _ = await crawl_module.search_fb_via_crawler(
+                    "Bhajanlal Sharma RajCMO BJP Congress Rajasthan",
+                    _sem_get, _sem_post, scope="posts", rajasthan_only=True,
+                    max_items=12, force=force, window="7d",
+                    build_item_fn=build_item, enrich_fn=enrich_item,
+                    health_ok_fn=health_ok, health_fail_fn=health_fail,
+                )
+                for it in cr_pol:
+                    if fb_gql_module.is_major_rajasthan_political_fb(it.get("text", ""), it.get("author", ""), it.get("url", "")):
+                        gathered.append(dict(it))
+            except Exception:
+                pass
+
+        # Deduplicate & keep strictly verified recent (<= 14 days) major political posts
+        seen_u: Set[str] = set()
+        seen_id: Set[str] = set()
+        clean_list: List[Dict[str, Any]] = []
+        for it in sorted(gathered, key=lambda x: float(x.get("ts", 0)), reverse=True):
+            if it.get("id") in HIDDEN_ITEM_IDS:
+                continue
+            u_norm = (it.get("url") or "").split("?")[0].lower()
+            if it["id"] in seen_id or (u_norm and u_norm in seen_u):
+                continue
+            if it.get("ts_approx") or (now_t - float(it.get("ts", 0))) > 14 * 86400:
+                continue
+            seen_id.add(it["id"])
+            if u_norm:
+                seen_u.add(u_norm)
+            it["pol_category"] = _classify_fb_pol_category(it)
+            clean_list.append(it)
+            if len(clean_list) >= 30:
+                break
+
+        # 4) Enrich top 12 visual posts with 0-credit og:image + full description + true post timestamp!
+        to_enrich = [it for it in clean_list[:12] if it.get("url") and not it.get("image_url")]
+        if to_enrich:
+            try:
+                metas = await asyncio.wait_for(
+                    asyncio.gather(*(crawl_module.enrich_fb_visual_meta(it["url"], _sem_get) for it in to_enrich), return_exceptions=True),
+                    timeout=8.5,
+                )
+                for it, mt in zip(to_enrich, metas):
+                    if isinstance(mt, dict):
+                        if mt.get("image_url"):
+                            it["image_url"] = mt["image_url"]
+                        if mt.get("desc") and len(mt["desc"]) > len(it.get("text") or "") + 30:
+                            it["text"] = mt["desc"][:1400]
+                            enrich_item(it)
+                        if mt.get("post_ts") is not None and (it.get("ts_approx") or (float(it.get("ts", 0)) - float(mt["post_ts"])) > 6 * 3600):
+                            it["ts"] = float(mt["post_ts"])
+                            it["ts_approx"] = False
+                            it["date_only"] = bool(mt.get("date_only", False))
+                            enrich_item(it)
+            except Exception:
+                pass
+
+        # Sort: photo-verified & latest first
+        clean_list.sort(key=lambda x: (1 if x.get("image_url") else 0, float(x.get("ts", 0))), reverse=True)
+        if clean_list:
+            ingest_items(clean_list[:20])
+        return {
+            "updated_ts": time.time(),
+            "updated_at": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+            "next_refresh_ist": datetime.fromtimestamp(time.time() + FB_VISUAL_POL_TTL, tz=IST).strftime("%I:%M %p IST"),
+            "refresh_interval_min": 60,
+            "items": clean_list,
+        }
+
+    bundle = await swr("fb:visual_political_1h", FB_VISUAL_POL_TTL, factory, force=force, min_gap=180)
+    all_pol = [it for it in (bundle.get("items") or []) if it.get("id") not in HIDDEN_ITEM_IDS]
+    if div_key:
+        all_pol = [it for it in all_pol if item_matches_division(it, div_key)]
+
+    cat_counts = {"all": len(all_pol), "govt": 0, "bjp": 0, "congress": 0, "opposition": 0, "media": 0}
+    for it in all_pol:
+        ck = it.get("pol_category") or _classify_fb_pol_category(it)
+        if ck in cat_counts:
+            cat_counts[ck] += 1
+
+    filtered = all_pol if cat_f == "all" else [it for it in all_pol if (it.get("pol_category") or _classify_fb_pol_category(it)) == cat_f]
+    return {
+        "ok": True,
+        "updated_at": bundle.get("updated_at", ""),
+        "next_refresh_ist": bundle.get("next_refresh_ist", ""),
+        "refresh_interval_min": 60,
+        "cookie_free_mode": is_fb_gql_paused(),
+        "category": cat_f,
+        "division": div_key,
+        "counts": cat_counts,
+        "count": len(filtered),
+        "curated_pages": FB_VISUAL_CURATED_PAGES,
+        "items": filtered[:30],
     }
 
 
@@ -11390,6 +11632,12 @@ async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require
                 internal_matched = _filter_pool(pool_map)
             if isinstance(web_res, tuple):
                 web_items, web_engines = web_res[0], web_res[1]
+                if web_items:
+                    for wit in web_items:
+                        if div_key and wit.get("division") in ("", "Statewide"):
+                            wit["division"] = div_key
+                    ingest_items(web_items)
+                    FEED_PAYLOAD_CACHE.clear()
 
         matched: List[Dict[str, Any]] = list(internal_matched)
         seen_m: Set[str] = {x["id"] for x in matched}
@@ -11502,6 +11750,16 @@ async def api_ai_search(req: AiSearchReq, user: Dict[str, Any] = Depends(require
             "action_advice": parsed.get("action_advice") or "",
             "sentiment_fixes": ai_fixes[:6],
             "applied_fixes": applied_fixes,
+            "added_to_feed": len(web_items),
+            "sources_links": [
+                {
+                    "id": x["id"], "title": (x.get("text") or "")[:140], "author": x.get("author") or x.get("source") or "News",
+                    "source": x.get("source") or "NEWS", "url": x.get("url") or "",
+                    "date_ist": x.get("date_ist") or "", "time_str": x.get("time_str") or "",
+                    "sentiment": x.get("sentiment") or "neutral", "from_web": bool(x.get("_from_web_search")),
+                }
+                for x in matched if x.get("url")
+            ][:18],
             "items": matched[:40],
         }
         # Save successful AI result into Shared Persistent Cache for ALL users (0 tokens next time!)
@@ -11621,6 +11879,16 @@ async def api_smart_search(req: SmartSearchReq, user: Dict[str, Any] = Depends(r
             "negative_risks": fb_obj.get("negative_risks") or [],
             "action_advice": fb_obj.get("action_advice") or "",
             "sentiment_fixes": [],
+            "added_to_feed": 0,
+            "sources_links": [
+                {
+                    "id": x["id"], "title": (x.get("text") or "")[:140], "author": x.get("author") or x.get("source") or "News",
+                    "source": x.get("source") or "NEWS", "url": x.get("url") or "",
+                    "date_ist": x.get("date_ist") or "", "time_str": x.get("time_str") or "",
+                    "sentiment": x.get("sentiment") or "neutral", "from_web": bool(x.get("_from_web_search")),
+                }
+                for x in db_matched if x.get("url")
+            ][:18],
             "items": db_matched[:50],
             "quota": _user_ai_quota_info(user["email"]),
         }
@@ -11709,6 +11977,9 @@ async def api_ai_explain(req: AiExplainReq, user: Dict[str, Any] = Depends(requi
         web_q = f"{q_extra[:60]} {kw_probe}".strip() if q_extra else f"{kw_probe} {dist}".strip()
         try:
             w_items, _ = await asyncio.wait_for(_live_web_search_for_ai(web_q), timeout=3.5)
+            if w_items:
+                ingest_items(w_items[:6])
+                FEED_PAYLOAD_CACHE.clear()
             for wit in w_items[:5]:
                 if wit["id"] not in seen_r:
                     seen_r.add(wit["id"])
@@ -11787,9 +12058,11 @@ async def api_ai_explain(req: AiExplainReq, user: Dict[str, Any] = Depends(requi
         "key_facts": parsed.get("key_facts") or [],
         "recommended_action": parsed.get("recommended_action") or "",
         "related_count": len(related),
+        "added_to_feed": web_hits_exp,
+        "item_url": item_url,
         "related_items": [
-            {"id": r["id"], "source": r.get("source"), "author": r.get("author"), "date_ist": r.get("date_ist"), "time_str": r.get("time_str"), "sentiment": r.get("sentiment"), "text": r.get("text", "")[:180], "url": r.get("url", "")}
-            for r in related[:8]
+            {"id": r["id"], "source": r.get("source"), "author": r.get("author"), "date_ist": r.get("date_ist"), "time_str": r.get("time_str"), "sentiment": r.get("sentiment"), "text": r.get("text", "")[:180], "url": r.get("url", ""), "district": r.get("district", "Statewide"), "ts": r.get("ts", time.time()), "from_web": bool(r.get("_from_web_search"))}
+            for r in related[:10]
         ],
     }
     if not ai_fallback:
@@ -11841,6 +12114,58 @@ async def api_ai_apply_sentiment(req: AiApplySentimentReq, user: Dict[str, Any] 
 
 
 # ---- Main Page Social Media & News Buzz Heatmap (Instant + AI Deep Analysis with Graceful Fallback) ----
+def _enrich_heatmap_tile_metrics(tile: Dict[str, Any], pool: List[Dict[str, Any]]) -> Dict[str, Any]:
+    sq = str(tile.get("search_query") or tile.get("topic") or "").strip()
+    hits = [
+        x for x in pool
+        if matches_any_keyword(f"{x.get('text','')} {x.get('district','')} {x.get('author','')} {x.get('department','')}", [sq])
+    ] if sq else []
+    p_c = sum(1 for x in hits if x.get("sentiment") == "positive")
+    n_c = sum(1 for x in hits if x.get("sentiment") == "negative")
+    u_c = sum(1 for x in hits if x.get("sentiment") == "neutral")
+    tot = len(hits) or max(1, int(tile.get("mentions") or 0))
+    if hits:
+        tile["mentions"] = len(hits)
+        tile["positive"], tile["negative"], tile["neutral"] = p_c, n_c, u_c
+    else:
+        p_c, n_c, u_c = int(tile.get("positive") or 0), int(tile.get("negative") or 0), int(tile.get("neutral") or 0)
+    tot_s = max(1, p_c + n_c + u_c)
+    tile["pos_pct"] = round(p_c * 100 / tot_s)
+    tile["neg_pct"] = round(n_c * 100 / tot_s)
+    tile["neu_pct"] = max(0, 100 - tile["pos_pct"] - tile["neg_pct"])
+
+    pc: Dict[str, int] = {}
+    d_cnt: Dict[str, int] = {}
+    l_cnt: Dict[str, int] = {}
+    ldr_names = {ld["id"]: ld["name"] for ld in LEADERS_CONFIG}
+    for x in hits:
+        src = (x.get("source") or "NEWS").upper()
+        pk = "X" if src == "X" else ("Paper" if src == "NEWSPAPER" else ("YouTube" if src == "YOUTUBE" else ("FB/IG" if src in ("FACEBOOK", "INSTAGRAM") else "Web")))
+        pc[pk] = pc.get(pk, 0) + 1
+        d = x.get("district") or "Statewide"
+        if d != "Statewide":
+            d_cnt[d] = d_cnt.get(d, 0) + 1
+        for lid in (x.get("leaders") or []):
+            if lid != "cmo":
+                ln = ldr_names.get(lid, lid.title())
+                l_cnt[ln] = l_cnt.get(ln, 0) + 1
+
+    tile["platform_counts"] = pc
+    tile["top_districts"] = [k for k, _ in sorted(d_cnt.items(), key=lambda kv: kv[1], reverse=True)[:3]]
+    tile["top_leaders"] = [k for k, _ in sorted(l_cnt.items(), key=lambda kv: kv[1], reverse=True)[:3]]
+    tile["sample_headline"] = (hits[0].get("text") or "")[:115] if hits else ""
+    heat = int(tile.get("heat") or 50)
+    if tile.get("sentiment") == "negative" and (heat >= 75 or n_c >= 5):
+        tile["risk_level"] = "CRITICAL"
+    elif tile.get("sentiment") == "negative":
+        tile["risk_level"] = "ELEVATED"
+    elif tile.get("sentiment") == "positive" and (heat >= 65 or p_c >= 4):
+        tile["risk_level"] = "POSITIVE"
+    else:
+        tile["risk_level"] = "WATCH"
+    return tile
+
+
 def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: str) -> Dict[str, Any]:
     ht = compute_rajasthan_hot_topics(pool, active_date=active_date, is_archive=False)
     topics = ht.get("topics") or []
@@ -11848,7 +12173,7 @@ def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: 
     tiles = []
     for t in topics[:12]:
         heat = int(max(18, min(100, round((float(t.get("buzz_score", 0)) / max_buzz) * 100))))
-        tiles.append({
+        base_t = {
             "topic": t["topic"],
             "kind": t.get("kind", "Topic"),
             "heat": heat,
@@ -11862,19 +12187,42 @@ def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: 
             "platforms": t.get("platforms", []),
             "search_query": t.get("search_query", t["topic"]),
             "why_hot": f"{t.get('total_mentions', 0)} posts ({t.get('unique_voices', 0)} voices) across {', '.join(t.get('platforms', []) or ['Social'])}",
-        })
+        }
+        tiles.append(_enrich_heatmap_tile_metrics(base_t, pool))
+
     div_heat = []
     if not div_key:
-        dmap: Dict[str, Dict[str, int]] = {d: {"total": 0, "neg": 0, "pos": 0} for d in RAJASTHAN_DIVISIONS}
+        dmap: Dict[str, Dict[str, Any]] = {d: {"total": 0, "neg": 0, "pos": 0, "neu": 0, "_items": []} for d in RAJASTHAN_DIVISIONS}
         for it in pool:
             dv = it.get("division") or detect_division(it.get("district", "Statewide"), it.get("text", ""))
             if dv in dmap:
                 dmap[dv]["total"] += 1
-                if it.get("sentiment") == "negative":
+                dmap[dv]["_items"].append(it)
+                s = it.get("sentiment", "neutral")
+                if s == "negative":
                     dmap[dv]["neg"] += 1
-                elif it.get("sentiment") == "positive":
+                elif s == "positive":
                     dmap[dv]["pos"] += 1
-        div_heat = sorted([{"division": k, **v} for k, v in dmap.items()], key=lambda x: (x["total"], x["neg"]), reverse=True)
+                else:
+                    dmap[dv]["neu"] += 1
+        for k, v in dmap.items():
+            sub_tops = _extract_district_topics(v["_items"], max_topics=1) if v["_items"] else []
+            top_iss = sub_tops[0]["topic"] if sub_tops else ""
+            rl = "CRITICAL" if v["neg"] >= 6 else ("ELEVATED" if v["neg"] >= 3 else ("POSITIVE" if v["pos"] > v["neg"] and v["pos"] >= 3 else "WATCH"))
+            div_heat.append({"division": k, "total": v["total"], "neg": v["neg"], "pos": v["pos"], "neu": v["neu"], "top_issue": top_iss, "risk_level": rl})
+        div_heat.sort(key=lambda x: (x["total"], x["neg"]), reverse=True)
+
+    # Top active districts heat strip (clickable!)
+    dist_map: Dict[str, Dict[str, int]] = {}
+    for it in pool:
+        d = it.get("district") or "Statewide"
+        if d == "Statewide":
+            continue
+        r = dist_map.setdefault(d, {"total": 0, "neg": 0, "pos": 0, "neu": 0})
+        r["total"] += 1
+        s = it.get("sentiment", "neutral")
+        r["neg" if s == "negative" else ("pos" if s == "positive" else "neu")] += 1
+    district_heat = sorted([{"district": k, **v} for k, v in dist_map.items()], key=lambda x: (x["neg"], x["total"]), reverse=True)[:10]
 
     return {
         "ok": True,
@@ -11886,6 +12234,7 @@ def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: 
         "updated_at": datetime.now(IST).strftime("%I:%M %p IST"),
         "tiles": tiles,
         "division_heat": div_heat,
+        "district_heat": district_heat,
     }
 
 
@@ -11931,6 +12280,7 @@ async def api_ai_heatmap(
             out["cache_info"] = cache_meta
             out["provider"] = _public_provider_label(out.get("provider", ""), is_adm, fallback=False)
             out["division_heat"] = base_hm["division_heat"]
+            out["district_heat"] = base_hm["district_heat"]
             out["quota"] = _user_ai_quota_info(user["email"])
             return out
 
@@ -12000,7 +12350,7 @@ async def api_ai_heatmap(
             sent = str(t.get("sentiment") or "neutral").strip().lower()
             if sent not in ("positive", "negative", "neutral"):
                 sent = "negative" if n_c > max(p_c, u_c) else ("positive" if p_c > max(n_c, u_c) else "neutral")
-            merged_tiles.append({
+            merged_tiles.append(_enrich_heatmap_tile_metrics({
                 "topic": clean_text(str(t["topic"]))[:50],
                 "kind": "AI Buzz",
                 "heat": max(15, min(100, int(t.get("heat") or 60))),
@@ -12011,7 +12361,7 @@ async def api_ai_heatmap(
                 "platforms": sorted({_platform_bucket(x.get("source", "")) for x in hits}),
                 "search_query": sq,
                 "why_hot": clean_text(str(t.get("why_hot") or ""))[:140],
-            })
+            }, pool))
 
         result = {
             "ok": True,
@@ -12026,6 +12376,7 @@ async def api_ai_heatmap(
             "updated_at": datetime.now(IST).strftime("%I:%M %p IST"),
             "tiles": merged_tiles or base_hm["tiles"],
             "division_heat": base_hm["division_heat"],
+            "district_heat": base_hm["district_heat"],
         }
         AI_SHARED_CACHE.store(
             kind="heatmap", query=div_key or "all_rajasthan", payload=result, division=div_key,
@@ -12036,6 +12387,101 @@ async def api_ai_heatmap(
         out_res = dict(result)
         out_res["provider"] = _public_provider_label(provider, is_adm, fallback=False)
         return {**out_res, "quota": quota}
+
+
+@app.get("/api/heatmap/posts")
+async def api_heatmap_posts(
+    q: str = Query(default=""),
+    division: str = Query(default=""),
+    district: str = Query(default=""),
+    leader: str = Query(default=""),
+    sentiment: str = Query(default=""),
+    source: str = Query(default="ALL"),
+    date: str = Query(default=""),
+    limit: int = Query(default=120, ge=10, le=300),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """Interactive Heatmap Drill-Down: Returns exact matching posts when user clicks any tile, sentiment bar, platform pill, district, or division."""
+    now_ist = datetime.now(IST)
+    today_str = now_ist.strftime("%Y-%m-%d")
+    dw = validate_date(date, today_str)
+    is_archive = dw is not None and dw[0] != today_str
+    active_date = dw[0] if is_archive else today_str
+    div_key = resolve_division_name(division)
+
+    if is_archive:
+        await ensure_day_loaded(active_date)
+        b = _day_bucket(active_date)
+        pool = list(b["tweets"].values()) + list(b["media"].values()) + [m for m in MANUAL_STORE.values() if m.get("date_ist") == active_date]
+    else:
+        now_ts = time.time()
+        pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24) + [m for m in MANUAL_STORE.values() if m.get("ts", 0) >= now_ts - 86400]
+
+    q_clean = clean_text(q)[:80]
+    dist_f = clean_text(district).strip().lower()
+    ldr_f = clean_text(leader).strip().lower()
+    sent_f = (sentiment or "").strip().lower()
+    if sent_f not in ("positive", "negative", "neutral"):
+        sent_f = ""
+    src_f = (source or "ALL").strip().upper()
+
+    matched: List[Dict[str, Any]] = []
+    pos_c = neg_c = neu_c = 0
+    plat_counts: Dict[str, int] = {}
+    seen_ids: Set[str] = set()
+
+    for it in sorted(pool, key=lambda x: float(x.get("ts", 0)), reverse=True):
+        if it["id"] in HIDDEN_ITEM_IDS or it["id"] in seen_ids:
+            continue
+        if div_key and not item_matches_division(it, div_key):
+            continue
+        if dist_f and (it.get("district") or "").lower() != dist_f and dist_f not in (it.get("text") or "").lower():
+            continue
+        if ldr_f:
+            ldr_hay = f"{' '.join(it.get('leaders') or [])} {it.get('author','')} {it.get('text','')}".lower()
+            if ldr_f not in ldr_hay and not matches_any_keyword(ldr_hay, [ldr_f]):
+                continue
+        if q_clean and not matches_any_keyword(f"{it.get('text','')} {it.get('district','')} {it.get('author','')} {it.get('department','')}", [q_clean]):
+            continue
+        rsrc = (it.get("source") or "NEWS").upper()
+        if src_f == "X" and rsrc != "X":
+            continue
+        if src_f == "WEB" and rsrc != "NEWS":
+            continue
+        if src_f == "PAPER" and rsrc != "NEWSPAPER":
+            continue
+        if src_f == "YOUTUBE" and rsrc != "YOUTUBE":
+            continue
+        if src_f in ("FB", "FB/IG", "SOCIAL") and rsrc not in ("FACEBOOK", "INSTAGRAM"):
+            continue
+        seen_ids.add(it["id"])
+        s = it.get("sentiment", "neutral")
+        if s == "positive":
+            pos_c += 1
+        elif s == "negative":
+            neg_c += 1
+        else:
+            neu_c += 1
+        pk = "X" if rsrc == "X" else ("Paper" if rsrc == "NEWSPAPER" else ("YouTube" if rsrc == "YOUTUBE" else ("FB/IG" if rsrc in ("FACEBOOK", "INSTAGRAM") else "Web")))
+        plat_counts[pk] = plat_counts.get(pk, 0) + 1
+        if sent_f and s != sent_f:
+            continue
+        matched.append(it)
+
+    return {
+        "ok": True,
+        "date": active_date,
+        "q": q_clean,
+        "division": div_key,
+        "district": district,
+        "leader": leader,
+        "sentiment": sent_f or "all",
+        "source": src_f,
+        "total": len(matched),
+        "totals": {"positive": pos_c, "negative": neg_c, "neutral": neu_c},
+        "platform_counts": plat_counts,
+        "items": matched[:limit],
+    }
 
 
 # ---- 1-PER-DAY ULTRA-LOW-CREDIT DAILY DIVISION & DISTRICT HOT-TOPIC AI DIGEST ----

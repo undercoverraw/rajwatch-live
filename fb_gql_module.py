@@ -618,6 +618,37 @@ def _extract_post_record(raw: Any) -> Optional[Dict[str, Any]]:
         except Exception:
             return 0
 
+    def _collect_imgs(obj: Any, out: List[str], depth: int = 0):
+        if obj is None or depth > 3 or len(out) >= 4:
+            return
+        if isinstance(obj, str):
+            s_u = obj.strip()
+            if s_u.startswith("http") and any(x in s_u.lower() for x in ("fbcdn.net", "scontent", ".jpg", ".jpeg", ".png", ".webp", "lookaside")):
+                if not any(b in s_u.lower() for b in ("emoji.php", "rsrc.php", "/images/icons/", "static.xx.fbcdn")):
+                    if s_u not in out:
+                        out.append(s_u)
+            return
+        if isinstance(obj, list):
+            for el in obj[:6]:
+                _collect_imgs(el, out, depth + 1)
+            return
+        for key in ("full_picture", "image_url", "photo_url", "thumbnail_url", "thumbnail", "picture", "image", "photo", "uri", "src", "media_url", "images", "media", "attachments", "attachment", "photos"):
+            val = _extract_attr(obj, key, default=None)
+            if val is not None:
+                _collect_imgs(val, out, depth + 1)
+
+    media_urls: List[str] = []
+    _collect_imgs(raw, media_urls, 0)
+    author_avatar = ""
+    if author_raw is not None:
+        av_list: List[str] = []
+        for avk in ("profile_pic", "profile_picture", "avatar", "picture", "photo", "uri", "url"):
+            av_v = _extract_attr(author_raw, avk, default=None)
+            if av_v is not None:
+                _collect_imgs(av_v, av_list, 1)
+        if av_list:
+            author_avatar = av_list[0]
+
     return {
         "pid": pid or hashlib.md5((url or text[:80]).encode("utf-8")).hexdigest()[:16],
         "author": author[:80],
@@ -626,6 +657,9 @@ def _extract_post_record(raw: Any) -> Optional[Dict[str, Any]]:
         "ts_raw": ts_raw,
         "likes": _safe_int(likes_raw),
         "shares": _safe_int(shares_raw),
+        "image_url": media_urls[0] if media_urls else "",
+        "media_urls": media_urls[:4],
+        "author_avatar": author_avatar,
     }
 
 
@@ -793,6 +827,12 @@ async def search_fb_gql(
                     retweets=rec["shares"],
                 )
                 it["fb_kind"] = "gql"
+                if rec.get("image_url"):
+                    it["image_url"] = rec["image_url"]
+                if rec.get("media_urls"):
+                    it["media_urls"] = rec["media_urls"]
+                if rec.get("author_avatar"):
+                    it["author_avatar"] = rec["author_avatar"]
                 if "/groups/" in (rec["url"] or "").lower():
                     it["fb_sub"] = "group"
                 elif any(x in (rec["url"] or "").lower() for x in ("/reel/", "/watch", "/videos/")):
@@ -993,3 +1033,49 @@ def is_political_or_news_fb(text: str, author: str = "") -> bool:
     if _FB_JUNK_RX.search(hay) and not _FB_NEWS_POL_RX.search(hay):
         return False
     return bool(_FB_NEWS_POL_RX.search(hay))
+
+
+_FB_MAJOR_RJ_GEO_RX = re.compile(
+    r"(?:rajasthan|jaipur|jodhpur|udaipur|kota|ajmer|bikaner|bharatpur|alwar|sikar|barmer|nagaur|"
+    r"bhilwara|jhunjhunu|churu|pali|tonk|dausa|karauli|dholpur|banswara|chittorgarh|jhalawar|"
+    r"ganganagar|hanumangarh|sawai\s*madhopur|deeg|beawar|balotra|phalodi|salumbar|marwar|mewar|hadoti|shekhawati|"
+    r"rajcmo|dipr|rpsc|rssb|reet|jda|ercp|bhajanlal|gehlot|pilot|dotasra|vasundhara|diya\s*kumari|bairwa|"
+    r"kirodi|beniwal|jully|dilawar|madan\s*rathore|shekhawat|rajkumar\s*roat|ravindra\s*bhati|om\s*birla|"
+    r"राजस्थान|जयपुर|जोधपुर|उदयपुर|कोटा|अजमेर|बीकानेर|भरतपुर|अलवर|सीकर|बाड़मेर|नागौर|भीलवाड़ा|झुंझुनू|"
+    r"भजनलाल|गहलोत|पायलट|डोटासरा|वसुंधरा|दिया\s*कुमारी|दीया\s*कुमारी|बैरवा|किरोड़ी|बेनीवाल|जूली|दिलावर|रोत)",
+    re.I,
+)
+_FB_MAJOR_POL_RX = re.compile(
+    r"(?:bjp|congress|inc|rlp|bap|chief\s*minister|cm|deputy\s*cm|cabinet|vidhan\s*sabha|assembly|"
+    r"parliament|mla|mp|minister|govt|government|sarkar|election|bypoll|panchayat|municipal|rally|"
+    r"protest|dharna|strike|budget|yojana|scheme|inaugurat|foundation\s*stone|paper\s*leak|rpsc|reet|acb|"
+    r"scam|corruption|transfer|collector|police|high\s*court|rajcmo|dipr|bhajanlal|gehlot|pilot|dotasra|"
+    r"vasundhara|diya\s*kumari|kirodi|beniwal|jully|dilawar|bairwa|shekhawat|om\s*birla|ravindra\s*bhati|"
+    r"भाजपा|बीजेपी|कांग्रेस|रालोपा|मुख्यमंत्री|सीएम|उपमुख्यमंत्री|कैबिनेट|मंत्रिमंडल|विधानसभा|विधायक|सांसद|"
+    r"मंत्री|सरकार|चुनाव|उपचुनाव|रैली|जनसभा|धरना|प्रदर्शन|आंदोलन|बजट|योजना|लोकार्पण|शिलान्यास|उद्घाटन|"
+    r"पेपर\s*लीक|घोटाला|भ्रष्टाचार|एसीबी|तबादला|प्रशासन|भजनलाल|गहलोत|पायलट|डोटासरा|वसुंधरा|दिया\s*कुमारी|"
+    r"दीया\s*कुमारी|किरोड़ी|बेनीवाल|जूली|दिलावर|बैरवा)",
+    re.I,
+)
+_FB_CURATED_POL_SLUGS = (
+    "rajcmo", "bhajanlal", "bjp4rajasthan", "incrajasthan", "ashokgehlot", "sachinpilot",
+    "govinddotasra", "kumaridiya", "vasundhara", "kirodilal", "tikaramjully", "hanumanbeniwal",
+    "drprembairwa", "madandilawar", "madanrrathore", "zeerajasthan", "firstindianews",
+    "dainikbhaskar", "rajasthanpatrika", "news18rajasthan", "diprrajasthan",
+)
+
+
+def is_major_rajasthan_political_fb(text: str, author: str = "", url: str = "") -> bool:
+    """Strict high-signal filter for Major Rajasthan Political Activity (used by 1-hour FB Visual Political section)."""
+    hay = f"{author or ''} {text or ''}".strip()
+    if len(hay) < 18:
+        return False
+    if _FB_JUNK_RX.search(hay):
+        return False
+    low_src = f"{author or ''} {url or ''}".lower()
+    is_curated = any(sl in low_src for sl in _FB_CURATED_POL_SLUGS)
+    has_pol = bool(_FB_MAJOR_POL_RX.search(hay))
+    has_geo = bool(_FB_MAJOR_RJ_GEO_RX.search(hay)) or is_curated
+    if is_curated and (has_pol or len(text or "") >= 35):
+        return True
+    return has_pol and has_geo

@@ -1,15 +1,17 @@
 """
-CIU Watch — Integrated Smart Search, FB Fallback & Full-Text Crawler (crawl_module.py)
-======================================================================================
-Works automatically across CIU Watch Search, FB Automatic Fallback, AI Deep Insight & News Expansion:
-  Tier 1: Direct httpx fetch + clean article/meta extractor (0 credits!)
+CIU Watch — Integrated Smart Search, FB Date-Verified Fallback & Visual Meta Crawler (crawl_module.py)
+======================================================================================================
+Works automatically across CIU Watch Search, FB Automatic Fallback, FB Visual Political Feed & AI Deep Insight:
+  Tier 1: Direct httpx fetch + clean article/meta + og:image + true creation_time extractor (0 credits!)
   Tier 2: Crawl4AI Cloud API (CRAWL4AI_API_KEY — /scrape, /tools/scrape, /search)
   Tier 3: ScrapingAnt API (SCRAPINGANT_API_KEY — /v2/markdown JSON parser, 1 cr plain / 10 cr JS)
-  FB Fallback Engine: Whenever FB GraphQL cookies timeout/fail/pause, automatically pulls public
-    Rajasthan Facebook posts via Crawl4AI Search + Free DDG/Bing FB Discovery + ScrapingAnt Public FB Pages,
-    and records every crawl operation in RECENT_CRAWL_LOG for live visibility in Admin -> FB Pool!
+  FB Fallback Engine: Whenever FB GraphQL cookies timeout/fail/pause, automatically pulls date-verified
+    public Rajasthan Facebook posts via Crawl4AI Search + Free DDG/Bing FB Discovery + ScrapingAnt Public FB Pages,
+    strictly enforces 24h/7d/30d windows (NEVER stamps fake current time!), extracts real post photos (og:image),
+    and records every crawl event in RECENT_CRAWL_LOG for live visibility in Admin -> FB Pool!
 """
 import asyncio
+import email.utils
 import hashlib
 import html
 import os
@@ -27,11 +29,12 @@ SCRAPINGANT_API_KEY: str = os.getenv("SCRAPINGANT_API_KEY", "").strip().strip('"
 
 CRAWL_CACHE_TTL: int = 2 * 3600       # 2-hour shared URL cache
 FB_CRAWL_CACHE_TTL: int = 10 * 60     # 10-min FB fallback query cache
-MAX_CRAWL_CACHE: int = 280
+MAX_CRAWL_CACHE: int = 320
 
 _CRAWL_CACHE: Dict[str, Dict[str, Any]] = {}
 _CRAWL_LOCKS: Dict[str, asyncio.Lock] = {}
-RECENT_CRAWL_LOG: List[Dict[str, Any]] = []  # Live ring buffer (last 35 events) shown in Admin -> FB Pool!
+_FB_META_CACHE: Dict[str, Dict[str, Any]] = {}  # url -> {ts, image_url, desc, post_ts, date_only}
+RECENT_CRAWL_LOG: List[Dict[str, Any]] = []     # Live ring buffer (last 35 events) shown in Admin -> FB Pool!
 
 CRAWL_STATS: Dict[str, Any] = {
     "cache_hits": 0,
@@ -47,6 +50,8 @@ CRAWL_STATS: Dict[str, Any] = {
     "fb_crawler_calls": 0,
     "fb_crawler_ok": 0,
     "fb_crawler_items": 0,
+    "fb_crawler_dropped_old": 0,
+    "fb_images_found": 0,
     "posts_expanded": 0,
     "last_engine": "",
     "last_err": "",
@@ -86,6 +91,34 @@ DEFAULT_FB_PUBLIC_PAGES: List[Tuple[str, str]] = [
 ]
 _FB_CRAWL_PAGE_TURN: int = 0
 
+_MONTHS_MAP = {
+    "jan": 1, "january": 1, "जनवरी": 1,
+    "feb": 2, "february": 2, "फरवरी": 2,
+    "mar": 3, "march": 3, "मार्च": 3,
+    "apr": 4, "april": 4, "अप्रैल": 4,
+    "may": 5, "मई": 5,
+    "jun": 6, "june": 6, "जून": 6,
+    "jul": 7, "july": 7, "जुलाई": 7,
+    "aug": 8, "august": 8, "अगस्त": 8,
+    "sep": 9, "sept": 9, "september": 9, "सितंबर": 9, "सितम्बर": 9,
+    "oct": 10, "october": 10, "अक्टूबर": 10, "अक्तूबर": 10,
+    "nov": 11, "november": 11, "नवंबर": 11, "नवम्बर": 11,
+    "dec": 12, "december": 12, "दिसंबर": 12, "दिसम्बर": 12,
+}
+_REL_EN_RX = re.compile(
+    r"\b(\d+|a|an)\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|wk|wks|week|weeks|mo|mos|month|months|yr|yrs|year|years)\s+ago\b",
+    re.I,
+)
+_REL_HI_RX = re.compile(
+    r"(\d+)\s*(सेकंड|मिनट|घंटे|घंटा|दिन|सप्ताह|हफ्ते|महीने|महीना|साल)\s*(?:पहले|पूर्व)",
+    re.I,
+)
+_MONTH_PAT = "|".join(re.escape(k) for k in sorted(_MONTHS_MAP.keys(), key=len, reverse=True))
+_ABS_DMY_RX = re.compile(rf"\b(\d{{1,2}})\s+({_MONTH_PAT})\.?,?\s*(202[0-9])\b", re.I)
+_ABS_MDY_RX = re.compile(rf"\b({_MONTH_PAT})\.?\s+(\d{{1,2}}),?\s*(202[0-9])\b", re.I)
+_ABS_ISO_RX = re.compile(r"\b(202[0-9])-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?")
+_URL_YMD_RX = re.compile(r"(?:/|[-_])(202[0-9])[-_/](\d{1,2})(?:[-_/](\d{1,2}))?(?:/|[-_.]|$)")
+
 
 def _log_crawl(engine: str, action: str, target: str, ok: bool, detail: str = "", error: str = ""):
     now = time.time()
@@ -115,6 +148,200 @@ def normalize_url(url: str) -> str:
     if not re.match(r"^https?://", u, re.I) and "." in u and " " not in u:
         u = "https://" + u
     return u if re.match(r"^https?://[^\s/$.?#].[^\s]*$", u, re.I) else ""
+
+
+def _parse_text_date(raw: Any) -> Tuple[Optional[float], bool]:
+    """Parses real timestamps (unix, ISO, RFC2822, relative EN/HI, explicit EN/HI dates). Returns (ts, date_only)."""
+    now_ts = time.time()
+    if raw is None or raw == "":
+        return None, False
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        fv = float(raw)
+        if fv > 1e12:
+            fv = fv / 1000.0
+        if 1_400_000_000 <= fv <= now_ts + 3600:
+            return min(fv, now_ts), False
+        return None, False
+
+    s = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if not s:
+        return None, False
+
+    if re.fullmatch(r"\d{10,13}", s):
+        fv = float(s)
+        if fv > 1e12:
+            fv = fv / 1000.0
+        if 1_400_000_000 <= fv <= now_ts + 3600:
+            return min(fv, now_ts), False
+
+    # RFC 2822 (Bing RSS pubDate, etc.)
+    try:
+        dt_r = email.utils.parsedate_to_datetime(s)
+        if dt_r is not None:
+            ts_r = (dt_r if dt_r.tzinfo else dt_r.replace(tzinfo=timezone.utc)).timestamp()
+            if 1_400_000_000 <= ts_r <= now_ts + 86400:
+                return min(ts_r, now_ts), False
+    except Exception:
+        pass
+
+    low = s.lower()
+    if "yesterday" in low or "कल" in s:
+        return now_ts - 86400.0, True
+
+    m_en = _REL_EN_RX.search(s)
+    if m_en:
+        q_raw = m_en.group(1).lower()
+        num = 1 if q_raw in ("a", "an") else int(q_raw)
+        unit = m_en.group(2).lower()
+        mult = 1
+        if unit.startswith("min"):
+            mult = 60
+        elif unit.startswith(("hr", "hour")):
+            mult = 3600
+        elif unit.startswith("day"):
+            mult = 86400
+        elif unit.startswith(("wk", "week")):
+            mult = 7 * 86400
+        elif unit.startswith("mo"):
+            mult = 30 * 86400
+        elif unit.startswith(("yr", "year")):
+            mult = 365 * 86400
+        return max(1_400_000_000.0, now_ts - num * mult), (mult >= 86400)
+
+    m_hi = _REL_HI_RX.search(s)
+    if m_hi:
+        num = int(m_hi.group(1))
+        unit = m_hi.group(2)
+        mult_map = {"सेकंड": 1, "मिनट": 60, "घंटे": 3600, "घंटा": 3600, "दिन": 86400, "सप्ताह": 7 * 86400, "हफ्ते": 7 * 86400, "महीने": 30 * 86400, "महीना": 30 * 86400, "साल": 365 * 86400}
+        mult = mult_map.get(unit, 86400)
+        return max(1_400_000_000.0, now_ts - num * mult), (mult >= 86400)
+
+    m_iso = _ABS_ISO_RX.search(s)
+    if m_iso:
+        try:
+            y, mo, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+            has_t = m_iso.group(4) is not None
+            hh = int(m_iso.group(4)) if has_t else 12
+            mm = int(m_iso.group(5)) if has_t else 0
+            ss = int(m_iso.group(6) or 0) if has_t else 0
+            dt = datetime(y, mo, d, hh, mm, ss, tzinfo=IST)
+            return min(dt.timestamp(), now_ts), (not has_t)
+        except Exception:
+            pass
+
+    m_dmy = _ABS_DMY_RX.search(s)
+    if m_dmy:
+        try:
+            d, mo, y = int(m_dmy.group(1)), _MONTHS_MAP.get(m_dmy.group(2).lower(), 0), int(m_dmy.group(3))
+            if mo and 1 <= d <= 31:
+                dt = datetime(y, mo, min(d, 28 if mo == 2 else 30 if mo in (4, 6, 9, 11) else 31), 12, 0, tzinfo=IST)
+                return min(dt.timestamp(), now_ts), True
+        except Exception:
+            pass
+
+    m_mdy = _ABS_MDY_RX.search(s)
+    if m_mdy:
+        try:
+            mo, d, y = _MONTHS_MAP.get(m_mdy.group(1).lower(), 0), int(m_mdy.group(2)), int(m_mdy.group(3))
+            if mo and 1 <= d <= 31:
+                dt = datetime(y, mo, min(d, 28 if mo == 2 else 30 if mo in (4, 6, 9, 11) else 31), 12, 0, tzinfo=IST)
+                return min(dt.timestamp(), now_ts), True
+        except Exception:
+            pass
+
+    return None, False
+
+
+def extract_true_fb_timestamp(
+    pub_raw: Any = None,
+    title: str = "",
+    snippet: str = "",
+    url: str = "",
+    raw_html: str = "",
+) -> Tuple[Optional[float], bool]:
+    """
+    Extracts the genuine publication date/time of a Facebook post from all available signals.
+    If an older explicit date appears inside snippet/URL/HTML (e.g. a 2025 post re-indexed recently),
+    prefers the OLDER true post date so stale posts NEVER sneak in as '2s ago'!
+    """
+    candidates: List[Tuple[float, bool]] = []
+    t_pub, do_pub = _parse_text_date(pub_raw)
+    if t_pub is not None:
+        candidates.append((t_pub, do_pub))
+
+    for chunk in ((snippet or "")[:180], (title or "")[:140]):
+        t_c, do_c = _parse_text_date(chunk)
+        if t_c is not None:
+            candidates.append((t_c, do_c))
+
+    m_u = _URL_YMD_RX.search(url or "")
+    if m_u:
+        try:
+            y, mo = int(m_u.group(1)), int(m_u.group(2))
+            d = int(m_u.group(3)) if m_u.group(3) else 15
+            if 1 <= mo <= 12 and 1 <= d <= 31:
+                candidates.append((datetime(y, mo, min(d, 28), 12, 0, tzinfo=IST).timestamp(), True))
+        except Exception:
+            pass
+
+    if raw_html:
+        for pat in (
+            r'"creation_time"\s*:\s*(\d{10})',
+            r'"publish_time"\s*:\s*(\d{10})',
+            r'"datePublished"\s*:\s*"([^"]+)"',
+            r'property=["\']article:published_time["\'][^>]+content=["\']([^"\']+)["\']',
+            r'data-utime=["\'](\d{10})["\']',
+        ):
+            m_h = re.search(pat, raw_html[:120000], re.I)
+            if m_h:
+                t_h, do_h = _parse_text_date(m_h.group(1))
+                if t_h is not None:
+                    candidates.append((t_h, do_h))
+                    break
+
+    if not candidates:
+        return None, False
+
+    candidates.sort(key=lambda x: x[0])
+    oldest_ts, oldest_do = candidates[0]
+    if t_pub is not None and (t_pub - oldest_ts) > 12 * 3600:
+        return oldest_ts, oldest_do
+    if t_pub is not None:
+        return t_pub, do_pub
+    return oldest_ts, oldest_do
+
+
+def _window_max_age_s(window: str) -> Optional[float]:
+    w = (window or "7d").strip().lower()
+    if w == "24h":
+        return 26 * 3600.0
+    if w == "7d":
+        return 7.5 * 86400.0
+    if w == "30d":
+        return 31 * 86400.0
+    return None
+
+
+def _is_fb_non_post_url(link: str) -> bool:
+    try:
+        p = urllib.parse.urlparse(link or "")
+    except Exception:
+        return True
+    path = (p.path or "").strip("/")
+    qs = (p.query or "").lower()
+    if not path:
+        return True
+    if any(k in qs for k in ("story_fbid=", "fbid=", "v=", "pfbid")):
+        return False
+    segs = [s for s in path.split("/") if s]
+    low_segs = [s.lower() for s in segs]
+    if low_segs[-1] in ("about", "followers", "following", "friends", "photos", "videos", "reels", "events", "mentions", "reviews", "community", "members", "media", "albums", "likes"):
+        return True
+    if len(segs) == 1:
+        return True
+    if len(segs) == 2 and low_segs[0] in ("groups", "people", "pages", "p", "public", "profile.php"):
+        return True
+    return False
 
 
 def _clean_markdown_text(md: str, max_chars: int = 3000) -> str:
@@ -160,6 +387,77 @@ def _extract_meta_desc(raw_html: str) -> str:
     return max(candidates, key=len)
 
 
+def _extract_og_image(raw_html: str) -> str:
+    """0-credit extraction of post photo (og:image / twitter:image / scontent), filtering generic FB icons."""
+    if not raw_html:
+        return ""
+    bad_hints = (
+        "rsrc.php", "static.xx.fbcdn", "fb_icon", "facebook_icon", "emoji.php",
+        "/images/fb_icon", "default_avatar", "safe_image.php?d=",
+    )
+    for pat in (
+        r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+        r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image["\']',
+    ):
+        for m in re.finditer(pat, raw_html[:65000], re.I):
+            u = html.unescape(m.group(1)).strip()
+            low = u.lower()
+            if u.startswith("http") and not any(b in low for b in bad_hints):
+                return u
+    # Fallback: look for scontent photo URL in public FB HTML
+    m_sc = re.search(r'(https://scontent[^\s"\'<>\\]+?\.(?:jpg|jpeg|png|webp)[^\s"\'<>\\]*)', raw_html[:120000], re.I)
+    if m_sc:
+        u = html.unescape(m_sc.group(1)).replace("\\/", "/")
+        if not any(b in u.lower() for b in bad_hints):
+            return u
+    return ""
+
+
+async def enrich_fb_visual_meta(url: str, sem_get: Callable[..., Any]) -> Dict[str, Any]:
+    """
+    Lightweight 0-credit Direct HTTP metadata fetcher for public Facebook posts (2h cached).
+    Extracts real photo (image_url), clean og:description, and true post timestamp (post_ts, date_only).
+    """
+    u = normalize_url(url)
+    if not u or ("facebook.com" not in u.lower() and "fb.com" not in u.lower()):
+        return {}
+    now = time.time()
+    ent = _FB_META_CACHE.get(u)
+    if ent and (now - float(ent.get("ts", 0))) < CRAWL_CACHE_TTL:
+        return ent
+
+    res: Dict[str, Any] = {"ts": now, "image_url": "", "desc": "", "post_ts": None, "date_only": False}
+    try:
+        hdrs = dict(_BROWSER_HEADERS)
+        hdrs["User-Agent"] = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+        r = await sem_get(u, kind="http", headers=hdrs, timeout=6)
+        raw = r.text if (r.status_code == 200 and r.text) else ""
+        if not raw or len(raw) < 400:
+            r2 = await sem_get(u, kind="http", headers=_BROWSER_HEADERS, timeout=6)
+            if r2.status_code == 200 and r2.text:
+                raw = r2.text
+        if raw:
+            img = _extract_og_image(raw)
+            desc = _extract_meta_desc(raw)
+            pts, pdo = extract_true_fb_timestamp(url=u, snippet=desc, raw_html=raw)
+            res["image_url"] = img
+            res["desc"] = desc
+            res["post_ts"] = pts
+            res["date_only"] = pdo
+            if img:
+                CRAWL_STATS["fb_images_found"] += 1
+    except Exception:
+        pass
+
+    _FB_META_CACHE[u] = res
+    if len(_FB_META_CACHE) > MAX_CRAWL_CACHE:
+        for old_k in sorted(_FB_META_CACHE, key=lambda k: _FB_META_CACHE[k]["ts"])[:60]:
+            _FB_META_CACHE.pop(old_k, None)
+    return res
+
+
 def _html_to_clean_text(raw_html: str, max_chars: int = 3000) -> str:
     if not raw_html:
         return ""
@@ -198,25 +496,27 @@ def _get_scrapingant_key() -> str:
     return (os.getenv("SCRAPINGANT_API_KEY", "") or SCRAPINGANT_API_KEY).strip().strip('"').strip("'")
 
 
-async def _try_direct_http(url: str, sem_get: Callable[..., Any]) -> Optional[str]:
+async def _try_direct_http(url: str, sem_get: Callable[..., Any]) -> Tuple[Optional[str], str, Optional[float]]:
     try:
         r = await sem_get(url, kind="http", headers=_BROWSER_HEADERS, timeout=7)
         if r.status_code == 200 and r.text:
+            img = _extract_og_image(r.text)
+            pts, _ = extract_true_fb_timestamp(url=url, raw_html=r.text)
             if not _looks_blocked(r.text):
                 txt = _html_to_clean_text(r.text)
                 if len(txt) >= 160:
                     CRAWL_STATS["direct_ok"] += 1
                     _log_crawl("Direct HTTP", "SCRAPE", url, True, f"{len(txt)} chars (0 cr)")
-                    return txt
+                    return txt, img, pts
             else:
                 meta = _extract_meta_desc(r.text)
                 if len(meta) >= 75:
                     CRAWL_STATS["direct_ok"] += 1
                     _log_crawl("Direct Meta", "SCRAPE", url, True, f"{len(meta)} chars og:desc (0 cr)")
-                    return meta
+                    return meta, img, pts
     except Exception:
         pass
-    return None
+    return None, "", None
 
 
 async def _try_crawl4ai(url: str, sem_post: Callable[..., Any]) -> Tuple[Optional[str], str]:
@@ -338,19 +638,22 @@ async def read_article_text(
     max_chars: int = 2400,
 ) -> Dict[str, Any]:
     """
-    Fetches clean full article/post text with 3-tier credit-saving fallback + 2h cache.
-    Returns {"ok": bool, "engine": str, "text": str, "cached": bool, "error": str}.
+    Fetches clean full article/post text + image_url + post_ts with 3-tier credit-saving fallback + 2h cache.
+    Returns {"ok": bool, "engine": str, "text": str, "image_url": str, "post_ts": float|None, "cached": bool, "error": str}.
     """
     u = normalize_url(url)
     if not u:
-        return {"ok": False, "engine": "", "text": "", "cached": False, "error": "Invalid URL"}
+        return {"ok": False, "engine": "", "text": "", "image_url": "", "post_ts": None, "cached": False, "error": "Invalid URL"}
 
     now = time.time()
     if not force:
         ent = _CRAWL_CACHE.get(u)
         if ent and (now - float(ent.get("ts", 0))) < CRAWL_CACHE_TTL:
             CRAWL_STATS["cache_hits"] += 1
-            return {"ok": bool(ent["text"]), "engine": ent["engine"], "text": ent["text"][:max_chars], "cached": True, "error": ""}
+            return {
+                "ok": bool(ent.get("text")), "engine": ent.get("engine", ""), "text": str(ent.get("text") or "")[:max_chars],
+                "image_url": ent.get("image_url", ""), "post_ts": ent.get("post_ts"), "cached": True, "error": "",
+            }
 
     lock = _CRAWL_LOCKS.setdefault(u, asyncio.Lock())
     async with lock:
@@ -358,14 +661,19 @@ async def read_article_text(
             ent2 = _CRAWL_CACHE.get(u)
             if ent2 and (time.time() - float(ent2.get("ts", 0))) < CRAWL_CACHE_TTL:
                 CRAWL_STATS["cache_hits"] += 1
-                return {"ok": bool(ent2["text"]), "engine": ent2["engine"], "text": ent2["text"][:max_chars], "cached": True, "error": ""}
+                return {
+                    "ok": bool(ent2.get("text")), "engine": ent2.get("engine", ""), "text": str(ent2.get("text") or "")[:max_chars],
+                    "image_url": ent2.get("image_url", ""), "post_ts": ent2.get("post_ts"), "cached": True, "error": "",
+                }
 
         is_fb = "facebook.com" in u.lower() or "fb.com" in u.lower()
         txt: Optional[str] = None
+        img_url = ""
+        post_ts: Optional[float] = None
         engine_used = ""
         errs: List[str] = []
 
-        txt = await _try_direct_http(u, sem_get)
+        txt, img_url, post_ts = await _try_direct_http(u, sem_get)
         if txt:
             engine_used = "Direct HTTP"
 
@@ -385,13 +693,13 @@ async def read_article_text(
 
         final_txt = (txt or "")[:max_chars]
         if final_txt:
-            _CRAWL_CACHE[u] = {"ts": time.time(), "engine": engine_used, "text": final_txt}
+            _CRAWL_CACHE[u] = {"ts": time.time(), "engine": engine_used, "text": final_txt, "image_url": img_url, "post_ts": post_ts}
             if len(_CRAWL_CACHE) > MAX_CRAWL_CACHE:
                 for old_u in sorted(_CRAWL_CACHE, key=lambda k: _CRAWL_CACHE[k]["ts"])[:50]:
                     _CRAWL_CACHE.pop(old_u, None)
-            return {"ok": True, "engine": engine_used, "text": final_txt, "cached": False, "error": ""}
+            return {"ok": True, "engine": engine_used, "text": final_txt, "image_url": img_url, "post_ts": post_ts, "cached": False, "error": ""}
 
-        return {"ok": False, "engine": "", "text": "", "cached": False, "error": " | ".join(errs)[:180] or "Unable to extract page text"}
+        return {"ok": False, "engine": "", "text": "", "image_url": img_url, "post_ts": post_ts, "cached": False, "error": " | ".join(errs)[:180] or "Unable to extract page text"}
 
 
 async def search_web_crawl4ai(
@@ -399,10 +707,10 @@ async def search_web_crawl4ai(
     sem_post: Callable[..., Any],
     max_items: int = 8,
     force: bool = False,
-) -> List[Dict[str, str]]:
+) -> List[Dict[str, Any]]:
     """Uses Crawl4AI Cloud /search (CRAWL4AI_API_KEY) directly inside CIU Watch search & FB fallback."""
     key = _get_crawl4ai_key()
-    q = re.sub(r"\s+", " ", (query or "").strip())[:140]
+    q = re.sub(r"\s+", " ", (query or "").strip())[:160]
     if not key or len(q) < 2:
         return []
     cache_k = f"c4search:{q.lower()}"
@@ -433,7 +741,7 @@ async def search_web_crawl4ai(
                 raw_list = data.get("results") or data.get("rows") or (data.get("data") or {}).get("results") or []
             elif isinstance(data, list):
                 raw_list = data
-            rows: List[Dict[str, str]] = []
+            rows: List[Dict[str, Any]] = []
             for row in raw_list[:max_items]:
                 if not isinstance(row, dict):
                     continue
@@ -441,8 +749,14 @@ async def search_web_crawl4ai(
                 title = re.sub(r"\s+", " ", str(row.get("title") or "")).strip()
                 snip = re.sub(r"\s+", " ", str(row.get("snippet") or row.get("description") or row.get("markdown") or "")).strip()
                 text = f"{title} — {snip}" if (title and snip and title[:20].lower() not in snip.lower()) else (snip or title)
+                pub_raw = row.get("published_date") or row.get("date") or row.get("published") or row.get("timestamp") or ""
+                img = str(row.get("image") or row.get("thumbnail") or row.get("image_url") or "").strip()
                 if len(text) >= 15 and u:
-                    rows.append({"title": title[:200], "snippet": text[:900], "url": u, "author": str(row.get("source") or "Web Search")[:60]})
+                    rows.append({
+                        "title": title[:200], "snippet": text[:900], "url": u,
+                        "author": str(row.get("source") or "Web Search")[:60],
+                        "pub_raw": pub_raw, "image_url": img if img.startswith("http") else "",
+                    })
             if rows:
                 CRAWL_STATS["crawl4ai_search_ok"] += 1
                 _log_crawl("Crawl4AI Search", "SEARCH", q, True, f"{len(rows)} results")
@@ -458,7 +772,7 @@ async def search_web_crawl4ai(
 
 
 # ==============================================================================
-# AUTOMATIC FACEBOOK FALLBACK CRAWLER (Runs whenever FB GraphQL fails/timeouts!)
+# AUTOMATIC DATE-VERIFIED FACEBOOK FALLBACK CRAWLER
 # ==============================================================================
 def _fb_author_from_url(url: str, title: str = "") -> str:
     try:
@@ -493,23 +807,25 @@ def _unwrap_ddg_url(href: str) -> str:
     return raw
 
 
-async def _fb_discover_ddg_html(query: str, sem_get: Callable[..., Any], max_items: int = 10) -> List[Dict[str, str]]:
-    """0-Cost Free DuckDuckGo HTML Facebook Discovery (site:facebook.com)."""
-    url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(query)}"
+async def _fb_discover_ddg_html(query: str, sem_get: Callable[..., Any], window: str = "7d", max_items: int = 12) -> List[Dict[str, Any]]:
+    """0-Cost Free DuckDuckGo HTML Facebook Discovery with time-window df=d/w/m and true date parsing."""
+    df_map = {"24h": "d", "7d": "w", "30d": "m"}
+    df = df_map.get((window or "7d").lower(), "")
+    url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(query)}" + (f"&df={df}" if df else "")
     try:
         r = await sem_get(url, kind="http", headers=_BROWSER_HEADERS, timeout=10)
         if r.status_code != 200 or not r.text:
             _log_crawl("DDG FB Crawler", "FB_SEARCH", query, False, "", f"HTTP {r.status_code}")
             return []
         blocks = re.split(r'<div[^>]+class="[^"]*result\b[^"]*"', r.text, flags=re.I)[1:]
-        rows: List[Dict[str, str]] = []
+        rows: List[Dict[str, Any]] = []
         seen_u: Set[str] = set()
-        for blk in blocks[:20]:
+        for blk in blocks[:24]:
             m_a = re.search(r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S | re.I)
             if not m_a:
                 continue
             link = normalize_url(_unwrap_ddg_url(m_a.group(1)))
-            if not link or "facebook.com" not in link.lower():
+            if not link or "facebook.com" not in link.lower() or _is_fb_non_post_url(link):
                 continue
             u_key = link.split("?")[0].lower()
             if u_key in seen_u:
@@ -517,16 +833,22 @@ async def _fb_discover_ddg_html(query: str, sem_get: Callable[..., Any], max_ite
             title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_a.group(2)))).strip()
             m_s = re.search(r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>', blk, re.S | re.I)
             snip = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_s.group(1)))).strip() if m_s else ""
+            m_ts = re.search(r'class="[^"]*result__timestamp[^"]*"[^>]*>(.*?)</(?:span|div)>', blk, re.S | re.I)
+            pub_raw = re.sub(r"<[^>]+>", " ", html.unescape(m_ts.group(1))).strip() if m_ts else ""
             txt = f"{title} — {snip}" if (title and snip and title[:20].lower() not in snip.lower()) else (snip or title)
             if len(txt) < 18:
                 continue
+            pts, pdo = extract_true_fb_timestamp(pub_raw=pub_raw, title=title, snippet=snip, url=link)
             seen_u.add(u_key)
-            rows.append({"author": _fb_author_from_url(link, title), "text": txt[:1400], "url": link, "engine": "DDG FB Crawler"})
+            rows.append({
+                "author": _fb_author_from_url(link, title), "text": txt[:1400], "url": link,
+                "engine": "DDG FB Crawler", "post_ts": pts, "date_only": pdo, "image_url": "",
+            })
             if len(rows) >= max_items:
                 break
         if rows:
             CRAWL_STATS["ddg_fb_ok"] += 1
-            _log_crawl("DDG FB Crawler", "FB_SEARCH", query, True, f"{len(rows)} FB posts (0 cr)")
+            _log_crawl("DDG FB Crawler", "FB_SEARCH", query, True, f"{len(rows)} FB candidates (0 cr)")
         else:
             _log_crawl("DDG FB Crawler", "FB_SEARCH", query, False, "", "0 FB matches on DDG")
         return rows
@@ -535,74 +857,48 @@ async def _fb_discover_ddg_html(query: str, sem_get: Callable[..., Any], max_ite
         return []
 
 
-async def _fb_discover_bing_rss(query: str, sem_get: Callable[..., Any], max_items: int = 10) -> List[Dict[str, str]]:
-    """0-Cost Free Bing Web/News RSS Facebook Discovery."""
+async def _fb_discover_bing_rss(query: str, sem_get: Callable[..., Any], window: str = "7d", max_items: int = 12) -> List[Dict[str, Any]]:
+    """0-Cost Free Bing Web RSS Facebook Discovery with <pubDate> true timestamp parsing."""
     url = f"https://www.bing.com/search?q={urllib.parse.quote(query)}&format=rss&cc=IN&setlang=en"
     try:
         r = await sem_get(url, kind="http", headers=_BROWSER_HEADERS, timeout=10)
         if r.status_code != 200 or not r.text or "<item>" not in r.text:
             return []
         items_raw = re.findall(r"<item>(.*?)</item>", r.text, re.S | re.I)
-        rows: List[Dict[str, str]] = []
+        rows: List[Dict[str, Any]] = []
         seen_u: Set[str] = set()
-        for blk in items_raw[:20]:
+        for blk in items_raw[:24]:
             m_t = re.search(r"<title>(.*?)</title>", blk, re.S | re.I)
             m_l = re.search(r"<link>(.*?)</link>", blk, re.S | re.I)
             m_d = re.search(r"<description>(.*?)</description>", blk, re.S | re.I)
+            m_p = re.search(r"<pubDate>(.*?)</pubDate>", blk, re.S | re.I)
             link = normalize_url(html.unescape(m_l.group(1)).strip()) if m_l else ""
-            if not link or "facebook.com" not in link.lower():
+            if not link or "facebook.com" not in link.lower() or _is_fb_non_post_url(link):
                 continue
             u_key = link.split("?")[0].lower()
             if u_key in seen_u:
                 continue
             title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_t.group(1)))).strip() if m_t else ""
             desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_d.group(1)))).strip() if m_d else ""
+            pub_raw = html.unescape(m_p.group(1)).strip() if m_p else ""
             txt = f"{title} — {desc}" if (title and desc and title[:20].lower() not in desc.lower()) else (desc or title)
             if len(txt) < 18:
                 continue
+            pts, pdo = extract_true_fb_timestamp(pub_raw=pub_raw, title=title, snippet=desc, url=link)
             seen_u.add(u_key)
-            rows.append({"author": _fb_author_from_url(link, title), "text": txt[:1400], "url": link, "engine": "Bing FB Crawler"})
+            rows.append({
+                "author": _fb_author_from_url(link, title), "text": txt[:1400], "url": link,
+                "engine": "Bing FB Crawler", "post_ts": pts, "date_only": pdo, "image_url": "",
+            })
             if len(rows) >= max_items:
                 break
         if rows:
             CRAWL_STATS["bing_fb_ok"] += 1
-            _log_crawl("Bing FB Crawler", "FB_SEARCH", query, True, f"{len(rows)} FB posts (0 cr)")
+            _log_crawl("Bing FB Crawler", "FB_SEARCH", query, True, f"{len(rows)} FB candidates (0 cr)")
         return rows
     except Exception as e:
         _log_crawl("Bing FB Crawler", "FB_SEARCH", query, False, "", str(e)[:100])
         return []
-
-
-async def _fb_crawl_public_pages_via_crawler(
-    sem_get: Callable[..., Any],
-    sem_post: Callable[..., Any],
-    max_pages: int = 2,
-) -> List[Dict[str, str]]:
-    """
-    Crawls Rajasthan's official/political/media public FB pages via Crawl4AI / ScrapingAnt / Direct Meta
-    when FB GraphQL cookies fail, extracting clean post paragraphs directly from page markdown!
-    """
-    global _FB_CRAWL_PAGE_TURN
-    picked: List[Tuple[str, str]] = []
-    for _ in range(min(max_pages, len(DEFAULT_FB_PUBLIC_PAGES))):
-        picked.append(DEFAULT_FB_PUBLIC_PAGES[_FB_CRAWL_PAGE_TURN % len(DEFAULT_FB_PUBLIC_PAGES)])
-        _FB_CRAWL_PAGE_TURN += 1
-
-    out: List[Dict[str, str]] = []
-    for slug, pname in picked:
-        page_url = f"https://www.facebook.com/{slug}"
-        res = await read_article_text(page_url, sem_get, sem_post, allow_js=False, force=False, max_chars=2600)
-        if not res.get("ok") or not res.get("text"):
-            continue
-        chunks = [ln.strip() for ln in res["text"].splitlines() if len(ln.strip()) >= 45]
-        for idx_c, chunk in enumerate(chunks[:4]):
-            out.append({
-                "author": pname,
-                "text": chunk[:1500],
-                "url": f"{page_url}#post_{idx_c + 1}",
-                "engine": f"Page Crawler ({res.get('engine') or 'Crawler'})",
-            })
-    return out
 
 
 async def search_fb_via_crawler(
@@ -613,25 +909,43 @@ async def search_fb_via_crawler(
     rajasthan_only: bool = True,
     max_items: int = 12,
     force: bool = False,
+    window: str = "7d",
     build_item_fn: Optional[Callable[..., Dict[str, Any]]] = None,
     enrich_fn: Optional[Callable[[Dict[str, Any]], Any]] = None,
     health_ok_fn: Optional[Callable[[str, int], None]] = None,
     health_fail_fn: Optional[Callable[[str, Any], None]] = None,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """
-    Primary Automatic FB Fallback Crawler:
-      Runs whenever FB GraphQL fails / times out / is paused / returns sparse results!
-      Combines Crawl4AI Search + Free DDG/Bing site:facebook.com + Public FB Page Crawl + Full-Text Expansion.
+    Automatic Date-Verified FB Fallback Crawler:
+      - Runs whenever FB GraphQL fails / times out / is paused / returns sparse results!
+      - Strictly parses REAL post timestamps (from Bing pubDate, DDG/snippet dates, Crawl4AI dates, and Direct FB HTML creation_time).
+      - NEVER fabricates time.time() for old posts! Drops stale/undated items outside `window`.
+      - Extracts real post photos (og:image) via 0-credit direct meta check.
     """
     q_clean = re.sub(r"\s+", " ", (query or "").strip())[:90]
     if len(q_clean) < 2:
         q_clean = "Rajasthan BJP Congress CM"
     q_geo = f"{q_clean} Rajasthan" if (rajasthan_only and "rajasthan" not in q_clean.lower() and "राजस्थान" not in q_clean) else q_clean
 
-    site_prefix = "site:facebook.com/groups" if scope == "groups" else ("site:facebook.com/reel OR site:facebook.com/watch" if scope == "reels" else "site:facebook.com")
-    search_q = f"{site_prefix} {q_geo}"
+    win = (window or "7d").strip().lower()
+    if win not in ("24h", "7d", "30d", "any"):
+        win = "7d"
+    max_age = _window_max_age_s(win)
 
-    cache_k = f"fbcrawl:{scope}:{q_geo.lower()}"
+    now_ist = datetime.now(IST)
+    after_tok = ""
+    if win == "24h":
+        after_tok = f" after:{(now_ist - timedelta(days=1)).strftime('%Y-%m-%d')}"
+    elif win == "7d":
+        after_tok = f" after:{(now_ist - timedelta(days=7)).strftime('%Y-%m-%d')}"
+    elif win == "30d":
+        after_tok = f" after:{(now_ist - timedelta(days=30)).strftime('%Y-%m-%d')}"
+
+    site_prefix = "site:facebook.com/groups" if scope == "groups" else ("site:facebook.com/reel OR site:facebook.com/watch" if scope == "reels" else "site:facebook.com")
+    search_q_ddg = f"{site_prefix} {q_geo}"
+    search_q_dated = f"{site_prefix} {q_geo}{after_tok}"
+
+    cache_k = f"fbcrawl_v2:{scope}:{win}:{q_geo.lower()}"
     now = time.time()
     if not force:
         ent = _CRAWL_CACHE.get(cache_k)
@@ -642,45 +956,79 @@ async def search_fb_via_crawler(
     CRAWL_STATS["fb_crawler_calls"] += 1
     CRAWL_STATS["last_fb_run_ts"] = now
 
-    tasks = [
-        _fb_discover_ddg_html(search_q, sem_get, max_items=max_items),
-        _fb_discover_bing_rss(search_q, sem_get, max_items=max_items),
+    tasks: List[Any] = [
+        _fb_discover_ddg_html(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
+        _fb_discover_bing_rss(search_q_dated, sem_get, window=win, max_items=max_items + 4),
     ]
     if _get_crawl4ai_key():
-        tasks.append(search_web_crawl4ai(search_q, sem_post, max_items=max_items, force=force))
+        tasks.append(search_web_crawl4ai(search_q_dated, sem_post, max_items=max_items, force=force))
 
     res_list = await asyncio.gather(*tasks, return_exceptions=True)
-    raw_rows: List[Dict[str, str]] = []
+    raw_rows: List[Dict[str, Any]] = []
     for r in res_list:
         if isinstance(r, list):
             for row in r:
                 if not isinstance(row, dict):
                     continue
                 u = normalize_url(str(row.get("url") or ""))
-                if not u or "facebook.com" not in u.lower():
+                if not u or "facebook.com" not in u.lower() or _is_fb_non_post_url(u):
                     continue
                 txt = str(row.get("text") or row.get("snippet") or "").strip()
                 if len(txt) < 18:
                     continue
+                pts = row.get("post_ts")
+                pdo = bool(row.get("date_only", False))
+                if pts is None:
+                    pts, pdo = extract_true_fb_timestamp(
+                        pub_raw=row.get("pub_raw"), title=str(row.get("title") or ""), snippet=txt, url=u
+                    )
                 raw_rows.append({
                     "author": str(row.get("author") or _fb_author_from_url(u, str(row.get("title") or "")))[:70],
                     "text": txt[:1600],
                     "url": u,
                     "engine": str(row.get("engine") or "Crawl4AI FB Search"),
+                    "post_ts": pts,
+                    "date_only": pdo,
+                    "image_url": str(row.get("image_url") or ""),
                 })
 
-    # If search discovery returned few rows, crawl public Rajasthan official/media FB pages directly!
-    if len(raw_rows) < 4 and (_get_crawl4ai_key() or _get_scrapingant_key()):
-        page_rows = await _fb_crawl_public_pages_via_crawler(sem_get, sem_post, max_pages=2)
-        raw_rows.extend(page_rows)
-
+    # Deduplicate raw candidates first
+    dedup_raw: List[Dict[str, Any]] = []
     seen_u: Set[str] = set()
-    items: List[Dict[str, Any]] = []
     for row in raw_rows:
         u_key = row["url"].split("?")[0].lower()
         if u_key in seen_u:
             continue
         seen_u.add(u_key)
+        dedup_raw.append(row)
+
+    # Lightweight 0-credit direct meta check on top 6 candidates to recover true creation_time + og:image!
+    if dedup_raw:
+        meta_targets = dedup_raw[:6]
+        metas = await asyncio.gather(*(enrich_fb_visual_meta(rw["url"], sem_get) for rw in meta_targets), return_exceptions=True)
+        for rw, mt in zip(meta_targets, metas):
+            if isinstance(mt, dict):
+                if mt.get("image_url") and not rw.get("image_url"):
+                    rw["image_url"] = mt["image_url"]
+                if mt.get("desc") and len(mt["desc"]) > len(rw["text"]) + 25:
+                    rw["text"] = mt["desc"][:1600]
+                if mt.get("post_ts") is not None:
+                    # Trust real FB HTML creation_time if missing or older than search engine index date
+                    if rw["post_ts"] is None or (float(rw["post_ts"]) - float(mt["post_ts"])) > 6 * 3600:
+                        rw["post_ts"] = float(mt["post_ts"])
+                        rw["date_only"] = bool(mt.get("date_only", False))
+
+    now_chk = time.time()
+    items: List[Dict[str, Any]] = []
+    dropped_old = 0
+    for row in dedup_raw:
+        pts = row.get("post_ts")
+        if max_age is not None:
+            # Strict window check: drop posts with NO verified date OR older than requested window!
+            if pts is None or (now_chk - float(pts)) > max_age:
+                dropped_old += 1
+                continue
+        u_key = row["url"].split("?")[0].lower()
         pid = hashlib.md5(u_key.encode("utf-8")).hexdigest()[:16]
         if build_item_fn:
             it = build_item_fn(
@@ -689,12 +1037,15 @@ async def search_fb_via_crawler(
                 author=row["author"],
                 text=row["text"],
                 url=row["url"],
-                ts=time.time(),
+                ts=pts,  # Real timestamp ONLY (or None in 'any' window -> ts_approx=True, NEVER fake '2s ago'!)
                 likes=0,
                 retweets=0,
             )
             it["fb_kind"] = "crawler"
             it["crawler_engine"] = row["engine"]
+            it["date_only"] = bool(row.get("date_only", False))
+            if row.get("image_url"):
+                it["image_url"] = row["image_url"]
             if "/groups/" in u_key:
                 it["fb_sub"] = "group"
             elif any(x in u_key for x in ("/reel/", "/watch", "/videos/")):
@@ -707,6 +1058,8 @@ async def search_fb_via_crawler(
         if len(items) >= max_items:
             break
 
+    CRAWL_STATS["fb_crawler_dropped_old"] += dropped_old
+
     # Auto-expand top 2 truncated FB posts via Crawl4AI / ScrapingAnt / Direct Meta
     if items and build_item_fn:
         try:
@@ -718,16 +1071,17 @@ async def search_fb_via_crawler(
             pass
 
     if items:
+        items.sort(key=lambda x: float(x.get("ts", 0) if isinstance(x, dict) else 0), reverse=True)
         CRAWL_STATS["fb_crawler_ok"] += 1
         CRAWL_STATS["fb_crawler_items"] += len(items)
         _CRAWL_CACHE[cache_k] = {"ts": time.time(), "items": items, "text": "", "engine": "FB Fallback Crawler"}
-        _log_crawl("FB Fallback Crawler", "FB_FALLBACK", q_geo, True, f"Extracted {len(items)} FB posts")
+        _log_crawl("FB Fallback Crawler", f"FB_{win.upper()}", q_geo, True, f"{len(items)} verified FB posts ({dropped_old} stale dropped)")
         if health_ok_fn:
             health_ok_fn("FB Crawler Fallback", len(items))
         return items, ""
 
-    err_msg = "Crawler returned 0 FB posts for this query (check CRAWL4AI_API_KEY / SCRAPINGANT_API_KEY)"
-    _log_crawl("FB Fallback Crawler", "FB_FALLBACK", q_geo, False, "", err_msg)
+    err_msg = f"0 verified FB posts in {win} window ({dropped_old} old/undated filtered out)"
+    _log_crawl("FB Fallback Crawler", f"FB_{win.upper()}", q_geo, False, "", err_msg)
     if health_fail_fn:
         health_fail_fn("FB Crawler Fallback", err_msg)
     return [], err_msg
@@ -741,7 +1095,7 @@ async def expand_truncated_posts(
     enrich_fn: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> int:
     """
-    Automatically replaces truncated '...' snippets on FB/News items with full crawled post text.
+    Automatically replaces truncated '...' snippets on FB/News items with full crawled post text + photo.
     Bounded to max_expand items per call and backed by 2h URL cache to save credits.
     """
     candidates: List[Dict[str, Any]] = []
@@ -766,10 +1120,19 @@ async def expand_truncated_posts(
                 read_article_text(it["url"], sem_get, sem_post, allow_js=False, max_chars=1800),
                 timeout=9.0,
             )
+            changed = False
+            if cr.get("image_url") and not it.get("image_url"):
+                it["image_url"] = cr["image_url"]
+            if cr.get("post_ts") and it.get("ts_approx"):
+                it["ts"] = float(cr["post_ts"])
+                it["ts_approx"] = False
+                changed = True
             if cr.get("ok") and cr.get("text") and len(cr["text"]) > len(it.get("text") or "") + 35:
                 it["text"] = cr["text"]
                 it["_expanded"] = True
                 it["_expand_engine"] = cr.get("engine", "")
+                changed = True
+            if changed:
                 if enrich_fn:
                     enrich_fn(it)
                 CRAWL_STATS["posts_expanded"] += 1
