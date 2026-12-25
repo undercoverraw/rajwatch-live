@@ -1823,8 +1823,9 @@
       </div>
 
       <div id="intelYtBar" class="hidden flex flex-wrap items-center gap-2">
-        <input id="intelYtUrlIn" type="text" placeholder="Paste any YouTube video URL or 11-char ID (First India / Zee RJ / Rajasthan Tak)..." class="field flex-1 min-w-[220px]" />
-        <button onclick="fetchIntelYtTranscript()" class="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold">🎙 Extract Speech</button>
+        <input id="intelYtUrlIn" type="text" onkeydown="if(event.key==='Enter'){event.preventDefault();fetchIntelYtTranscript(false);}" placeholder="Paste any YouTube video URL or 11-char ID (First India / Zee RJ / Rajasthan Tak)..." class="field flex-1 min-w-[220px]" />
+        <button onclick="fetchIntelYtTranscript(false)" class="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold">🎙 Extract Speech</button>
+        <button onclick="fetchIntelYtTranscript(true)" title="Force fresh extraction bypassing cache" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-200 text-xs font-bold">↻ Retry</button>
       </div>
 
       <div id="intelDrawerBody" class="flex-1 overflow-y-auto thin-scroll space-y-2.5 pr-1 text-xs"></div>
@@ -1970,28 +1971,48 @@
       }
     }
 
-    window.fetchIntelYtTranscript = async function() {
+    window.fetchIntelYtTranscript = async function(force) {
       const val = (document.getElementById("intelYtUrlIn").value || "").trim();
       if (!val || !_tok) return;
       const body = document.getElementById("intelDrawerBody");
       body.dataset.hasYt = "1";
-      body.innerHTML = '<div class="p-6 text-center text-sky-300 animate-pulse">🎙 Extracting YouTube speech captions...</div>';
+      body.innerHTML = '<div class="p-6 text-center text-sky-300 animate-pulse">🎙 Extracting YouTube speech (Captions → InnerTube → Gemini Native Speech AI)...</div>';
       try {
-        const r = await _origFetch("/api/youtube/transcript?video_id=" + encodeURIComponent(val), {
+        const r = await _origFetch("/api/youtube/transcript?video_id=" + encodeURIComponent(val) + "&force=" + (force ? "true" : "false"), {
           headers: { "x-session-token": _tok }
         });
         const d = await r.json();
         if (!d.ok) {
-          body.innerHTML = `<div class="p-4 rounded-xl bg-red-950/40 border border-red-500/40 text-red-200">⚠ ${_esc(d.error || "Transcript unavailable")}</div>`;
+          body.innerHTML = `<div class="p-4 rounded-xl bg-red-950/40 border border-red-500/40 text-red-200 space-y-2">
+            <div>⚠ ${_esc(d.error || "Transcript unavailable")}</div>
+            <button onclick="fetchIntelYtTranscript(true)" class="px-2.5 py-1 rounded-lg bg-red-600/40 hover:bg-red-600/60 border border-red-400/50 text-white text-[11px] font-bold">↻ Retry Extraction</button>
+          </div>`;
           return;
         }
+        const vidUrl = "https://www.youtube.com/watch?v=" + encodeURIComponent(d.video_id || "");
+        const segs = Array.isArray(d.segments) ? d.segments : [];
+        const segHtml = segs.length > 1
+          ? `<div class="space-y-1 max-h-96 overflow-y-auto thin-scroll p-2 rounded bg-slate-900/70">${segs.map(s => `
+              <div class="flex items-start gap-2 py-1 border-b border-slate-800/60 last:border-0">
+                <a href="${vidUrl}&t=${Number(s.start || 0)}s" target="_blank" rel="noopener noreferrer" class="px-1.5 py-0.5 rounded bg-sky-600/25 hover:bg-sky-600/45 border border-sky-400/40 text-sky-300 font-mono text-[10px] font-bold shrink-0">${_esc(s.t || "00:00")}</a>
+                <span class="text-slate-100 leading-relaxed">${_esc(s.text || "")}</span>
+              </div>`).join("")}</div>`
+          : `<div class="text-slate-100 leading-relaxed whitespace-pre-wrap max-h-96 overflow-y-auto thin-scroll p-2 rounded bg-slate-900/70">${_esc(d.text)}</div>`;
         body.innerHTML = `
           <div class="p-3 rounded-xl bg-slate-950/90 border border-emerald-500/40 space-y-2">
-            <div class="flex items-center justify-between text-[11px] text-emerald-300 font-bold">
-              <span>🎙 Video ID: ${_esc(d.video_id)} (${_esc(d.lang)}) · ${d.cached ? "Cached" : "Live"}</span>
-              <button onclick="navigator.clipboard.writeText(document.getElementById('ytTransFullTxt').innerText)" class="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px]">📋 Copy Full Text</button>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-300 font-bold">
+              <span class="flex flex-wrap items-center gap-1.5">
+                <span>🎙 Video ID: ${_esc(d.video_id)} (${_esc(d.lang || "hi/en")}) · ${d.cached ? "Cached" : "Live"}</span>
+                ${d.engine ? `<span class="px-2 py-0.5 rounded-full bg-violet-600/30 border border-violet-400/50 text-violet-200 text-[10px]">⚡ ${_esc(d.engine)}</span>` : ""}
+                ${typeof d.gemini_yt_cap === "number" ? `<span class="px-2 py-0.5 rounded-full bg-emerald-950/80 border border-emerald-500/45 text-emerald-200 text-[10px]">🛡 Gemini Cap: ${Number(d.gemini_yt_used || 0)}/${Number(d.gemini_yt_cap)}</span>` : ""}
+              </span>
+              <div class="flex items-center gap-1.5">
+                <a href="${vidUrl}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[10px]">Open YT ↗</a>
+                <button onclick="navigator.clipboard.writeText(document.getElementById('ytTransFullTxt').textContent)" class="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px]">📋 Copy Full Text</button>
+              </div>
             </div>
-            <div id="ytTransFullTxt" class="text-slate-100 leading-relaxed whitespace-pre-wrap max-h-96 overflow-y-auto thin-scroll p-2 rounded bg-slate-900/70">${_esc(d.text)}</div>
+            ${segHtml}
+            <pre id="ytTransFullTxt" class="hidden">${_esc(d.text)}</pre>
           </div>`;
       } catch (e) {
         body.innerHTML = `<div class="p-4 text-red-300">Error: ${_esc(e.message)}</div>`;

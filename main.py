@@ -5122,26 +5122,135 @@ async def get_extra(force: bool):
     return await swr("extra", 600, factory, force=force, min_gap=60)
 
 
+def _extract_yt_channel_videos_html(html_text: str, channel_name: str, max_items: int = 15, max_age_s: float = 4 * 86400) -> List[Dict[str, Any]]:
+    """Extracts recent videos directly from a YouTube channel /videos page (ytInitialData) when videos.xml returns 503."""
+    m = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", html_text or "", re.S)
+    if not m:
+        m = re.search(r'ytInitialData"\s*\]\s*=\s*(\{.*?\});', html_text or "", re.S)
+    if not m:
+        return []
+    try:
+        data = _json_loads(m.group(1))
+    except Exception:
+        return []
+
+    now_ts = time.time()
+    out: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+
+    def _walk(node: Any):
+        if len(out) >= max_items:
+            return
+        if isinstance(node, dict):
+            vr = node.get("videoRenderer") or node.get("gridVideoRenderer")
+            if isinstance(vr, dict):
+                vid = str(vr.get("videoId") or "").strip()
+                if len(vid) == 11 and vid not in seen and not vr.get("upcomingEventData"):
+                    title = clean_text(_yt_text(vr.get("title")))
+                    if title:
+                        pub_txt = _yt_text(vr.get("publishedTimeText"))
+                        ts_val = _parse_relative_date(pub_txt) if pub_txt else None
+                        if ts_val is None:
+                            a11y_lbl = (((vr.get("title") or {}).get("accessibility") or {}).get("accessibilityData") or {}).get("label") or ""
+                            ts_val = _yt_parse_a11y_date(str(a11y_lbl), channel_name)
+                        is_live = _yt_is_live_renderer(vr)
+                        if ts_val is None and is_live:
+                            ts_val = now_ts
+                        if ts_val is not None and (now_ts - ts_val) <= max_age_s:
+                            seen.add(vid)
+                            it = build_item(
+                                id_=f"yt_{vid}", source="YOUTUBE", author=channel_name,
+                                text=title[:400], url=f"https://www.youtube.com/watch?v={vid}",
+                                ts=ts_val, video_id=vid,
+                            )
+                            if is_live:
+                                it["is_live"] = True
+                            out.append(it)
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    _walk(v)
+        elif isinstance(node, list):
+            for x in node:
+                if isinstance(x, (dict, list)):
+                    _walk(x)
+
+    _walk(data)
+    out.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    return out
+
+
 async def get_youtube(force: bool):
     async def factory():
         prev = (CACHE.get("yt") or {}).get("val", [])
+
         async def one(name, cid):
+            last_err = None
+            max_age_s = max(RETENTION_DAYS, 3) * 86400
+
+            # Tier 1: Official YouTube Atom Feed (with YT consent headers)
             try:
-                r = await _sem_get(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", kind="yt", headers=HEADERS, timeout=8)
-                r.raise_for_status()
-                parsed = await asyncio.to_thread(feedparser.parse, r.content)
-                out = []
-                for e in parsed.entries[:15]:
-                    vid, link = str(e.get("yt_videoid", "") or ""), e.get("link", "")
-                    yt_ts = parse_timestamp(e.get("published") or e.get("updated"))
-                    if yt_ts is None or (time.time() - yt_ts) > (RETENTION_DAYS * 86400):
-                        continue
-                    out.append(build_item(id_=f"yt_{vid or hid(link)}", source="YOUTUBE", author=name, text=e.get("title", ""), url=link, ts=yt_ts, video_id=vid))
-                health_ok(f"YT {name}", len(out))
-                return out
+                r = await _sem_get(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", kind="yt", headers=YT_LIVE_HEADERS, timeout=8)
+                if r.status_code == 200 and r.content and b"<entry>" in r.content:
+                    parsed = await asyncio.to_thread(feedparser.parse, r.content)
+                    out = []
+                    for e in parsed.entries[:15]:
+                        vid, link = str(e.get("yt_videoid", "") or ""), e.get("link", "")
+                        yt_ts = parse_timestamp(e.get("published") or e.get("updated"))
+                        if yt_ts is None or (time.time() - yt_ts) > max_age_s:
+                            continue
+                        out.append(build_item(id_=f"yt_{vid or hid(link)}", source="YOUTUBE", author=name, text=e.get("title", ""), url=link, ts=yt_ts, video_id=vid))
+                    if out:
+                        health_ok(f"YT {name}", len(out))
+                        return out
+                else:
+                    last_err = f"RSS HTTP {r.status_code}"
             except Exception as e:
-                health_fail(f"YT {name}", e)
-                return [i for i in prev if i["author"] == name]
+                last_err = e
+
+            # Tier 2: Direct YouTube Channel /videos HTML parser (bypasses videos.xml 503 outages!)
+            try:
+                r2 = await _sem_get(f"https://www.youtube.com/channel/{cid}/videos?hl=en&gl=IN", kind="yt", headers=YT_LIVE_HEADERS, timeout=10)
+                if r2.status_code == 200 and r2.text:
+                    html_vids = _extract_yt_channel_videos_html(r2.text, name, max_items=15, max_age_s=max_age_s)
+                    if html_vids:
+                        health_ok(f"YT {name}", len(html_vids))
+                        return html_vids
+            except Exception as e2:
+                last_err = last_err or e2
+
+            # Tier 3: Zero-503 Bing News / YouTube Search fallback for the channel
+            try:
+                bing_vids = await _fetch_bing_news_rss(
+                    f'site:youtube.com "{name}" Rajasthan',
+                    lang="hi", source="YOUTUBE", author_override=name, limit=12,
+                )
+                if bing_vids:
+                    health_ok(f"YT {name}", len(bing_vids))
+                    return bing_vids
+            except Exception as e3:
+                last_err = last_err or e3
+
+            # Tier 4: YouTube Search page fallback for channel name (Today)
+            try:
+                u_srch = f"https://www.youtube.com/results?search_query={urllib.parse.quote(name + ' Rajasthan news')}&sp=EgIIAg%3D%3D&hl=en&gl=IN"
+                r4 = await _sem_get(u_srch, kind="yt", headers=YT_LIVE_HEADERS, timeout=9)
+                if r4.status_code == 200 and r4.text:
+                    ver_vids, _ = _extract_yt_search_videos(r4.text, max_items=10, max_age_s=max_age_s)
+                    for it in ver_vids:
+                        it["author"] = name
+                    if ver_vids:
+                        health_ok(f"YT {name}", len(ver_vids))
+                        return ver_vids
+            except Exception as e4:
+                last_err = last_err or e4
+
+            cached_c = [i for i in prev if i["author"] == name]
+            if cached_c:
+                health_ok(f"YT {name}", len(cached_c))
+                return cached_c
+            health_fail(f"YT {name}", last_err or "YouTube feed temporarily unavailable")
+            return []
+
         return [i for b in await asyncio.gather(*(one(n, c) for n, c in YOUTUBE_CHANNELS)) for i in b]
     return await swr("yt", 360, factory, force=force, min_gap=45)
 

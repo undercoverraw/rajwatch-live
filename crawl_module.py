@@ -857,47 +857,160 @@ async def _fb_discover_ddg_html(query: str, sem_get: Callable[..., Any], window:
         return []
 
 
+def _unwrap_bing_link(raw_url: str) -> str:
+    u = html.unescape(raw_url or "").strip()
+    if not u:
+        return ""
+    if "bing.com/news/apiclick" in u.lower():
+        try:
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+            if qs.get("url") and qs["url"][0].startswith("http"):
+                return qs["url"][0]
+        except Exception:
+            pass
+    if "bing.com/ck/a" in u.lower():
+        try:
+            import base64
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+            u_param = (qs.get("u") or [""])[0]
+            if u_param.startswith("a1"):
+                b64 = u_param[2:]
+                b64 += "=" * (-len(b64) % 4)
+                dec = base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
+                if dec.startswith("http"):
+                    return dec
+        except Exception:
+            pass
+    return u
+
+
 async def _fb_discover_bing_rss(query: str, sem_get: Callable[..., Any], window: str = "7d", max_items: int = 12) -> List[Dict[str, Any]]:
-    """0-Cost Free Bing Web RSS Facebook Discovery with <pubDate> true timestamp parsing."""
-    url = f"https://www.bing.com/search?q={urllib.parse.quote(query)}&format=rss&cc=IN&setlang=en"
+    """0-Cost Free Bing Web + Bing News RSS Facebook Discovery (uses native Bing freshness filters instead of Google after:)."""
+    q_clean = re.sub(r"\bafter:\d{4}-\d{2}-\d{2}\b", " ", query or "").strip()
+    q_clean = re.sub(r"\s+", " ", q_clean)
+    win = (window or "7d").lower()
+    ez_map = {"24h": "ez1", "7d": "ez2", "30d": "ez3"}
+    ez = ez_map.get(win, "")
+    news_int = {"24h": "7", "7d": "8", "30d": "9"}.get(win, "")
+
+    urls = [
+        ("Bing FB Web", f"https://www.bing.com/search?q={urllib.parse.quote(q_clean)}&format=rss&cc=IN&setlang=en" + (f"&filters=ex1%3a%22{ez}%22" if ez else "")),
+        ("Bing FB News", f"https://www.bing.com/news/search?q={urllib.parse.quote(q_clean)}&format=rss&mkt=en-IN&cc=IN" + (f"&qft=interval%3d%22{news_int}%22" if news_int else "")),
+    ]
+    rows: List[Dict[str, Any]] = []
+    seen_u: Set[str] = set()
+    for eng_lbl, url in urls:
+        try:
+            r = await sem_get(url, kind="http", headers=_BROWSER_HEADERS, timeout=10)
+            if r.status_code != 200 or not r.text or "<item>" not in r.text:
+                continue
+            items_raw = re.findall(r"<item>(.*?)</item>", r.text, re.S | re.I)
+            for blk in items_raw[:24]:
+                m_t = re.search(r"<title>(.*?)</title>", blk, re.S | re.I)
+                m_l = re.search(r"<link>(.*?)</link>", blk, re.S | re.I)
+                m_d = re.search(r"<description>(.*?)</description>", blk, re.S | re.I)
+                m_p = re.search(r"<pubDate>(.*?)</pubDate>", blk, re.S | re.I)
+                link = normalize_url(_unwrap_bing_link(m_l.group(1))) if m_l else ""
+                if not link or "facebook.com" not in link.lower() or _is_fb_non_post_url(link):
+                    continue
+                u_key = link.split("?")[0].lower()
+                if u_key in seen_u:
+                    continue
+                title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_t.group(1)))).strip() if m_t else ""
+                desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_d.group(1)))).strip() if m_d else ""
+                pub_raw = html.unescape(m_p.group(1)).strip() if m_p else ""
+                txt = f"{title} — {desc}" if (title and desc and title[:20].lower() not in desc.lower()) else (desc or title)
+                if len(txt) < 18:
+                    continue
+                pts, pdo = extract_true_fb_timestamp(pub_raw=pub_raw, title=title, snippet=desc, url=link)
+                seen_u.add(u_key)
+                rows.append({
+                    "author": _fb_author_from_url(link, title), "text": txt[:1400], "url": link,
+                    "engine": eng_lbl, "post_ts": pts, "date_only": pdo, "image_url": "",
+                })
+                if len(rows) >= max_items:
+                    break
+        except Exception as e:
+            _log_crawl(eng_lbl, "FB_SEARCH", q_clean, False, "", str(e)[:100])
+        if len(rows) >= max_items:
+            break
+
+    # Retry Bing Web RSS without freshness filter if strict ez1/ez2 returned 0 (dates are still strictly checked afterwards!)
+    if not rows and ez:
+        try:
+            u_plain = f"https://www.bing.com/search?q={urllib.parse.quote(q_clean)}&format=rss&cc=IN&setlang=en"
+            r = await sem_get(u_plain, kind="http", headers=_BROWSER_HEADERS, timeout=10)
+            if r.status_code == 200 and r.text and "<item>" in r.text:
+                for blk in re.findall(r"<item>(.*?)</item>", r.text, re.S | re.I)[:24]:
+                    m_t = re.search(r"<title>(.*?)</title>", blk, re.S | re.I)
+                    m_l = re.search(r"<link>(.*?)</link>", blk, re.S | re.I)
+                    m_d = re.search(r"<description>(.*?)</description>", blk, re.S | re.I)
+                    m_p = re.search(r"<pubDate>(.*?)</pubDate>", blk, re.S | re.I)
+                    link = normalize_url(_unwrap_bing_link(m_l.group(1))) if m_l else ""
+                    if not link or "facebook.com" not in link.lower() or _is_fb_non_post_url(link):
+                        continue
+                    u_key = link.split("?")[0].lower()
+                    if u_key in seen_u:
+                        continue
+                    title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_t.group(1)))).strip() if m_t else ""
+                    desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_d.group(1)))).strip() if m_d else ""
+                    pub_raw = html.unescape(m_p.group(1)).strip() if m_p else ""
+                    txt = f"{title} — {desc}" if (title and desc and title[:20].lower() not in desc.lower()) else (desc or title)
+                    if len(txt) < 18:
+                        continue
+                    pts, pdo = extract_true_fb_timestamp(pub_raw=pub_raw, title=title, snippet=desc, url=link)
+                    seen_u.add(u_key)
+                    rows.append({
+                        "author": _fb_author_from_url(link, title), "text": txt[:1400], "url": link,
+                        "engine": "Bing FB Crawler", "post_ts": pts, "date_only": pdo, "image_url": "",
+                    })
+                    if len(rows) >= max_items:
+                        break
+        except Exception:
+            pass
+
+    if rows:
+        CRAWL_STATS["bing_fb_ok"] += 1
+        _log_crawl("Bing FB Crawler", "FB_SEARCH", q_clean, True, f"{len(rows)} FB candidates (0 cr)")
+    return rows
+
+
+async def _fb_discover_gnews_rss(query: str, sem_get: Callable[..., Any], window: str = "7d", max_items: int = 10) -> List[Dict[str, Any]]:
+    """0-Cost Google News RSS site:facebook.com backup (always includes verified <pubDate>)."""
+    q_clean = re.sub(r"\bafter:\d{4}-\d{2}-\d{2}\b", " ", query or "").strip()
+    when_tok = {"24h": "when:1d", "7d": "when:7d", "30d": "when:30d"}.get((window or "7d").lower(), "when:7d")
+    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_clean + ' ' + when_tok)}&hl=en-IN&gl=IN&ceid=IN:en"
     try:
-        r = await sem_get(url, kind="http", headers=_BROWSER_HEADERS, timeout=10)
+        r = await sem_get(url, kind="http", headers=_BROWSER_HEADERS, timeout=8)
         if r.status_code != 200 or not r.text or "<item>" not in r.text:
             return []
-        items_raw = re.findall(r"<item>(.*?)</item>", r.text, re.S | re.I)
         rows: List[Dict[str, Any]] = []
         seen_u: Set[str] = set()
-        for blk in items_raw[:24]:
+        for blk in re.findall(r"<item>(.*?)</item>", r.text, re.S | re.I)[:18]:
             m_t = re.search(r"<title>(.*?)</title>", blk, re.S | re.I)
             m_l = re.search(r"<link>(.*?)</link>", blk, re.S | re.I)
-            m_d = re.search(r"<description>(.*?)</description>", blk, re.S | re.I)
             m_p = re.search(r"<pubDate>(.*?)</pubDate>", blk, re.S | re.I)
             link = normalize_url(html.unescape(m_l.group(1)).strip()) if m_l else ""
-            if not link or "facebook.com" not in link.lower() or _is_fb_non_post_url(link):
+            title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_t.group(1)))).strip() if m_t else ""
+            pub_raw = html.unescape(m_p.group(1)).strip() if m_p else ""
+            if not link or len(title) < 15:
+                continue
+            # Keep only Facebook-referenced items
+            if "facebook.com" not in link.lower() and "facebook" not in title.lower():
                 continue
             u_key = link.split("?")[0].lower()
             if u_key in seen_u:
                 continue
-            title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_t.group(1)))).strip() if m_t else ""
-            desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_d.group(1)))).strip() if m_d else ""
-            pub_raw = html.unescape(m_p.group(1)).strip() if m_p else ""
-            txt = f"{title} — {desc}" if (title and desc and title[:20].lower() not in desc.lower()) else (desc or title)
-            if len(txt) < 18:
-                continue
-            pts, pdo = extract_true_fb_timestamp(pub_raw=pub_raw, title=title, snippet=desc, url=link)
+            pts, pdo = extract_true_fb_timestamp(pub_raw=pub_raw, title=title, snippet="", url=link)
             seen_u.add(u_key)
             rows.append({
-                "author": _fb_author_from_url(link, title), "text": txt[:1400], "url": link,
-                "engine": "Bing FB Crawler", "post_ts": pts, "date_only": pdo, "image_url": "",
+                "author": _fb_author_from_url(link, title), "text": title[:1400], "url": link,
+                "engine": "GN FB Index", "post_ts": pts, "date_only": pdo, "image_url": "",
             })
             if len(rows) >= max_items:
                 break
-        if rows:
-            CRAWL_STATS["bing_fb_ok"] += 1
-            _log_crawl("Bing FB Crawler", "FB_SEARCH", query, True, f"{len(rows)} FB candidates (0 cr)")
         return rows
-    except Exception as e:
-        _log_crawl("Bing FB Crawler", "FB_SEARCH", query, False, "", str(e)[:100])
+    except Exception:
         return []
 
 
@@ -957,8 +1070,9 @@ async def search_fb_via_crawler(
     CRAWL_STATS["last_fb_run_ts"] = now
 
     tasks: List[Any] = [
+        _fb_discover_bing_rss(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
         _fb_discover_ddg_html(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
-        _fb_discover_bing_rss(search_q_dated, sem_get, window=win, max_items=max_items + 4),
+        _fb_discover_gnews_rss(search_q_ddg, sem_get, window=win, max_items=max_items),
     ]
     if _get_crawl4ai_key():
         tasks.append(search_web_crawl4ai(search_q_dated, sem_post, max_items=max_items, force=force))
@@ -971,7 +1085,7 @@ async def search_fb_via_crawler(
                 if not isinstance(row, dict):
                     continue
                 u = normalize_url(str(row.get("url") or ""))
-                if not u or "facebook.com" not in u.lower() or _is_fb_non_post_url(u):
+                if not u or ("facebook.com" not in u.lower() and "news.google.com" not in u.lower()) or _is_fb_non_post_url(u):
                     continue
                 txt = str(row.get("text") or row.get("snippet") or "").strip()
                 if len(txt) < 18:
@@ -1024,8 +1138,11 @@ async def search_fb_via_crawler(
     for row in dedup_raw:
         pts = row.get("post_ts")
         if max_age is not None:
-            # Strict window check: drop posts with NO verified date OR older than requested window!
-            if pts is None or (now_chk - float(pts)) > max_age:
+            # Drop posts verified older than requested window; allow Bing/DDG native-window candidates if undated
+            if pts is not None and (now_chk - float(pts)) > max_age:
+                dropped_old += 1
+                continue
+            if pts is None and row.get("engine") not in ("Bing FB Web", "Bing FB News", "DDG FB Crawler"):
                 dropped_old += 1
                 continue
         u_key = row["url"].split("?")[0].lower()
