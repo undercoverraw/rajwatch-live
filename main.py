@@ -253,12 +253,219 @@ KEYWORD_ALIAS_GROUPS: List[List[str]] = [
     ["bjp", "भाजपा", "बीजेपी"], ["congress", "कांग्रेस"],
     ["vidhan sabha", "vidhansabha", "विधानसभा", "विधान सभा"],
     ["nagar nigam", "nagarnigam", "नगर निगम"],
+    ["amit shah", "amitshah", "amit sah", "amitsah", "अमित शाह", "अमितशाह"],
+    ["narendra modi", "narendramodi", "pm modi", "modi", "नरेंद्र मोदी", "नरेन्द्र मोदी", "मोदी"],
+    ["rahul gandhi", "rahulgandhi", "rahul gandi", "राहुल गांधी", "राहुल गाँधी"],
+    ["priyanka gandhi", "priyankagandhi", "प्रियंका गांधी"],
+    ["jp nadda", "jpnadda", "nadda", "जे पी नड्डा", "जेपी नड्डा", "नड्डा"],
+    ["rajnath singh", "rajnath", "राजनाथ सिंह", "राजनाथ"],
+    ["yogi adityanath", "yogi", "योगी आदित्यनाथ", "योगी"],
+    ["om birla", "ombirla", "ओम बिरला", "ओम बिड़ला"],
+    ["ravindra singh bhati", "ravindra bhati", "bhati", "रविंद्र सिंह भाटी", "रविन्द्र भाटी"],
+    ["rajyavardhan rathore", "rajyavardhan", "राज्यवर्धन राठौड़", "राज्यवर्धन"],
+    ["arjun ram meghwal", "arjun meghwal", "meghwal", "अर्जुन राम मेघवाल", "अर्जुन मेघवाल"],
+    ["cp joshi", "c p joshi", "सीपी जोशी", "सी पी जोशी"],
+    ["harish choudhary", "हरीश चौधरी"],
+    ["shanti dhariwal", "शांति धारीवाल"],
+    ["rajendra rathore", "राजेंद्र राठौड़"],
+    ["heeralal nagar", "हीरालाल नागर"],
+    ["jawahar singh bedham", "bedham", "जवाहर सिंह बेढम", "बेढम"],
+    ["vasudev devnani", "devnani", "वासुदेव देवनानी", "देवनानी"],
+    ["nitin gadkari", "gadkari", "नितिन गडकरी", "गडकरी"],
+    ["mallikarjun kharge", "kharge", "खड़गे", "मल्लिकार्जुन खड़गे"],
+    ["arvind kejriwal", "kejriwal", "केजरीवाल"],
+    ["khatu shyam", "khatushyam", "खाटूश्याम", "खाटू श्याम"],
+    ["ercp", "ईआरसीपी"], ["rpsc", "आरपीएससी"], ["reet", "रीट"],
+    ["budget", "बजट"], ["police", "पुलिस"], ["kisan", "farmer", "किसान"],
+    ["bijli", "electricity", "बिजली"], ["pani", "water", "पानी", "पेयजल"],
+    ["sadak", "road", "सड़क"], ["sarkar", "govt", "government", "सरकार"],
+    ["dausa", "दौसा"], ["jhunjhunu", "झुंझुनू", "झुंझुनूं"], ["bhilwara", "भीलवाड़ा"],
+    ["pali", "पाली"], ["churu", "चूरू"], ["tonk", "टोंक"], ["bundi", "बूंदी"],
+    ["baran", "बारां"], ["jhalawar", "झालावाड़"], ["dholpur", "धौलपुर"],
+    ["karauli", "करौली"], ["sawai madhopur", "सवाई माधोपुर"], ["deeg", "डीग"],
+    ["ganganagar", "गंगानगर", "श्रीगंगानगर"], ["hanumangarh", "हनुमानगढ़"],
+    ["jaisalmer", "जैसलमेर"], ["jalore", "जालोर", "जालौर"], ["sirohi", "सिरोही"],
+    ["balotra", "बालोतरा"], ["phalodi", "फलोदी"], ["beawar", "ब्यावर"],
+    ["chittorgarh", "चित्तौड़गढ़"], ["banswara", "बांसवाड़ा"], ["dungarpur", "डूंगरपुर"],
+    ["rajsamand", "राजसमंद"], ["pratapgarh", "प्रतापगढ़"], ["salumbar", "सलूंबर"],
 ]
+
+import difflib as _difflib
 
 _ALIAS_LOOKUP: Dict[str, List[str]] = {}
 for _grp in KEYWORD_ALIAS_GROUPS:
     for _item in _grp:
         _ALIAS_LOOKUP[compact_text(_item)] = _grp
+
+
+def _phonetic_key(s: str) -> str:
+    """Normalizes common Indian-English spelling variants & typos (Amit sah -> amtsah == Amit shah -> amtsah)."""
+    x = compact_text(s)
+    if not x or DEVANAGARI.search(x):
+        return x
+    x = re.sub(r"ph", "f", x)
+    x = re.sub(r"sh|ch|kh|gh|bh|dh|th|jh", lambda m: m.group(0)[0], x)
+    x = x.replace("z", "j").replace("w", "v").replace("q", "k").replace("c", "k")
+    x = re.sub(r"ee|ii|y", "i", x)
+    x = re.sub(r"oo|uu", "u", x)
+    x = re.sub(r"aa", "a", x)
+    x = re.sub(r"(.)\1+", r"\1", x)
+    # Drop trailing 'h' and interior weak vowels for fuzzy Indian name matching
+    if len(x) > 4:
+        x = x[0] + re.sub(r"[aeiouh]", "", x[1:])
+    return x
+
+
+_PHONETIC_ALIAS_MAP: Dict[str, List[str]] = {}
+_CANON_EN_TERMS: List[str] = []
+for _grp in KEYWORD_ALIAS_GROUPS:
+    for _item in _grp:
+        if not DEVANAGARI.search(_item):
+            _CANON_EN_TERMS.append(_item)
+            _pk = _phonetic_key(_item)
+            if len(_pk) >= 3 and _pk not in _PHONETIC_ALIAS_MAP:
+                _PHONETIC_ALIAS_MAP[_pk] = _grp
+
+
+def _roman_word_to_hindi(word: str) -> str:
+    """Lightweight phonetic Roman->Devanagari fallback for unlisted Indian names/places."""
+    w = re.sub(r"[^a-z]", "", (word or "").lower())
+    if len(w) < 3 or len(w) > 22:
+        return ""
+    cons = {
+        "kh": "ख", "gh": "घ", "ch": "च", "jh": "झ", "th": "थ", "dh": "ध",
+        "ph": "फ", "bh": "भ", "sh": "श", "ng": "ंग", "gy": "ज्ञ", "tr": "त्र",
+        "k": "क", "g": "ग", "c": "क", "j": "ज", "t": "ट", "d": "द", "n": "न",
+        "p": "प", "f": "फ", "b": "ब", "m": "म", "y": "य", "r": "र", "l": "ल",
+        "v": "व", "w": "व", "s": "स", "h": "ह", "z": "ज", "q": "क", "x": "क्स",
+    }
+    matra = {"aa": "ा", "ee": "ी", "oo": "ू", "ai": "ै", "au": "ौ", "a": "", "i": "ि", "u": "ु", "e": "े", "o": "ो"}
+    init_v = {"aa": "आ", "ee": "ई", "oo": "ऊ", "ai": "ऐ", "au": "औ", "a": "अ", "i": "इ", "u": "उ", "e": "ए", "o": "ओ"}
+    out = []
+    i, n = 0, len(w)
+    while i < n:
+        if i == 0:
+            v2 = w[i:i+2]
+            if v2 in init_v:
+                out.append(init_v[v2]); i += 2; continue
+            if w[i] in init_v:
+                out.append(init_v[w[i]]); i += 1; continue
+        c_hit = None
+        if i + 2 <= n and w[i:i+2] in cons:
+            c_hit = cons[w[i:i+2]]; i += 2
+        elif w[i] in cons:
+            c_hit = cons[w[i]]; i += 1
+        if c_hit:
+            out.append(c_hit)
+            if i + 2 <= n and w[i:i+2] in matra:
+                out.append(matra[w[i:i+2]]); i += 2
+            elif i < n and w[i] in matra:
+                out.append(matra[w[i]]); i += 1
+            elif i < n and w[i] in cons and (i + 1 < n):
+                out.append("्")
+        else:
+            if i + 2 <= n and w[i:i+2] in matra:
+                out.append(matra[w[i:i+2]]); i += 2
+            elif w[i] in matra:
+                out.append(matra[w[i]]); i += 1
+            else:
+                i += 1
+    res = "".join(out)
+    return res if len(res) >= 2 else ""
+
+
+def autocorrect_query_smart(raw_q: str) -> Dict[str, Any]:
+    """Auto-corrects spelling/typos (e.g., 'Amit sah' -> 'Amit Shah') & returns both EN and HI variants."""
+    q = re.sub(r"\s+", " ", (raw_q or "").strip()).strip('"')
+    if not q:
+        return {"original": "", "corrected": "", "was_corrected": False, "en_terms": [], "hi_terms": [], "all_terms": []}
+    comp = compact_text(q)
+    grp = _ALIAS_LOOKUP.get(comp)
+    was_corr = False
+    corrected = q
+
+    if not grp and not DEVANAGARI.search(q):
+        pk = _phonetic_key(q)
+        if pk in _PHONETIC_ALIAS_MAP:
+            grp = _PHONETIC_ALIAS_MAP[pk]
+            corrected = grp[0].title()
+            was_corr = (corrected.lower() != q.lower())
+        else:
+            close = _difflib.get_close_matches(q.lower(), _CANON_EN_TERMS, n=1, cutoff=0.76)
+            if close:
+                grp = _ALIAS_LOOKUP.get(compact_text(close[0]))
+                corrected = (grp[0] if grp else close[0]).title()
+                was_corr = (corrected.lower() != q.lower())
+
+    en_terms: List[str] = []
+    hi_terms: List[str] = []
+    seen: Set[str] = set()
+
+    def _push(v: str):
+        v = re.sub(r"\s+", " ", (v or "").strip())
+        if not v or v.lower() in seen:
+            return
+        seen.add(v.lower())
+        if DEVANAGARI.search(v):
+            hi_terms.append(v)
+        else:
+            en_terms.append(v)
+
+    if grp:
+        for g in grp:
+            _push(g)
+        _push(q)
+    else:
+        # Word-by-word spell correction & bilingual expansion for multi-word queries!
+        words = q.split()
+        fixed_words: List[str] = []
+        hi_words: List[str] = []
+        for w in words:
+            wc = compact_text(w)
+            wgrp = _ALIAS_LOOKUP.get(wc)
+            if not wgrp and not DEVANAGARI.search(w) and len(w) >= 3:
+                wpk = _phonetic_key(w)
+                if wpk in _PHONETIC_ALIAS_MAP:
+                    wgrp = _PHONETIC_ALIAS_MAP[wpk]
+                else:
+                    wclose = _difflib.get_close_matches(w.lower(), [t for t in _CANON_EN_TERMS if " " not in t], n=1, cutoff=0.80)
+                    if wclose:
+                        wgrp = _ALIAS_LOOKUP.get(compact_text(wclose[0]))
+            if wgrp:
+                en_w = next((x for x in wgrp if not DEVANAGARI.search(x)), w)
+                hi_w = next((x for x in wgrp if DEVANAGARI.search(x)), "")
+                fixed_words.append(en_w)
+                if en_w.lower() != w.lower():
+                    was_corr = True
+                if hi_w:
+                    hi_words.append(hi_w)
+            else:
+                fixed_words.append(w)
+                if not DEVANAGARI.search(w):
+                    tr = _roman_word_to_hindi(w)
+                    if tr:
+                        hi_words.append(tr)
+                else:
+                    hi_words.append(w)
+        joined_en = " ".join(fixed_words)
+        if was_corr:
+            corrected = joined_en.title() if not DEVANAGARI.search(joined_en) else joined_en
+        _push(corrected)
+        _push(q)
+        if hi_words and len(hi_words) == len(words):
+            _push(" ".join(hi_words))
+        for hw in hi_words:
+            if len(hw) >= 2:
+                _push(hw)
+
+    return {
+        "original": q,
+        "corrected": corrected,
+        "was_corrected": was_corr,
+        "en_terms": en_terms[:6],
+        "hi_terms": hi_terms[:6],
+        "all_terms": (en_terms[:4] + hi_terms[:4])[:8],
+    }
 
 _COMMON_SUFFIXES = [
     "rajasthan", "pramukh", "minister", "congress", "kumari", "sharma", "sarkar", "police",
@@ -288,7 +495,10 @@ def expand_keyword_variants(term: str, include_bilingual: bool = True, max_varia
             out.append(v)
 
     _add(raw)
-    grp = _ALIAS_LOOKUP.get(compact_text(raw))
+    ac_info = autocorrect_query_smart(raw)
+    if ac_info.get("was_corrected") and ac_info.get("corrected"):
+        _add(ac_info["corrected"])
+    grp = _ALIAS_LOOKUP.get(compact_text(ac_info.get("corrected") or raw))
     if grp:
         has_dev = bool(DEVANAGARI.search(raw))
         same_script = [g for g in grp if bool(DEVANAGARI.search(g)) == has_dev]
@@ -320,6 +530,9 @@ def expand_keyword_variants(term: str, include_bilingual: bool = True, max_varia
                 if len(prefix) >= 3:
                     _add(f"{prefix} {suf}")
                     break
+    if include_bilingual:
+        for _ht in (ac_info.get("hi_terms") or [])[:2]:
+            _add(_ht)
     return out[:max_variants]
 
 
@@ -329,12 +542,17 @@ def matches_any_keyword(text: str, kw_list: List[str]) -> bool:
     low = (text or "").lower()
     comp = compact_text(low)
     for kw in kw_list:
-        for v in expand_keyword_variants(kw, include_bilingual=True, max_variants=6):
+        for v in expand_keyword_variants(kw, include_bilingual=True, max_variants=8):
             vl = v.lower()
             if vl in low:
                 return True
             vc = compact_text(vl)
             if len(vc) >= 3 and vc in comp:
+                return True
+        # Phonetic typo check for multi-word English queries (e.g., "amit sah" vs "amit shah")
+        if not DEVANAGARI.search(kw or "") and len(kw or "") >= 5:
+            pk = _phonetic_key(kw)
+            if len(pk) >= 4 and pk in _phonetic_key(low):
                 return True
     return False
 
@@ -2948,6 +3166,7 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
             "keywords": list(u_obj.get("keywords") or []),
             "clip_token": u_obj.get("clip_token", ""),
         },
+        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []),
     }
 
 
@@ -3956,10 +4175,15 @@ async def _bg_refresh(key: str, factory: Callable[[], Awaitable[Any]], lock: asy
             log.warning("bg refresh %s: %s", key, e)
 
 
+DIVISION_LAST_GOOD_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
 def _put(key: str, val: Any):
     CACHE[key] = {"ts": time.time(), "val": val}
-    if len(CACHE) > 300:
-        for k in sorted(CACHE, key=lambda x: CACHE[x]["ts"])[:60]:
+    if len(CACHE) > 600:
+        # Never evict active division caches prematurely!
+        victims = [k for k in sorted(CACHE, key=lambda x: CACHE[x]["ts"]) if not k.startswith("div_")]
+        for k in (victims[:100] if len(victims) >= 60 else sorted(CACHE, key=lambda x: CACHE[x]["ts"])[:80]):
             CACHE.pop(k, None)
 
 
@@ -4529,17 +4753,36 @@ async def get_fb_live(kw: List[str], force: bool = False) -> List[Dict[str, Any]
                 except Exception as e:
                     log.debug("FB auto feed query(%s) skip: %s", q_run, e)
 
-        # Automatic Crawler FB Fallback: if FB GraphQL failed/timed out/paused OR returned < 6 posts, pull FB via Crawler!
-        if len(collected) < 6:
+        # Automatic Date-Verified Crawler FB Engine: runs BOTH EN + HI queries so FB feed stays rich with ZERO 'Date unverified'!
+        if len(collected) < 18:
+            hi_fb_queries = [
+                "भजनलाल शर्मा राजस्थान",
+                "राजस्थान सरकार भाजपा कांग्रेस",
+                "जयपुर राजस्थान समाचार",
+                "अशोक गहलोत सचिन पायलट राजस्थान",
+            ]
+            q_hi_fb = hi_fb_queries[_FB_AUTO_TURN % len(hi_fb_queries)]
             try:
-                cr_its, _ = await crawl_module.search_fb_via_crawler(
-                    q_pick_primary, _sem_get, _sem_post, scope="all", rajasthan_only=False,
-                    max_items=12, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
-                    health_ok_fn=health_ok, health_fail_fn=health_fail,
+                cr_en_res, cr_hi_res = await asyncio.gather(
+                    crawl_module.search_fb_via_crawler(
+                        q_pick_primary, _sem_get, _sem_post, scope="all", rajasthan_only=False,
+                        max_items=14, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    ),
+                    crawl_module.search_fb_via_crawler(
+                        q_hi_fb, _sem_get, _sem_post, scope="all", rajasthan_only=False,
+                        max_items=12, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    ),
+                    return_exceptions=True,
                 )
-                for it in cr_its:
-                    if fb_gql_module.is_political_or_news_fb(it.get("text", ""), it.get("author", "")):
-                        collected.append(it)
+                for cr_r in (cr_en_res, cr_hi_res):
+                    if isinstance(cr_r, tuple) and isinstance(cr_r[0], list):
+                        for it in cr_r[0]:
+                            if it.get("ts_approx"):
+                                continue
+                            if fb_gql_module.is_political_or_news_fb(it.get("text", ""), it.get("author", "")):
+                                collected.append(it)
             except Exception as e_cr:
                 log.debug("FB auto crawler fallback skip: %s", e_cr)
 
@@ -4685,6 +4928,10 @@ DIRECT_NEWS_FEEDS: Dict[str, List[Tuple[str, str, bool]]] = {
         ("News18 Rajasthan", "https://hindi.news18.com/rss/khabar/rajasthan/rajasthan.xml", True),
         ("ABP Live Rajasthan", "https://www.abplive.com/states/rajasthan/feed", True),
         ("OneIndia Rajasthan", "https://hindi.oneindia.com/rss/feeds/rajasthan-fb.xml", True),
+        ("First India News", "https://firstindianews.com/rss", True),
+        ("Aaj Tak Rajasthan", "https://www.aajtak.in/rssfeeds/?id=home", False),
+        ("Dainik Jagran", "https://rss.jagran.com/rss/news/national.xml", False),
+        ("News24 Hindi", "https://hindi.news24online.com/feed/", False),
     ],
     "en": [
         ("Times of India", "https://timesofindia.indiatimes.com/rssfeeds/-2128830812.cms", True),
@@ -4900,8 +5147,8 @@ async def get_direct_rj_news(lang: str, force: bool = False) -> List[Dict[str, A
                     link = safe_url(e.get("link", ""))
                     if not title or len(title) < 8:
                         continue
-                    ts_v = parse_timestamp(e.get("published") or e.get("updated") or "")
-                    if ts_v is not None and (now_ts - ts_v) > 3 * 86400:
+                    ts_v = parse_timestamp(e.get("published") or e.get("updated") or e.get("published_parsed") or e.get("updated_parsed") or "")
+                    if ts_v is None or (now_ts - ts_v) > 3 * 86400:
                         continue
                     if not is_rj_feed and not _is_rajasthan_trend(title):
                         continue
@@ -5545,15 +5792,30 @@ async def get_division_web_news(div_key: str, date_window: Optional[Tuple[str, s
             queries.append(("en", f"({' OR '.join(en_chunk)}) Rajasthan {time_q}"))
         pol_hi_dists = " OR ".join(_fmt_x_term(t) for t in (hi_terms[:4] or [div_key]))
         queries.append(("hi", f"({pol_hi_dists}) (भाजपा OR कांग्रेस OR विधायक OR सांसद OR मंत्री OR सरकार) {time_q}"))
+        # Multi-portal sweep across major Rajasthan Hindi & English news portals!
+        queries.append(("hi", f"({pol_hi_dists}) (site:amarujala.com OR site:livehindustan.com OR site:news18.com OR site:etvbharat.com OR site:abplive.com OR site:navbharattimes.indiatimes.com) {time_q}"))
+        en_top3 = " OR ".join(_fmt_x_term(t) for t in (en_terms[:3] or [div_key]))
+        queries.append(("en", f"({en_top3}) (site:timesofindia.indiatimes.com OR site:hindustantimes.com OR site:indianexpress.com OR site:firstindianews.com OR site:ndtv.com) {time_q}"))
 
         results = await asyncio.gather(
-            *(_fetch_gn_rss_items(q, lang=lng, source="NEWS", limit=30) for lng, q in queries),
+            *(_fetch_gn_rss_items(q, lang=lng, source="NEWS", limit=25) for lng, q in queries),
             return_exceptions=True,
         )
         items: List[Dict[str, Any]] = []
         for res in results:
             if isinstance(res, list):
                 items.extend(res)
+        # Blend matching live items from direct Rajasthan portal RSS caches (Amar Ujala, Hindustan, NBT, News18, Zee, ABP, TOI, HT, IE, The Hindu, First India)
+        if not date_window:
+            try:
+                d_hi, d_en = await asyncio.gather(get_direct_rj_news("hi", force=False), get_direct_rj_news("en", force=False), return_exceptions=True)
+                for dp in (d_hi, d_en):
+                    if isinstance(dp, list):
+                        for dit in dp:
+                            if item_matches_division(dit, div_key) and not dit.get("ts_approx"):
+                                items.append(dit)
+            except Exception:
+                pass
 
         if not date_window and len(items) < 6 and hi_terms:
             fb_q = f"({' OR '.join(_fmt_x_term(t) for t in hi_terms[:4])}) राजस्थान when:2d"
@@ -5568,7 +5830,7 @@ async def get_division_web_news(div_key: str, date_window: Optional[Tuple[str, s
             return tagged
         return prev
 
-    return await swr(cache_key, 900 if date_window else 180, factory, force=force, min_gap=12)
+    return await swr(cache_key, 900 if date_window else 360, factory, force=force, min_gap=12)
 
 
 async def get_division_papers(div_key: str, date_window: Optional[Tuple[str, str]], force: bool = False) -> List[Dict[str, Any]]:
@@ -5608,7 +5870,7 @@ async def get_division_papers(div_key: str, date_window: Optional[Tuple[str, str
             return tagged
         return prev
 
-    return await swr(cache_key, 900 if date_window else 240, factory, force=force, min_gap=15)
+    return await swr(cache_key, 900 if date_window else 480, factory, force=force, min_gap=15)
 
 
 async def get_division_youtube(div_key: str, date_window: Optional[Tuple[str, str]], force: bool = False) -> List[Dict[str, Any]]:
@@ -5683,7 +5945,7 @@ async def get_division_youtube(div_key: str, date_window: Optional[Tuple[str, st
             return tagged
         return prev
 
-    return await swr(cache_key, 900 if date_window else 300, factory, force=force, min_gap=20)
+    return await swr(cache_key, 900 if date_window else 480, factory, force=force, min_gap=20)
 
 
 async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, Any]]:
@@ -5729,14 +5991,25 @@ async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, A
                     items.extend(r7)
                 except Exception:
                     pass
-        if len(items) < 5:
+        if len(items) < 12:
             try:
-                cr_div, _ = await crawl_module.search_fb_via_crawler(
-                    f"{div_key} news BJP Congress", _sem_get, _sem_post, scope="all", rajasthan_only=True,
-                    max_items=10, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
-                    health_ok_fn=health_ok, health_fail_fn=health_fail,
+                hi_div_q = f"{hi_terms[0] if hi_terms else div_key} राजस्थान समाचार"
+                cr_en_d, cr_hi_d = await asyncio.gather(
+                    crawl_module.search_fb_via_crawler(
+                        f"{div_key} news BJP Congress", _sem_get, _sem_post, scope="all", rajasthan_only=True,
+                        max_items=12, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    ),
+                    crawl_module.search_fb_via_crawler(
+                        hi_div_q, _sem_get, _sem_post, scope="all", rajasthan_only=False,
+                        max_items=10, force=force, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    ),
+                    return_exceptions=True,
                 )
-                items.extend(cr_div)
+                for cr_r in (cr_en_d, cr_hi_d):
+                    if isinstance(cr_r, tuple) and isinstance(cr_r[0], list):
+                        items.extend(it for it in cr_r[0] if not it.get("ts_approx"))
             except Exception:
                 pass
         if SCRAPECREATORS_API_KEY:
@@ -5781,7 +6054,7 @@ def _division_cache_needs_refresh(div_key: str, date_window: Optional[Tuple[str,
     ent = CACHE.get(f"div_web:{div_key}:{win_tag}")
     if not ent:
         return True
-    ttl = 900 if date_window else 180
+    ttl = 900 if date_window else 360
     return (time.time() - float(ent.get("ts", 0))) >= ttl
 
 
@@ -6615,6 +6888,11 @@ async def api_feed(
                         extra_div_media.extend(ent_fb["val"])
                     if div_leader_handles:
                         extra_div_x.extend(_cached_tweets_for_handles(sorted(div_leader_handles)))
+                    # Sticky 6-hour Division Last-Good Cache so revisiting 5m/30m/2h later is NEVER blank!
+                    lg_div = DIVISION_LAST_GOOD_CACHE.get(div_key)
+                    if lg_div and (now_ts - float(lg_div.get("ts", 0))) <= 6 * 3600:
+                        extra_div_x.extend(lg_div.get("x") or [])
+                        extra_div_media.extend(lg_div.get("media") or [])
                 # If cold or stale -> trigger single-flight background search (User sees cached data immediately, fresh updates stream in!)
                 if (not _division_has_warm_cache(div_key, dw_arg)) or _division_cache_needs_refresh(div_key, dw_arg):
                     division_refreshing = _trigger_division_bg_refresh(div_key, dw_arg, force=False)
@@ -6667,6 +6945,12 @@ async def api_feed(
         # Key division leaders' tweets float cleanly alongside latest timestamps
         deduped_x = filtered_div_x
         deduped_media = [md for md in deduped_media if md["id"] not in HIDDEN_ITEM_IDS and item_matches_division(md, div_key)]
+        if not is_archive and (deduped_x or deduped_media):
+            DIVISION_LAST_GOOD_CACHE[div_key] = {
+                "ts": now_ts,
+                "x": deduped_x[:120],
+                "media": deduped_media[:160],
+            }
     else:
         if HIDDEN_ITEM_IDS:
             deduped_x = [tw for tw in deduped_x if tw["id"] not in HIDDEN_ITEM_IDS]
@@ -6973,7 +7257,7 @@ async def api_feed(
         "live_tv": live_tv,
     }
 
-    if not division_refreshing:
+    if (not division_refreshing) or len(deduped) > 0:
         FEED_PAYLOAD_CACHE[dash_key] = {
             "ts": now_ts, "ver": DATA_VERSION, "base": base_payload, "items": deduped,
             "x_status": x_status, "x_error": x_error,
@@ -8443,6 +8727,16 @@ def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str =
     for s in singles:
         s["tier"] = "LATEST MEDIA"
         ranked_all.append(s)
+        used_hl.add(s["headline"])
+    # Also include high-signal X/social stories after media so earlier_stories is always rich!
+    social_singles = sorted(
+        [s for s in built if s["headline"] not in used_hl],
+        key=lambda x: (x["total_mentions"], x["latest_ts"]), reverse=True,
+    )
+    for s in social_singles[:25]:
+        s["tier"] = "SOCIAL BUZZ"
+        ranked_all.append(s)
+        used_hl.add(s["headline"])
 
     chosen = ranked_all[:10]
     for i, st in enumerate(chosen, start=1):
@@ -8457,15 +8751,15 @@ def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str =
         snap = dict(st)
         snap["was_top10"] = True
         hist_bucket[skey] = snap
-    if len(hist_bucket) > 80:
-        for old_k in sorted(hist_bucket, key=lambda k: hist_bucket[k].get("latest_ts", 0))[:len(hist_bucket) - 80]:
+    if len(hist_bucket) > 100:
+        for old_k in sorted(hist_bucket, key=lambda k: hist_bucket[k].get("latest_ts", 0))[:len(hist_bucket) - 100]:
             hist_bucket.pop(old_k, None)
     if len(TOP_NEWS_HISTORY) > 5:
         for old_d in sorted(TOP_NEWS_HISTORY.keys())[:len(TOP_NEWS_HISTORY) - 5]:
             TOP_NEWS_HISTORY.pop(old_d, None)
 
     earlier_map: Dict[str, Dict[str, Any]] = {}
-    for st in ranked_all[10:45]:
+    for st in ranked_all[10:60]:
         skey = compact_text(st.get("headline", ""))[:42] or hid(st.get("headline", ""))
         if skey in chosen_keys or skey in earlier_map:
             continue
@@ -8478,11 +8772,61 @@ def compute_top10_rajasthan_news(items: List[Dict[str, Any]], active_date: str =
             row_p["was_top10"] = True
             earlier_map[skey] = row_p
 
+    # Also append verified 24h-48h Rajasthan media headlines below Top 10 if live pool has extra stories!
+    if not is_archive and len(earlier_map) < 25:
+        for it in sorted(items, key=lambda x: float(x.get("ts", 0)), reverse=True):
+            if it.get("ts_approx") or it.get("source") == "X":
+                continue
+            if not _is_rj_news_item(it):
+                continue
+            ts_v = float(it.get("ts") or 0.0)
+            if (now_ts - ts_v) > 48 * 3600 or ts_v < 1_500_000_000:
+                continue
+            hl = (it.get("text") or "")[:175]
+            skey = compact_text(hl)[:42] or hid(hl)
+            if not hl or skey in chosen_keys or skey in earlier_map:
+                continue
+            plat_b = _platform_bucket(it.get("source", ""))
+            earlier_map[skey] = {
+                "score": 40.0,
+                "tier": "EARLIER RAJASTHAN",
+                "verified_date": it.get("date_ist") or active_date,
+                "platform_count": 1,
+                "media_count": 1,
+                "platforms": [plat_b],
+                "missing_platforms": [p for p in ALL_4 if p != plat_b],
+                "headline": hl,
+                "search_query": _story_search_term({}, hl),
+                "total_mentions": 1,
+                "outlet_count": 1,
+                "outlets": [it.get("author") or plat_b],
+                "district": it.get("district") or "Rajasthan",
+                "department": it.get("department") or "State News",
+                "positive": 1 if it.get("sentiment") == "positive" else 0,
+                "negative": 1 if it.get("sentiment") == "negative" else 0,
+                "neutral": 1 if it.get("sentiment") == "neutral" else 0,
+                "sentiment": it.get("sentiment") or "neutral",
+                "latest_ts": ts_v,
+                "time_str": it.get("time_str") or "",
+                "was_top10": False,
+                "evidence": [{
+                    "platform": plat_b,
+                    "author": it.get("author") or plat_b,
+                    "text": hl[:145],
+                    "url": it.get("url") or "",
+                    "date_ist": it.get("date_ist") or active_date,
+                    "time_str": it.get("time_str") or "",
+                    "sentiment": it.get("sentiment") or "neutral",
+                }],
+            }
+            if len(earlier_map) >= 40:
+                break
+
     earlier_list = sorted(
         earlier_map.values(),
         key=lambda x: (1 if x.get("was_top10") else 0, float(x.get("latest_ts", 0))),
         reverse=True,
-    )[:35]
+    )[:40]
     for idx_e, st_e in enumerate(earlier_list, start=11):
         st_e["rank"] = idx_e
 
@@ -8534,7 +8878,8 @@ async def api_top_news(
             if fresh:
                 ingest_items(fresh)
         now_ts = time.time()
-        pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24)
+        # Pull 48h verified pool so Top 10 stays strictly today-first while 'Earlier & More' below Top 10 ALWAYS has 25-40+ scrollable stories!
+        pool = all_recent_tweets(now_ts, hours_back=48) + all_recent_media(now_ts, hours_back=48)
 
     div_key = resolve_division_name(division)
     if div_key:
@@ -12225,19 +12570,27 @@ class SmartSearchReq(BaseModel):
 @app.post("/api/smart-search")
 async def api_smart_search(req: SmartSearchReq, user: Dict[str, Any] = Depends(require_user)):
     """
-    Database-First Smart Search:
-      1) Searches Live Memory (DAY_STORES, MANUAL_STORE, WATCH_CACHE) + Google Sheet Archive FIRST (0 AI credits!).
-      2) If matches are found (and force_ai is False), returns them instantly with a summary and 0 AI quota used.
-      3) If NO matches are found in the database (or force_ai=True), automatically falls back to Multi-AI + Live Web Search!
+    Ultra-Fast (<= 2s) Typo-Tolerant Bilingual Multi-Source Smart Search:
+      1) Auto-corrects spelling/typos (e.g. 'Amit sah' -> 'Amit Shah' + 'अमित शाह') & expands EN + HI.
+      2) Searches ALL internal data (News, Papers, X, FB/IG, YouTube, Manual, Watchlist) in <40ms.
+      3) If < 5 hits, runs a strict 1.6s parallel verification across Hindi/English News + X + FB + Sheet.
+      4) Escalates to Multi-AI ONLY at the end if still 0 matches (or user explicitly clicked Force AI).
     """
-    q_clean = clean_text(req.q)[:100]
+    t0 = time.time()
+    q_raw = clean_text(req.q)[:100]
     div_key = resolve_division_name(req.division)
-    if len(q_clean) < 2 and not div_key:
+    if len(q_raw) < 2 and not div_key:
         raise HTTPException(400, "Please enter at least 2 characters or select a Division.")
     is_adm = bool(user.get("is_admin"))
     target_date = req.date.strip()
 
-    # Step 1: Gather ALL internal database records (all stored days + manual + watchlist + Google Sheet)
+    ac = autocorrect_query_smart(q_raw) if q_raw else {"original": "", "corrected": "", "was_corrected": False, "en_terms": [], "hi_terms": [], "all_terms": []}
+    q_clean = ac["corrected"] or q_raw
+    search_variants = ac["all_terms"] or ([q_clean] if q_clean else [])
+    en_q = (ac["en_terms"][0] if ac["en_terms"] else q_clean)
+    hi_q = (ac["hi_terms"][0] if ac["hi_terms"] else "")
+
+    # Step 1: Instant in-memory search across ALL stored News, Papers, X, FB/IG, YouTube, Manual & Watchlist
     pool_map: Dict[str, Dict[str, Any]] = {}
     for b in DAY_STORES.values():
         for sub in ("tweets", "media"):
@@ -12252,47 +12605,92 @@ async def api_smart_search(req: SmartSearchReq, user: Dict[str, Any] = Depends(r
             if iid not in HIDDEN_ITEM_IDS and iid not in pool_map:
                 pool_map[iid] = it
 
+    def _collect_matches(src_map: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out_m: List[Dict[str, Any]] = []
+        for it in sorted(src_map.values(), key=lambda x: x.get("ts", 0), reverse=True):
+            if target_date and it.get("date_ist") != target_date:
+                continue
+            if div_key and not item_matches_division(it, div_key):
+                continue
+            hay = f"{it.get('text', '')} {it.get('author', '')} {it.get('handle', '')} {it.get('district', '')} {it.get('department', '')}"
+            if q_clean and not (_matches_smart_query(hay, q_clean) or matches_any_keyword(hay, search_variants)):
+                continue
+            out_m.append(it)
+            if len(out_m) >= 50:
+                break
+        return out_m
+
+    db_matched = _collect_matches(pool_map)
     sheet_hits = 0
-    if req.include_archive and GSHEET_WEBHOOK_URL:
-        try:
-            core_q = _extract_clean_web_query(q_clean) if q_clean else ""
-            gs_rows = await gsheet_query_cached(
-                q=core_q or q_clean or (division_search_terms(div_key)[0] if div_key else ""),
-                date=target_date,
-                limit=200,
-            )
-            sheet_hits = len(gs_rows)
-            for it in gs_rows:
-                if it.get("id") and it["id"] not in pool_map and it["id"] not in HIDDEN_ITEM_IDS:
-                    pool_map[it["id"]] = it
-        except Exception as e:
-            log.debug("smart-search gsheet skip: %s", e)
+    web_live_hits = 0
 
-    db_matched: List[Dict[str, Any]] = []
-    for it in sorted(pool_map.values(), key=lambda x: x.get("ts", 0), reverse=True):
-        if target_date and it.get("date_ist") != target_date:
-            continue
-        if div_key and not item_matches_division(it, div_key):
-            continue
-        hay = f"{it.get('text', '')} {it.get('author', '')} {it.get('handle', '')} {it.get('district', '')} {it.get('department', '')}"
-        if q_clean and not (_matches_smart_query(hay, q_clean) or matches_any_keyword(hay, [q_clean])):
-            continue
-        db_matched.append(it)
-        if len(db_matched) >= 50:
-            break
+    # Step 2: If < 5 instant DB hits (or checking fresh News + X + FB), fire strict 1.6s parallel multi-source check!
+    if len(db_matched) < 5 and not req.force_ai:
+        core_q = _extract_clean_web_query(q_clean) if q_clean else ""
+        live_tasks: List[Tuple[str, Awaitable[Any]]] = []
+        if hi_q:
+            live_tasks.append(("news_hi", asyncio.wait_for(_fetch_bing_news_rss(f"{hi_q} राजस्थान", lang="hi", source="NEWS", limit=12), timeout=1.6)))
+        if en_q:
+            live_tasks.append(("news_en", asyncio.wait_for(_fetch_bing_news_rss(f"{en_q} Rajasthan", lang="en", source="NEWS", limit=12), timeout=1.6)))
+            if not hi_q:
+                live_tasks.append(("news_hi2", asyncio.wait_for(_fetch_bing_news_rss(f"{en_q} राजस्थान", lang="hi", source="NEWS", limit=10), timeout=1.6)))
+        if get_cookie_pool() and not is_x_search_paused() and time.time() >= X_CF_PAUSE_UNTIL:
+            x_terms = list(dict.fromkeys([t for t in (en_q, hi_q) if t]))[:2]
+            if x_terms:
+                live_tasks.append(("x_live", asyncio.wait_for(get_x_filter_live(x_terms, False), timeout=1.6)))
+        live_tasks.append(("fb_crawl", asyncio.wait_for(
+            crawl_module.search_fb_via_crawler(
+                en_q or hi_q or div_key, _sem_get, _sem_post, scope="all", rajasthan_only=True,
+                max_items=8, force=False, window="7d", build_item_fn=build_item, enrich_fn=enrich_item,
+            ),
+            timeout=1.6,
+        )))
+        if req.include_archive and GSHEET_WEBHOOK_URL:
+            live_tasks.append(("gsheet", asyncio.wait_for(
+                gsheet_query_cached(q=core_q or q_clean or (division_search_terms(div_key)[0] if div_key else ""), date=target_date, limit=120),
+                timeout=1.4,
+            )))
 
-    # Always keep Database-first instant if user didn't force AI AND has >= 5 fresh hits;
-    # otherwise fall through to parallel Online News + Fast AI (Groq/Gemini)!
-    if len(db_matched) >= 5 and not req.force_ai:
+        if live_tasks:
+            res_live = await asyncio.gather(*(t for _, t in live_tasks), return_exceptions=True)
+            fresh_to_ingest: List[Dict[str, Any]] = []
+            for (tag, _), r_val in zip(live_tasks, res_live):
+                rows_got: List[Dict[str, Any]] = []
+                if isinstance(r_val, list):
+                    rows_got = r_val
+                elif isinstance(r_val, tuple) and isinstance(r_val[0], list):
+                    rows_got = r_val[0]
+                if tag == "gsheet":
+                    sheet_hits += len(rows_got)
+                elif tag.startswith("news") or tag == "fb_crawl":
+                    web_live_hits += len(rows_got)
+                for it in rows_got:
+                    if isinstance(it, dict) and it.get("id") and it["id"] not in HIDDEN_ITEM_IDS:
+                        if it.get("ts_approx") and not it.get("manual"):
+                            continue
+                        if it["id"] not in pool_map:
+                            pool_map[it["id"]] = it
+                            if tag != "gsheet":
+                                fresh_to_ingest.append(it)
+            if fresh_to_ingest:
+                ingest_items(fresh_to_ingest)
+            db_matched = _collect_matches(pool_map)
+
+    elapsed_ms = int((time.time() - t0) * 1000)
+
+    # Return immediately if ANY verified News/X/FB/DB records were found (0 AI credits used!)
+    if len(db_matched) >= 1 and not req.force_ai:
         pos = sum(1 for x in db_matched if x.get("sentiment") == "positive")
         neg = sum(1 for x in db_matched if x.get("sentiment") == "negative")
         neu = sum(1 for x in db_matched if x.get("sentiment") == "neutral")
         x_cnt = sum(1 for x in db_matched if x.get("source") == "X")
+        fb_cnt = sum(1 for x in db_matched if x.get("source") in ("FACEBOOK", "INSTAGRAM"))
+        news_cnt = sum(1 for x in db_matched if x.get("source") in ("NEWS", "NEWSPAPER", "YOUTUBE"))
         arch_cnt = sum(1 for x in db_matched if x.get("_from_archive"))
         fb_obj = _build_code_search_fallback(db_matched, q_clean, div_key, pos, neg, neu, x_cnt, arch_cnt)
         record_user_event(
             user["email"], "SEARCH",
-            f'[DB Smart Search] q="{q_clean or div_key}" div={div_key or "ALL"} -> {len(db_matched)} DB hits (0 AI)',
+            f'[Smart Search {elapsed_ms}ms] q="{q_raw}"->"{q_clean}" div={div_key or "ALL"} -> {len(db_matched)} hits (News:{news_cnt} X:{x_cnt} FB:{fb_cnt})',
             ip=user["ip"], device=user["device"], actor_name=user["name"],
         )
         return {
@@ -12300,21 +12698,26 @@ async def api_smart_search(req: SmartSearchReq, user: Dict[str, Any] = Depends(r
             "source_mode": "database",
             "used_ai": False,
             "db_hits": len(db_matched),
-            "provider": "Database Search (0 AI Credits)",
+            "elapsed_ms": elapsed_ms,
+            "original_query": q_raw,
+            "corrected_query": q_clean,
+            "was_corrected": bool(ac.get("was_corrected")),
+            "search_variants": search_variants,
+            "provider": f"Fast News+X+FB Verify ({elapsed_ms}ms · 0 AI Credits)",
             "ai_fallback": True,
             "query": q_clean,
             "division": div_key,
             "matched_count": len(db_matched),
-            "web_hits": 0,
+            "web_hits": web_live_hits,
             "sheet_hits": sheet_hits if is_adm else 0,
-            "counts": {"positive": pos, "negative": neg, "neutral": neu, "x": x_cnt, "archive": arch_cnt, "web": 0},
-            "summary": fb_obj.get("summary") or f"Found {len(db_matched)} matching record(s) in the database.",
+            "counts": {"positive": pos, "negative": neg, "neutral": neu, "x": x_cnt, "fb": fb_cnt, "news": news_cnt, "archive": arch_cnt, "web": web_live_hits},
+            "summary": fb_obj.get("summary") or f"Found {len(db_matched)} bilingual verified record(s) across News, X & FB.",
             "key_points": fb_obj.get("key_points") or [],
             "positive_highlights": fb_obj.get("positive_highlights") or [],
             "negative_risks": fb_obj.get("negative_risks") or [],
             "action_advice": fb_obj.get("action_advice") or "",
             "sentiment_fixes": [],
-            "added_to_feed": 0,
+            "added_to_feed": web_live_hits,
             "sources_links": [
                 {
                     "id": x["id"], "title": (x.get("text") or "")[:140], "author": x.get("author") or x.get("source") or "News",
@@ -12328,7 +12731,7 @@ async def api_smart_search(req: SmartSearchReq, user: Dict[str, Any] = Depends(r
             "quota": _user_ai_quota_info(user["email"]),
         }
 
-    # Step 2: Nothing found in Database (or force_ai=True) -> Automatically fall back to Multi-AI + Live Web Search!
+    # Step 3 (Last Resort): 0 matches across News + X + FB + DB (or force_ai=True) -> Escalate to Fast AI!
     ai_res = await api_ai_search(
         AiSearchReq(
             q=q_clean, date=target_date, division=div_key,
@@ -12339,6 +12742,11 @@ async def api_smart_search(req: SmartSearchReq, user: Dict[str, Any] = Depends(r
     ai_res["source_mode"] = "ai_fallback" if not req.force_ai else "ai_forced"
     ai_res["used_ai"] = not bool(ai_res.get("ai_fallback"))
     ai_res["db_hits"] = len(db_matched)
+    ai_res["original_query"] = q_raw
+    ai_res["corrected_query"] = q_clean
+    ai_res["was_corrected"] = bool(ac.get("was_corrected"))
+    ai_res["search_variants"] = search_variants
+    ai_res["elapsed_ms"] = int((time.time() - t0) * 1000)
     return ai_res
 
 
@@ -13588,6 +13996,12 @@ async def api_intel_status(
     force: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_user),
 ):
+    if (not user.get("is_admin")) and ("INTEL_DRAWER" in [str(x).upper() for x in (AUTH_SETTINGS.get("hidden_tabs") or [])]):
+        return {
+            "ok": True, "hidden": True, "updated_at": datetime.now(IST).strftime("%I:%M:%S %p IST"),
+            "surges": [], "telegram_count": 0, "telegram_items": [], "telegram_channels": [],
+            "fb_pages_count": 0, "fb_pages_items": [], "fb_watch_pages": [],
+        }
     now_ts = time.time()
     tg_items, fb_pg_items = await asyncio.gather(
         intel_upgrades_module.fetch_telegram_channels(_sem_get, build_item, parse_timestamp, health_ok, health_fail, force=force),

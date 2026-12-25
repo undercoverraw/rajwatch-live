@@ -919,9 +919,12 @@ async def _fb_discover_bing_rss(query: str, sem_get: Callable[..., Any], window:
     ez = ez_map.get(win, "")
     news_int = {"24h": "7", "7d": "8", "30d": "9"}.get(win, "")
 
+    is_hi = bool(re.search(r"[\u0900-\u097F]", q_clean))
+    lang_code = "hi" if is_hi else "en"
+    mkt_code = "hi-IN" if is_hi else "en-IN"
     urls = [
-        ("Bing FB Web", f"https://www.bing.com/search?q={urllib.parse.quote(q_clean)}&format=rss&cc=IN&setlang=en" + (f"&filters=ex1%3a%22{ez}%22" if ez else "")),
-        ("Bing FB News", f"https://www.bing.com/news/search?q={urllib.parse.quote(q_clean)}&format=rss&mkt=en-IN&cc=IN" + (f"&qft=interval%3d%22{news_int}%22" if news_int else "")),
+        ("Bing FB Web", f"https://www.bing.com/search?q={urllib.parse.quote(q_clean)}&format=rss&cc=IN&setlang={lang_code}" + (f"&filters=ex1%3a%22{ez}%22" if ez else "")),
+        ("Bing FB News", f"https://www.bing.com/news/search?q={urllib.parse.quote(q_clean)}&format=rss&mkt={mkt_code}&setlang={lang_code}&cc=IN" + (f"&qft=interval%3d%22{news_int}%22" if news_int else "")),
     ]
     rows: List[Dict[str, Any]] = []
     seen_u: Set[str] = set()
@@ -1005,7 +1008,9 @@ async def _fb_discover_gnews_rss(query: str, sem_get: Callable[..., Any], window
     """0-Cost Google News RSS site:facebook.com backup (always includes verified <pubDate>)."""
     q_clean = re.sub(r"\bafter:\d{4}-\d{2}-\d{2}\b", " ", query or "").strip()
     when_tok = {"24h": "when:1d", "7d": "when:7d", "30d": "when:30d"}.get((window or "7d").lower(), "when:7d")
-    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_clean + ' ' + when_tok)}&hl=en-IN&gl=IN&ceid=IN:en"
+    is_hi = bool(re.search(r"[\u0900-\u097F]", q_clean))
+    hl_part = "hi&gl=IN&ceid=IN:hi" if is_hi else "en-IN&gl=IN&ceid=IN:en"
+    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_clean + ' ' + when_tok)}&hl={hl_part}"
     try:
         r = await sem_get(url, kind="http", headers=_BROWSER_HEADERS, timeout=8)
         if r.status_code != 200 or not r.text or "<item>" not in r.text:
@@ -1098,10 +1103,12 @@ async def search_fb_via_crawler(
     CRAWL_STATS["fb_crawler_calls"] += 1
     CRAWL_STATS["last_fb_run_ts"] = now
 
+    posts_q = f"site:facebook.com/posts OR site:facebook.com/*/posts {q_geo}" if scope in ("all", "posts") else search_q_ddg
     tasks: List[Any] = [
-        _fb_discover_bing_rss(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
-        _fb_discover_ddg_html(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
-        _fb_discover_gnews_rss(search_q_ddg, sem_get, window=win, max_items=max_items),
+        _fb_discover_bing_rss(search_q_ddg, sem_get, window=win, max_items=max_items + 6),
+        _fb_discover_bing_rss(posts_q, sem_get, window=win, max_items=max_items + 4),
+        _fb_discover_ddg_html(search_q_ddg, sem_get, window=win, max_items=max_items + 6),
+        _fb_discover_gnews_rss(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
     ]
     if _get_crawl4ai_key():
         tasks.append(search_web_crawl4ai(search_q_dated, sem_post, max_items=max_items, force=force))
@@ -1147,7 +1154,7 @@ async def search_fb_via_crawler(
 
     # Lightweight 0-credit direct meta check on top 6 candidates to recover true creation_time + og:image!
     if dedup_raw:
-        meta_targets = dedup_raw[:6]
+        meta_targets = dedup_raw[:14]
         metas = await asyncio.gather(*(enrich_fb_visual_meta(rw["url"], sem_get) for rw in meta_targets), return_exceptions=True)
         for rw, mt in zip(meta_targets, metas):
             if isinstance(mt, dict):
