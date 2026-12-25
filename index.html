@@ -112,6 +112,31 @@
   .geo-spike-ring-2 { transform-box: fill-box; transform-origin: center; animation: geoPulseWave 2.1s cubic-bezier(0.16, 1, 0.3, 1) 0.95s infinite; pointer-events: none; }
   .geo-beacon-bar { animation: geoBeaconGlow 2.4s ease-in-out infinite; }
   .geo-hud-glass { background: rgba(7, 13, 28, 0.94); backdrop-filter: blur(14px); box-shadow: 0 12px 32px rgba(0,0,0,0.65), 0 0 0 1px rgba(56,189,248,0.3); }
+  @keyframes igCommentRise {
+    0% { opacity: 0; transform: translateY(24px) scale(0.95); }
+    18% { opacity: 1; transform: translateY(0) scale(1); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes igSparkFloat {
+    0% { opacity: 0; transform: translateY(12px) scale(0.6); }
+    25% { opacity: 0.95; transform: translateY(-8px) scale(1.08); }
+    100% { opacity: 0; transform: translateY(-68px) translateX(10px) scale(0.85); }
+  }
+  .ig-stream-viewport {
+    position: relative;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.88) 20%, #000 38%, #000 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.88) 20%, #000 38%, #000 100%);
+  }
+  .ig-bubble {
+    animation: igCommentRise 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+  }
+  .ig-bubble:hover { transform: translateX(3px); }
+  .ig-spark {
+    position: absolute; right: 10px; bottom: 8px; pointer-events: none;
+    animation: igSparkFloat 1.9s ease-out forwards;
+  }
 </style>
 </head>
 <body class="min-h-screen">
@@ -308,25 +333,36 @@
 
       
       <section id="feedPane" class="lg:col-span-8 pane-scroll thin-scroll space-y-3 pr-0.5">
-        <div id="geoLiveSpikeRibbon" class="hidden geo-beacon-bar rounded-xl px-3.5 py-2.5 bg-gradient-to-r from-red-950/90 via-rose-950/85 to-orange-950/85 border border-red-500/75 text-xs flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2.5 min-w-0 flex-1">
-            <span class="relative flex h-3 w-3 shrink-0">
-              <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-85"></span>
-              <span class="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
-            </span>
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-black tracking-wider uppercase">🚨 LIVE INCIDENT SPIKE</span>
-                <span id="geoSpikeRibTitle" class="font-extrabold text-white truncate"></span>
-                <span id="geoSpikeRibVel" class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-amber-200 text-[10px] font-extrabold"></span>
+        <div id="geoLiveSpikeRibbon" class="hidden geo-beacon-bar rounded-xl px-3.5 py-2.5 bg-gradient-to-r from-red-950/92 via-rose-950/88 to-slate-950/92 border border-red-500/75 text-xs space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0 flex-1">
+              <span class="relative flex h-3 w-3 shrink-0">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-85"></span>
+                <span class="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span id="geoSpikeRibBadge" class="px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-black tracking-wider uppercase">🚨 LIVE INCIDENT SPIKE</span>
+                  <span id="geoSpikeRibTitle" class="font-extrabold text-white truncate max-w-[380px]"></span>
+                  <span id="geoSpikeRibVel" class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-amber-200 text-[10px] font-extrabold"></span>
+                </div>
+                <div id="geoSpikeRibSub" class="text-[11px] text-rose-100/90 truncate mt-0.5"></div>
               </div>
-              <div id="geoSpikeRibSub" class="text-[11px] text-rose-100/90 truncate mt-0.5"></div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button id="geoSpikeRibStreamToggle" type="button" onclick="window._geoToggleRibbonStream()" class="px-2 py-1 rounded-lg bg-fuchsia-600/35 hover:bg-fuchsia-600/55 border border-fuchsia-400/60 text-fuchsia-100 font-extrabold text-[10px]">🔴 Live Stream ▾</button>
+              <button id="geoSpikeRibNewsBtn" type="button" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-extrabold text-[11px] shadow">📰 View Mudda News</button>
+              <button id="geoSpikeRibMapBtn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-orange-400/60 text-orange-200 font-bold text-[11px]">🗺️ War Room</button>
+              <button id="geoSpikeRibDismiss" type="button" title="Dismiss this spike alert" class="px-1.5 py-1 rounded-lg text-rose-300 hover:text-white hover:bg-white/10 text-xs font-bold">✕</button>
             </div>
           </div>
-          <div class="flex items-center gap-1.5 shrink-0">
-            <button id="geoSpikeRibNewsBtn" type="button" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-extrabold text-[11px] shadow">📰 View District News</button>
-            <button id="geoSpikeRibMapBtn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-orange-400/60 text-orange-200 font-bold text-[11px]">🗺️ Locate on Map</button>
-            <button id="geoSpikeRibDismiss" type="button" title="Dismiss this spike alert" class="px-1.5 py-1 rounded-lg text-rose-300 hover:text-white hover:bg-white/10 text-xs font-bold">✕</button>
+          <div id="geoSpikeRibPills" class="hidden flex flex-wrap items-center gap-1 pt-1 border-t border-red-500/25"></div>
+          <div id="geoRibIgWrap" class="relative rounded-lg bg-black/45 border border-rose-500/30 px-2.5 py-1.5">
+            <div class="flex items-center justify-between text-[9px] text-rose-200/80 mb-1">
+              <span class="font-extrabold uppercase tracking-wider flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-rose-500 animate-ping inline-block"></span>LIVE SAME-NEWS STREAM (X · News · FB · YT) — Hover to pause · Click to read</span>
+              <span id="geoRibIgMeta" class="text-amber-300 font-bold"></span>
+            </div>
+            <div id="geoRibIgViewport" onmouseenter="window._geoPauseStream('rib',true)" onmouseleave="window._geoPauseStream('rib',false)" class="ig-stream-viewport h-[112px] flex flex-col justify-end gap-1.5"></div>
           </div>
         </div>
         <div id="archiveBanner" class="hidden px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
@@ -991,30 +1027,46 @@
               <div id="geoMapCard" class="rounded-xl p-2.5 bg-slate-950/90 border border-sky-500/35 space-y-2 relative overflow-hidden">
                 <div class="flex flex-wrap items-center justify-between gap-1.5">
                   <div class="flex items-center gap-1.5">
-                    <span class="text-[11px] font-extrabold text-sky-300 uppercase tracking-wide">🗺️ Rajasthan Live Geo-Heatmap</span>
+                    <span class="text-[11px] font-extrabold text-sky-300 uppercase tracking-wide">🗺️ Rajasthan Live Mudda Geo-Heatmap</span>
                     <span id="geoMapModePill" class="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[9px] font-extrabold">ALL 7 DIVISIONS</span>
                     <span id="geoMapSpikeCnt" class="hidden px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-black animate-pulse"></span>
                   </div>
                   <div class="flex items-center gap-1">
                     <button type="button" id="geoMapBackBtn" onclick="window._geoSetMapScope('')" class="hidden px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-sky-200 text-[10px] font-bold">← All RJ</button>
-                    <button type="button" onclick="window._openGeoWarRoom()" title="Open Full-Screen Executive War-Room Map" class="px-2 py-0.5 rounded-md bg-gradient-to-r from-sky-600 to-indigo-600 hover:brightness-110 text-white text-[10px] font-extrabold shadow">⛶ War Room</button>
+                    <button type="button" onclick="window._openGeoWarRoom()" title="Open Full-Screen Executive War-Room Map + Live Stream" class="px-2 py-0.5 rounded-md bg-gradient-to-r from-sky-600 to-indigo-600 hover:brightness-110 text-white text-[10px] font-extrabold shadow">⛶ War Room</button>
                   </div>
                 </div>
                 <div id="geoDivTabs" class="flex flex-wrap gap-1 text-[10px]"></div>
-                <div class="relative rounded-xl bg-[#050b18] border border-slate-800/90 overflow-hidden" style="min-height:255px;">
+                <div class="flex flex-wrap items-center justify-between gap-1 text-[9px]">
+                  <div id="geoLensBar" class="flex flex-wrap items-center gap-1">
+                    <button type="button" data-lens="all" onclick="window._geoSetLens('all')" class="px-1.5 py-0.5 rounded bg-sky-600 text-white font-bold">🔥 All Muddas</button>
+                    <button type="button" data-lens="x" onclick="window._geoSetLens('x')" class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-200 font-semibold">𝕏 X Buzz</button>
+                    <button type="button" data-lens="crisis" onclick="window._geoSetLens('crisis')" class="px-1.5 py-0.5 rounded bg-slate-800 text-red-300 font-semibold">🚨 Crisis/Neg</button>
+                    <button type="button" data-lens="pos" onclick="window._geoSetLens('pos')" class="px-1.5 py-0.5 rounded bg-slate-800 text-emerald-300 font-semibold">🟢 Positive</button>
+                  </div>
+                  <span class="text-slate-400">Real clustered issues (no city-name junk)</span>
+                </div>
+                <div class="relative rounded-xl bg-[#050b18] border border-slate-800/90 overflow-hidden" style="min-height:265px;">
                   <div id="geoMapSvgHost" class="w-full flex items-center justify-center"></div>
-                  <div id="geoMapHud" class="hidden pointer-events-none absolute z-20 geo-hud-glass rounded-xl p-2.5 text-[10px] w-56 transition-opacity"></div>
+                  <div id="geoMapHud" class="hidden pointer-events-none absolute z-20 geo-hud-glass rounded-xl p-2.5 text-[10px] w-60 transition-opacity"></div>
                   <div class="absolute bottom-1.5 left-2 right-2 flex flex-wrap items-center justify-between gap-1 pointer-events-none text-[9px] text-slate-400">
-                    <div class="flex items-center gap-2 bg-slate-950/80 px-2 py-0.5 rounded-full border border-slate-800">
+                    <div class="flex items-center gap-2 bg-slate-950/85 px-2 py-0.5 rounded-full border border-slate-800">
                       <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-red-500 inline-block animate-pulse"></span>Incident Spike</span>
-                      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-orange-400 inline-block"></span>Hot Buzz</span>
+                      <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-orange-400 inline-block"></span>X Viral</span>
                       <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-400 inline-block"></span>Positive</span>
                       <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-sky-500/70 inline-block"></span>Active</span>
                     </div>
-                    <span class="bg-slate-950/80 px-2 py-0.5 rounded-full border border-slate-800 text-sky-300 font-semibold">Click any district/division → Live News</span>
+                    <span class="bg-slate-950/85 px-2 py-0.5 rounded-full border border-slate-800 text-sky-300 font-semibold">Click district → Exact Mudda News</span>
                   </div>
                 </div>
                 <div id="geoSpikeList" class="space-y-1"></div>
+                <div id="geoMiniIgWrap" class="hidden relative rounded-xl bg-gradient-to-b from-slate-900/90 to-black/90 border border-fuchsia-500/35 p-2 space-y-1">
+                  <div class="flex items-center justify-between text-[9px]">
+                    <span id="geoMiniIgTitle" class="font-extrabold text-fuchsia-300 truncate flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-rose-500 animate-ping inline-block"></span>LIVE MUDDA COMMENTS</span>
+                    <button type="button" onclick="window._geoOpenActiveStreamNews()" class="text-sky-300 hover:underline font-bold shrink-0">All Posts ↗</button>
+                  </div>
+                  <div id="geoMiniIgViewport" onmouseenter="window._geoPauseStream('mini',true)" onmouseleave="window._geoPauseStream('mini',false)" class="ig-stream-viewport h-[128px] flex flex-col justify-end gap-1.5"></div>
+                </div>
               </div>
               <div class="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
                 <div class="flex flex-wrap items-center gap-1">
@@ -2597,48 +2649,68 @@
 
 
 <!-- EXECUTIVE FULL-SCREEN RAJASTHAN WAR-ROOM GEO-HEATMAP MODAL -->
-<div id="geoWarRoomModal" class="hidden fixed inset-0 z-[95] bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
-  <div class="w-full max-w-[1440px] h-[92vh] rounded-2xl bg-[#060c1a] border border-sky-500/45 shadow-2xl flex flex-col overflow-hidden">
+<div id="geoWarRoomModal" class="hidden fixed inset-0 z-[95] bg-slate-950/94 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+  <div class="w-full max-w-[1460px] h-[93vh] rounded-2xl bg-[#060c1a] border border-sky-500/45 shadow-2xl flex flex-col overflow-hidden">
     <div class="px-4 py-2.5 bg-slate-900/95 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2.5">
         <span class="px-2 py-1 rounded-lg bg-gradient-to-r from-orange-500 to-red-600 text-white text-[11px] font-black tracking-wide shadow">🛰️ WAR ROOM</span>
         <div>
           <div class="text-sm font-extrabold text-white flex items-center gap-2">
-            <span>Rajasthan Live Geo-Intelligence &amp; Incident Spike Radar</span>
+            <span>Rajasthan Live Mudda Geo-Intelligence &amp; Incident Spike Radar</span>
             <span id="geoWrScopeTag" class="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/45 text-sky-200 text-[10px] font-bold">ALL 7 DIVISIONS · 41 DISTRICTS</span>
           </div>
-          <div id="geoWrSub" class="text-[11px] text-slate-400">Real-time thermal density across News, Papers, X, YouTube &amp; FB · Click any district orb or division map to inspect exact live news</div>
+          <div id="geoWrSub" class="text-[11px] text-slate-400">Multi-news &amp; X same-story clustering · Real issues per region (zero city-name clutter) · Live floating post stream</div>
         </div>
       </div>
       <div class="flex items-center gap-2">
+        <button id="geoWrStreamToggleBtn" type="button" onclick="window._geoToggleWrOverlay()" class="px-2.5 py-1.5 rounded-lg bg-fuchsia-600/30 hover:bg-fuchsia-600/50 border border-fuchsia-400/55 text-fuchsia-100 text-xs font-extrabold">🔴 IG-Live Stream: ON</button>
         <button type="button" onclick="window._geoRefreshNow()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 text-xs font-bold">↻ Sync Live</button>
         <button type="button" onclick="window._closeGeoWarRoom()" class="px-3 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/40 border border-red-500/50 text-red-200 text-xs font-extrabold">✕ Close</button>
       </div>
     </div>
     <div class="px-4 py-2 bg-slate-950/90 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
       <div id="geoWrDivTabs" class="flex flex-wrap gap-1.5 text-xs"></div>
-      <div class="flex items-center gap-3 text-[11px] text-slate-300">
-        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>Sudden Spike</span>
-        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-orange-400"></span>High Buzz</span>
-        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>Positive</span>
-        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400"></span>Normal</span>
+      <div id="geoWrLensBar" class="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <button type="button" data-lens="all" onclick="window._geoSetLens('all')" class="px-2 py-0.5 rounded-md bg-sky-600 text-white font-bold">🔥 All Muddas</button>
+        <button type="button" data-lens="x" onclick="window._geoSetLens('x')" class="px-2 py-0.5 rounded-md bg-slate-800 text-sky-200 font-semibold">𝕏 X Buzz Only</button>
+        <button type="button" data-lens="crisis" onclick="window._geoSetLens('crisis')" class="px-2 py-0.5 rounded-md bg-slate-800 text-red-300 font-semibold">🚨 Crisis / Neg</button>
+        <button type="button" data-lens="pos" onclick="window._geoSetLens('pos')" class="px-2 py-0.5 rounded-md bg-slate-800 text-emerald-300 font-semibold">🟢 Positive</button>
       </div>
     </div>
     <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
       <div class="lg:col-span-8 relative bg-[#040914] flex items-center justify-center p-2 overflow-hidden border-b lg:border-b-0 lg:border-r border-slate-800/80">
         <div id="geoWrSvgHost" class="w-full h-full flex items-center justify-center"></div>
-        <div id="geoWrHud" class="hidden pointer-events-none absolute z-30 geo-hud-glass rounded-xl p-3 text-xs w-64"></div>
+        <div id="geoWrHud" class="hidden pointer-events-none absolute z-30 geo-hud-glass rounded-xl p-3 text-xs w-72"></div>
+
+        <!-- INSTAGRAM-LIVE STYLE FLOATING RISING COMMENT STREAM OVER WAR-ROOM MAP -->
+        <div id="geoWrIgOverlay" class="absolute left-3 bottom-3 z-20 w-[330px] max-w-[88%] pointer-events-auto rounded-2xl bg-slate-950/78 backdrop-blur-md border border-fuchsia-500/45 p-2.5 shadow-2xl space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="px-1.5 py-0.5 rounded bg-gradient-to-r from-rose-600 to-fuchsia-600 text-white text-[9px] font-black tracking-wider">● LIVE</span>
+              <span id="geoWrIgTitle" class="text-[11px] font-extrabold text-white truncate">Same-Story Live Stream</span>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <span id="geoWrIgCount" class="text-[9px] text-amber-300 font-bold"></span>
+              <button type="button" onclick="window._geoOpenActiveStreamNews()" class="px-1.5 py-0.5 rounded bg-sky-600/35 hover:bg-sky-600/55 text-sky-100 text-[9px] font-bold">Open All ↗</button>
+            </div>
+          </div>
+          <div id="geoWrIgViewport" onmouseenter="window._geoPauseStream('wr',true)" onmouseleave="window._geoPauseStream('wr',false)" class="ig-stream-viewport h-[210px] flex flex-col justify-end gap-1.5"></div>
+          <div class="flex items-center justify-between text-[9px] text-slate-400 pt-0.5">
+            <span>Hover to pause · Click any tweet/news to open</span>
+            <span id="geoWrIgStatus" class="text-emerald-300 font-semibold">▶ Streaming</span>
+          </div>
+        </div>
       </div>
       <div class="lg:col-span-4 bg-slate-950/95 p-3 overflow-y-auto thin-scroll space-y-3">
         <div>
           <div class="text-[11px] font-extrabold text-red-300 uppercase tracking-wide flex items-center justify-between mb-1.5">
-            <span>🚨 Real-Time District Incident Spikes</span>
+            <span>🚨 Live Incident &amp; X Viral Mudda Spikes</span>
             <span id="geoWrSpikeBadge" class="px-1.5 py-0.5 rounded bg-red-500/20 text-red-200 text-[10px]">0 Active</span>
           </div>
           <div id="geoWrSpikeFeed" class="space-y-2"></div>
         </div>
         <div class="pt-2 border-t border-slate-800">
-          <div class="text-[11px] font-extrabold text-orange-300 uppercase tracking-wide mb-1.5">🔥 District Heat Leaderboard (Click → News)</div>
+          <div class="text-[11px] font-extrabold text-orange-300 uppercase tracking-wide mb-1.5">🔥 Regional Top Clustered Muddas (Click → Stream &amp; News)</div>
           <div id="geoWrDistBoard" class="space-y-1.5"></div>
         </div>
       </div>
@@ -2649,130 +2721,100 @@
 <script>
 (function(){
   // ============================================================================
-  // RAJASTHAN EXECUTIVE GEO-INTELLIGENCE HEATMAP & LIVE INCIDENT SPIKE RADAR
+  // RAJASTHAN EXECUTIVE MUDDA GEO-INTELLIGENCE + INSTAGRAM-LIVE STREAMER (V4)
   // ============================================================================
   const DIV_ORDER = ["Jaipur", "Jodhpur", "Udaipur", "Kota", "Ajmer", "Bikaner", "Bharatpur"];
 
-  // Accurate cartographic division polygons (viewBox 0 0 600 540) + dedicated close-up zoom viewBoxes!
-  const DIV_GEO = {
-    Bikaner: {
-      poly: "160,115 245,35 318,24 354,60 364,128 338,176 286,192 222,190 164,166",
-      lx: 276, ly: 112, zoom: "145 14 235 192",
-      districts: ["Ganganagar", "Hanumangarh", "Bikaner", "Churu"]
-    },
-    Jodhpur: {
-      poly: "22,250 88,184 164,166 222,190 258,256 266,342 214,414 148,402 82,366 36,308",
-      lx: 142, ly: 286, zoom: "10 154 270 272",
-      districts: ["Jaisalmer", "Phalodi", "Barmer", "Balotra", "Jodhpur", "Jalore", "Pali", "Sirohi"]
-    },
-    Ajmer: {
-      poly: "222,190 286,192 338,176 356,228 408,266 404,334 334,376 266,342 258,256",
-      lx: 322, ly: 276, zoom: "208 164 218 224",
-      districts: ["Nagaur", "Didwana-Kuchaman", "Ajmer", "Beawar", "Tonk", "Bhilwara"]
-    },
-    Jaipur: {
-      poly: "338,176 364,128 418,120 480,152 486,210 452,254 408,266 356,228",
-      lx: 418, ly: 196, zoom: "326 108 176 170",
-      districts: ["Jhunjhunu", "Sikar", "Kotputli-Behror", "Khairthal-Tijara", "Alwar", "Jaipur", "Dausa"]
-    },
-    Bharatpur: {
-      poly: "480,152 544,174 584,234 548,290 486,324 446,296 452,254 486,210",
-      lx: 516, ly: 244, zoom: "434 140 162 198",
-      districts: ["Deeg", "Bharatpur", "Dholpur", "Karauli", "Sawai Madhopur"]
-    },
-    Udaipur: {
-      poly: "214,414 266,342 334,376 364,432 346,518 286,522 238,478",
-      lx: 288, ly: 444, zoom: "200 330 184 204",
-      districts: ["Rajsamand", "Udaipur", "Chittorgarh", "Salumbar", "Pratapgarh", "Dungarpur", "Banswara"]
-    },
-    Kota: {
-      poly: "334,376 404,334 456,342 504,394 472,458 408,470 364,432",
-      lx: 422, ly: 404, zoom: "322 322 196 164",
-      districts: ["Bundi", "Kota", "Baran", "Jhalawar"]
-    }
-  };
+  const RJ_OUTLINE = "300.3,26.9 280.7,52.2 257.5,85.0 226.9,117.8 195.1,157.5 154.8,179.4 94.9,193.1 53.3,219.1 31.3,250.5 48.4,282.0 75.3,312.1 83.8,350.4 129.1,387.3 168.2,403.7 211.0,410.5 241.6,425.6 262.4,446.1 279.5,468.0 302.8,481.7 317.4,504.9 340.7,511.7 349.2,476.2 365.1,447.5 362.7,428.3 357.8,406.4 367.6,387.3 381.0,376.3 400.6,383.2 421.4,420.1 414.0,444.7 434.8,459.8 466.6,437.9 486.2,417.4 482.5,396.9 504.5,377.7 498.4,357.2 469.1,349.0 460.5,324.4 498.4,297.0 524.7,280.6 554.7,266.9 568.1,247.8 549.8,250.5 524.1,247.8 531.4,228.6 519.2,201.3 496.0,186.2 481.3,161.6 459.3,167.1 437.3,167.1 422.6,154.8 403.0,134.3 385.9,93.2 352.9,70.7 345.6,45.4 322.3,42.6";
 
-  // Accurate relative coordinates for ALL 41 Districts of Rajasthan inside their Division!
-  const DIST_COORDS = {
-    // Bikaner
-    "Ganganagar": { x: 258, y: 66, div: "Bikaner" },
-    "Hanumangarh": { x: 320, y: 62, div: "Bikaner" },
-    "Bikaner": { x: 230, y: 146, div: "Bikaner" },
-    "Churu": { x: 326, y: 138, div: "Bikaner" },
-    // Jodhpur
-    "Jaisalmer": { x: 84, y: 248, div: "Jodhpur" },
-    "Phalodi": { x: 162, y: 214, div: "Jodhpur" },
-    "Barmer": { x: 96, y: 328, div: "Jodhpur" },
-    "Balotra": { x: 152, y: 318, div: "Jodhpur" },
-    "Jodhpur": { x: 204, y: 266, div: "Jodhpur" },
-    "Jalore": { x: 154, y: 374, div: "Jodhpur" },
-    "Pali": { x: 234, y: 330, div: "Jodhpur" },
-    "Sirohi": { x: 204, y: 392, div: "Jodhpur" },
-    // Ajmer
-    "Nagaur": { x: 274, y: 224, div: "Ajmer" },
-    "Didwana-Kuchaman": { x: 322, y: 206, div: "Ajmer" },
-    "Ajmer": { x: 322, y: 264, div: "Ajmer" },
-    "Beawar": { x: 288, y: 294, div: "Ajmer" },
-    "Tonk": { x: 382, y: 292, div: "Ajmer" },
-    "Bhilwara": { x: 324, y: 340, div: "Ajmer" },
-    // Jaipur
-    "Jhunjhunu": { x: 386, y: 142, div: "Jaipur" },
-    "Sikar": { x: 374, y: 184, div: "Jaipur" },
-    "Kotputli-Behror": { x: 428, y: 162, div: "Jaipur" },
-    "Khairthal-Tijara": { x: 468, y: 168, div: "Jaipur" },
-    "Alwar": { x: 464, y: 202, div: "Jaipur" },
-    "Jaipur": { x: 404, y: 222, div: "Jaipur" },
-    "Dausa": { x: 446, y: 236, div: "Jaipur" },
-    // Bharatpur
-    "Deeg": { x: 512, y: 184, div: "Bharatpur" },
-    "Bharatpur": { x: 528, y: 214, div: "Bharatpur" },
-    "Dholpur": { x: 558, y: 248, div: "Bharatpur" },
-    "Karauli": { x: 514, y: 264, div: "Bharatpur" },
-    "Sawai Madhopur": { x: 472, y: 292, div: "Bharatpur" },
-    // Udaipur
-    "Rajsamand": { x: 276, y: 374, div: "Udaipur" },
-    "Udaipur": { x: 254, y: 422, div: "Udaipur" },
-    "Chittorgarh": { x: 326, y: 398, div: "Udaipur" },
-    "Salumbar": { x: 282, y: 450, div: "Udaipur" },
-    "Pratapgarh": { x: 338, y: 448, div: "Udaipur" },
-    "Dungarpur": { x: 268, y: 484, div: "Udaipur" },
-    "Banswara": { x: 318, y: 498, div: "Udaipur" },
-    // Kota
-    "Bundi": { x: 382, y: 364, div: "Kota" },
-    "Kota": { x: 416, y: 394, div: "Kota" },
-    "Baran": { x: 472, y: 400, div: "Kota" },
-    "Jhalawar": { x: 428, y: 446, div: "Kota" }
-  };
+  const DIV_GEO = {"Bikaner": {"poly": "300.3,26.9 257.5,85.0 226.9,117.8 195.1,157.5 179.9,165.8 206.8,183.1 210.6,197.6 257.3,229.6 273.9,205.6 303.4,192.2 309.5,196.2 352.0,190.2 358.0,183.2 371.7,179.8 386.6,147.3 410.5,142.2 403.0,134.3 385.9,93.2 352.9,70.7 345.6,45.4 322.3,42.6", "lx": 309.9, "ly": 126.1, "zoom": "147.6 -5.5 295.2 267.5", "vw": 295.2, "vh": 267.5, "districts": ["Ganganagar", "Hanumangarh", "Bikaner", "Churu"]}, "Jodhpur": {"poly": "154.8,179.4 94.9,193.1 53.3,219.1 31.3,250.5 48.4,282.0 75.3,312.1 83.8,350.4 129.1,387.3 168.2,403.7 211.0,410.5 241.6,425.6 246.8,430.7 250.3,405.5 267.0,388.2 275.2,386.8 282.2,376.0 282.2,341.1 289.2,335.7 301.6,337.9 304.2,335.7 310.6,300.4 307.5,287.4 299.9,285.7 292.6,274.7 253.7,267.9 247.8,246.9 257.3,229.6 210.6,197.6 206.8,183.1 179.9,165.8", "lx": 183.9, "ly": 293.6, "zoom": "-7.8 123.4 357.5 349.7", "vw": 357.5, "vh": 349.7, "districts": ["Jaisalmer", "Phalodi", "Barmer", "Balotra", "Jodhpur", "Jalore", "Pali", "Sirohi"]}, "Ajmer": {"poly": "303.4,192.2 273.9,205.6 257.3,229.6 247.8,246.9 254.0,268.2 292.6,274.7 299.9,285.7 307.5,287.4 310.6,300.4 304.2,335.7 301.6,337.9 310.4,359.9 324.9,371.4 325.8,373.6 358.8,374.2 363.7,371.8 379.9,374.8 389.6,366.3 390.4,325.5 413.0,320.8 446.3,335.1 437.4,295.7 439.8,286.8 437.7,280.7 434.6,278.5 415.7,285.1 386.0,281.5 384.6,275.2 367.1,257.5 385.1,228.7 362.4,215.7 352.0,190.2 309.5,196.2", "lx": 349.6, "ly": 283.3, "zoom": "220.0 160.6 254.0 243.6", "vw": 254.0, "vh": 243.6, "districts": ["Nagaur", "Didwana-Kuchaman", "Ajmer", "Beawar", "Tonk", "Bhilwara"]}, "Jaipur": {"poly": "487.8,188.4 494.3,183.4 481.3,161.6 459.3,167.1 437.3,167.1 422.6,154.8 410.5,142.2 386.6,147.3 371.7,179.8 358.0,183.2 352.0,190.2 362.4,215.7 385.1,228.7 367.1,257.5 384.6,275.2 386.0,281.5 415.7,285.1 434.6,278.5 437.7,280.7 468.0,264.2 476.1,264.4 490.3,255.2 489.6,233.8 496.6,227.2 496.6,213.6 483.9,195.2", "lx": 429.3, "ly": 214.7, "zoom": "331.8 119.3 185.1 188.7", "vw": 185.1, "vh": 188.7, "districts": ["Jhunjhunu", "Sikar", "Kotputli-Behror", "Khairthal-Tijara", "Alwar", "Jaipur", "Dausa"]}, "Bharatpur": {"poly": "487.8,188.4 483.9,195.2 496.6,213.6 496.6,227.2 489.6,233.8 490.3,255.2 476.1,264.4 468.0,264.2 437.7,280.7 439.8,286.8 437.4,295.7 446.3,335.1 447.8,337.0 465.1,342.3 466.7,342.0 460.5,324.4 498.4,297.0 524.7,280.6 554.7,266.9 568.1,247.8 549.8,250.5 524.1,247.8 531.4,228.6 519.2,201.3 496.0,186.2 494.3,183.4", "lx": 502.7, "ly": 257.6, "zoom": "419.1 158.0 167.3 209.7", "vw": 167.3, "vh": 209.7, "districts": ["Deeg", "Bharatpur", "Dholpur", "Karauli", "Sawai Madhopur"]}, "Udaipur": {"poly": "275.2,386.8 267.0,388.2 250.3,405.5 246.8,430.7 262.4,446.1 279.5,468.0 302.8,481.7 317.4,504.9 340.7,511.7 349.2,476.2 365.1,447.5 362.7,428.3 357.8,406.4 367.6,387.3 380.3,376.8 379.9,374.8 363.7,371.8 358.8,374.2 325.8,373.6 324.9,371.4 310.4,359.9 301.6,337.9 289.2,335.7 282.2,341.1 282.2,376.0", "lx": 304.4, "ly": 415.7, "zoom": "228.1 307.6 171.0 232.3", "vw": 171.0, "vh": 232.3, "districts": ["Rajsamand", "Udaipur", "Chittorgarh", "Salumbar", "Pratapgarh", "Dungarpur", "Banswara"]}, "Kota": {"poly": "413.0,320.8 390.4,325.5 389.6,366.3 379.9,374.8 380.3,376.8 400.6,383.2 421.4,420.1 414.0,444.7 434.8,459.8 466.6,437.9 486.2,417.4 482.5,396.9 504.5,377.7 498.4,357.2 469.1,349.0 466.7,342.0 447.8,337.0 446.3,335.1", "lx": 446.5, "ly": 392.6, "zoom": "362.5 298.5 159.5 183.5", "vw": 159.5, "vh": 183.5, "districts": ["Bundi", "Kota", "Baran", "Jhalawar"]}};
 
-  const INCIDENT_RX = /(?:protest|dharna|firing|murder|lathicharge|paper\s*leak|scam|bribe|acb|accident|fire|clash|violence|blackout|water\s*crisis|curfew|encroachment|strike|rape|robbery|arrest|blast|धरना|प्रदर्शन|फायरिंग|हत्या|लाठीचार्ज|पेपर\s*लीक|घोटाला|रिश्वत|हादसा|आग|बवाल|हंगामा|झड़प|कटौती|किल्लत|जाम|कब्जा|गिरफ्तार|विरोध)/i;
-  const TOPIC_STOP = new Set(["the","and","for","with","that","this","from","have","will","rajasthan","jaipur","jodhpur","udaipur","kota","ajmer","bikaner","bharatpur","news","live","today","india","hindi","breaking","video","watch","राजस्थान","जयपुर","जोधपुर","उदयपुर","कोटा","अजमेर","बीकानेर","भरतपुर","खबर","न्यूज","आज","सरकार","जिला","जिले","मामला","लेकर","पुलिस","मंत्री"]);
+  const DIST_COORDS = {"Ganganagar": {"x": 286.4, "y": 77.3, "div": "Bikaner", "poly": "325.8,43.0 322.3,42.6 300.3,26.9 257.5,85.0 239.5,104.3 255.8,115.2 262.3,122.6 311.5,117.6 323.4,101.5 305.5,69.6"}, "Hanumangarh": {"x": 340.9, "y": 82.0, "div": "Bikaner", "poly": "323.4,101.5 324.8,101.1 363.6,115.0 386.8,95.3 385.9,93.2 352.9,70.7 345.6,45.4 325.8,43.0 305.5,69.6"}, "Bikaner": {"x": 251.2, "y": 174.4, "div": "Bikaner", "poly": "323.7,143.2 311.5,117.6 262.3,122.6 255.8,115.2 239.5,104.3 226.9,117.8 195.1,157.5 179.9,165.8 206.8,183.1 210.6,197.6 257.3,229.6 273.9,205.6 303.4,192.2 302.8,187.9"}, "Churu": {"x": 359.6, "y": 145.2, "div": "Bikaner", "poly": "386.8,95.3 363.6,115.0 324.8,101.1 323.4,101.5 311.5,117.6 323.7,143.2 302.8,187.9 303.4,192.2 309.5,196.2 352.0,190.2 358.0,183.2 371.7,179.8 386.6,147.3 410.5,142.2 403.0,134.3"}, "Jaisalmer": {"x": 106.2, "y": 234.8, "div": "Jodhpur", "poly": "168.5,258.0 170.1,254.3 170.0,171.1 154.8,179.4 94.9,193.1 53.3,219.1 31.3,250.5 48.4,282.0 64.4,299.9 76.0,294.7 125.7,310.5 151.7,263.6 160.8,257.4"}, "Phalodi": {"x": 202.0, "y": 213.6, "div": "Jodhpur", "poly": "179.9,165.8 170.0,171.1 170.1,254.3 168.5,258.0 185.1,272.4 223.9,249.7 247.8,246.9 257.3,229.6 210.6,197.6 206.8,183.1"}, "Barmer": {"x": 124.1, "y": 335.3, "div": "Jodhpur", "poly": "185.1,272.4 168.5,258.0 160.8,257.4 151.7,263.6 125.7,310.5 76.0,294.7 64.4,299.9 75.3,312.1 83.8,350.4 129.1,387.3 152.6,397.2 164.3,365.7 160.8,356.5 172.6,318.6 182.1,300.5 186.4,275.9"}, "Balotra": {"x": 203.9, "y": 325.1, "div": "Jodhpur", "poly": "235.0,329.8 238.2,320.4 225.5,293.1 186.4,275.9 182.1,300.5 172.6,318.6 160.8,356.5 164.3,365.7 193.6,364.4 202.1,358.7 207.6,344.7 225.6,332.2"}, "Jodhpur": {"x": 247.1, "y": 280.8, "div": "Jodhpur", "poly": "247.8,246.9 223.9,249.7 185.1,272.4 186.4,275.9 225.5,293.1 238.2,320.4 264.7,306.7 276.4,308.3 299.9,285.7 292.6,274.7 254.0,268.2"}, "Jalore": {"x": 200.1, "y": 370.9, "div": "Jodhpur", "poly": "202.1,358.7 193.6,364.4 164.3,365.7 152.6,397.2 168.2,403.7 203.5,409.3 206.4,404.8 218.6,396.9 227.3,375.8 248.5,366.0 248.9,349.5 235.0,329.8 225.6,332.2 207.6,344.7"}, "Pali": {"x": 263.9, "y": 336.8, "div": "Jodhpur", "poly": "299.9,285.7 276.4,308.3 264.7,306.7 238.2,320.4 235.0,329.8 248.9,349.5 248.5,366.0 267.0,388.2 275.2,386.8 282.2,376.0 282.2,341.1 289.2,335.7 301.6,337.9 304.2,335.7 310.6,300.4 307.5,287.4"}, "Sirohi": {"x": 233.6, "y": 400.8, "div": "Jodhpur", "poly": "218.6,396.9 206.4,404.8 203.5,409.3 211.0,410.5 241.6,425.6 246.8,430.7 250.3,405.5 267.0,388.2 248.5,366.0 227.3,375.8"}, "Nagaur": {"x": 282.9, "y": 242.8, "div": "Ajmer", "poly": "315.7,219.3 309.5,196.2 303.4,192.2 273.9,205.6 257.3,229.6 247.8,246.9 253.7,267.9 292.6,274.7 299.9,285.7 307.5,287.4 321.9,282.3 333.8,262.8 311.9,238.7"}, "Didwana-Kuchaman": {"x": 345.8, "y": 224.0, "div": "Ajmer", "poly": "352.0,190.2 309.5,196.2 315.7,219.3 311.9,238.7 333.8,262.8 349.6,257.8 353.5,258.8 367.1,257.5 385.1,228.7 362.4,215.7"}, "Ajmer": {"x": 356.3, "y": 288.2, "div": "Ajmer", "poly": "386.0,281.5 384.6,275.2 367.1,257.5 353.5,258.8 349.6,257.8 333.8,262.8 321.9,282.3 343.9,299.8 346.1,327.6 352.6,330.5 386.2,323.2 380.8,294.1"}, "Beawar": {"x": 326.6, "y": 313.8, "div": "Ajmer", "poly": "307.5,287.4 310.6,300.4 304.2,335.7 338.4,327.2 346.1,327.6 343.9,299.8 321.9,282.3"}, "Tonk": {"x": 411.8, "y": 308.3, "div": "Ajmer", "poly": "415.7,285.1 386.0,281.5 380.8,294.1 386.2,323.2 390.4,325.5 413.0,320.8 446.3,335.1 437.4,295.7 439.8,286.8 437.7,280.7 434.6,278.5"}, "Bhilwara": {"x": 347.9, "y": 348.9, "div": "Ajmer", "poly": "379.9,374.8 389.6,366.3 390.4,325.5 386.2,323.2 352.6,330.5 346.1,327.6 338.4,327.2 304.2,335.7 301.6,337.9 310.4,359.9 324.9,371.4 325.8,373.6 358.8,374.2 363.7,371.8"}, "Jhunjhunu": {"x": 403.8, "y": 172.3, "div": "Jaipur", "poly": "371.7,179.8 392.9,189.0 400.3,187.3 420.2,194.5 429.3,183.5 434.5,164.7 422.6,154.8 410.5,142.2 386.6,147.3"}, "Sikar": {"x": 389.7, "y": 202.4, "div": "Jaipur", "poly": "371.7,179.8 358.0,183.2 352.0,190.2 362.4,215.7 385.1,228.7 400.5,232.1 403.1,231.2 424.8,210.2 420.2,194.5 400.3,187.3 392.9,189.0"}, "Kotputli-Behror": {"x": 442.0, "y": 188.7, "div": "Jaipur", "poly": "460.2,166.9 437.3,167.1 434.5,164.7 429.3,183.5 420.2,194.5 424.8,210.2 437.1,215.3 452.1,207.9 458.7,194.2"}, "Khairthal-Tijara": {"x": 474.6, "y": 175.1, "div": "Jaipur", "poly": "481.3,161.6 460.2,166.9 458.7,194.2 478.8,197.2 483.9,195.2 487.8,188.4 494.3,183.4"}, "Alwar": {"x": 467.8, "y": 221.0, "div": "Jaipur", "poly": "458.7,194.2 452.1,207.9 437.1,215.3 444.2,236.7 454.7,238.5 472.7,226.6 489.6,233.8 496.6,227.2 496.6,213.6 483.9,195.2 478.8,197.2"}, "Jaipur": {"x": 407.8, "y": 242.5, "div": "Jaipur", "poly": "444.2,236.7 437.1,215.3 424.8,210.2 403.1,231.2 400.5,232.1 385.1,228.7 367.1,257.5 384.6,275.2 386.0,281.5 415.7,285.1 434.6,278.5 432.2,272.6 434.2,248.3"}, "Dausa": {"x": 462.1, "y": 251.7, "div": "Jaipur", "poly": "454.7,238.5 444.2,236.7 434.2,248.3 432.2,272.6 434.6,278.5 437.7,280.7 468.0,264.2 476.1,264.4 490.3,255.2 489.6,233.8 472.7,226.6"}, "Deeg": {"x": 507.2, "y": 207.4, "div": "Bharatpur", "poly": "496.0,186.2 494.3,183.4 487.8,188.4 483.9,195.2 496.6,213.6 496.6,227.2 504.8,227.2 526.0,216.5 519.2,201.3"}, "Bharatpur": {"x": 508.5, "y": 239.6, "div": "Bharatpur", "poly": "531.4,228.6 526.0,216.5 504.8,227.2 496.6,227.2 489.6,233.8 490.3,255.2 500.2,260.1 524.0,260.1 532.7,248.7 524.1,247.8"}, "Dholpur": {"x": 541.3, "y": 262.5, "div": "Bharatpur", "poly": "568.1,247.8 549.8,250.5 532.7,248.7 530.6,250.2 524.0,260.1 530.3,278.0 554.7,266.9"}, "Karauli": {"x": 502.8, "y": 271.2, "div": "Bharatpur", "poly": "493.1,300.8 530.3,278.0 524.0,260.1 500.2,260.1 490.3,255.2 476.1,264.4 481.9,290.1"}, "Sawai Madhopur": {"x": 462.6, "y": 306.5, "div": "Bharatpur", "poly": "476.1,264.4 468.0,264.2 437.7,280.7 439.8,286.8 437.4,295.7 446.3,335.1 447.8,337.0 465.1,342.3 466.7,342.0 460.5,324.4 493.1,300.8 481.9,290.1"}, "Rajsamand": {"x": 299.9, "y": 365.6, "div": "Udaipur", "poly": "282.2,341.1 282.2,376.0 275.2,386.8 315.4,401.5 318.1,400.4 325.8,373.6 324.9,371.4 310.4,359.9 301.6,337.9 289.2,335.7"}, "Udaipur": {"x": 278.6, "y": 414.2, "div": "Udaipur", "poly": "275.2,386.8 267.0,388.2 250.3,405.5 246.8,430.7 267.2,452.2 294.7,445.0 300.2,425.0 303.0,422.8 315.4,401.5"}, "Chittorgarh": {"x": 342.1, "y": 393.9, "div": "Udaipur", "poly": "367.6,387.3 380.3,376.8 379.9,374.8 363.7,371.8 358.8,374.2 325.8,373.6 318.1,400.4 332.1,409.1 335.8,414.5 362.0,425.0 357.8,406.4"}, "Salumbar": {"x": 314.8, "y": 435.0, "div": "Udaipur", "poly": "335.8,414.5 332.1,409.1 318.1,400.4 315.4,401.5 303.0,422.8 300.2,425.0 294.7,445.0 304.4,454.6 331.1,456.2 329.8,448.4"}, "Pratapgarh": {"x": 347.7, "y": 438.8, "div": "Udaipur", "poly": "331.2,455.6 352.9,469.5 365.1,447.5 362.0,425.0 335.8,414.5 329.8,448.4"}, "Dungarpur": {"x": 305.1, "y": 472.4, "div": "Udaipur", "poly": "294.7,445.0 267.2,452.2 279.5,468.0 302.8,481.7 309.5,492.3 315.6,488.0 331.0,456.3 304.4,454.6"}, "Banswara": {"x": 333.1, "y": 482.1, "div": "Udaipur", "poly": "349.2,476.2 352.9,469.5 331.1,456.2 315.6,488.0 309.5,492.3 317.4,504.9 340.7,511.7"}, "Bundi": {"x": 412.8, "y": 344.7, "div": "Kota", "poly": "447.8,337.0 446.3,335.1 413.0,320.8 390.4,325.5 389.6,366.3 404.1,368.6 423.0,354.2 423.6,352.3"}, "Kota": {"x": 412.3, "y": 375.5, "div": "Kota", "poly": "465.1,342.3 447.8,337.0 423.6,352.3 423.0,354.2 404.1,368.6 389.6,366.3 379.9,374.8 380.3,376.8 400.6,383.2 417.5,413.4 447.4,390.7 441.9,379.7"}, "Baran": {"x": 470.7, "y": 384.0, "div": "Kota", "poly": "447.4,390.7 453.0,394.1 458.1,405.0 485.4,418.3 486.2,417.4 482.5,396.9 504.5,377.7 498.4,357.2 469.1,349.0 466.7,342.0 465.1,342.3 441.9,379.7"}, "Jhalawar": {"x": 446.2, "y": 430.1, "div": "Kota", "poly": "421.4,420.1 414.0,444.7 434.8,459.8 466.6,437.9 485.4,418.3 458.1,405.0 453.0,394.1 447.4,390.7 417.5,413.4"}};
 
-  let _geoState = { items: [], payload: null, heatmap: null, scopeDiv: "", soundOn: true };
+  // Comprehensive city/district/tehsil stopword set so NO city name ever appears as a "Mudda"!
+  const CITY_STOP = new Set([
+    "rajasthan","india","district","division","city","town","tehsil","news","live","today","breaking","hindi","video","watch","update","latest",
+    "राजस्थान","भारत","जिला","जिले","संभाग","शहर","ग्रामीण","कस्बे","क्षेत्र","प्रदेश","खबर","खबरें","समाचार","लाइव","ताजा","अपडेट","ब्रेकिंग","वीडियो","देखें","मामला","लेकर","सरकार",
+    "श्रीमाधोपुर","srimadhopur","shrimadhopur","bhiwadi","भिवाड़ी","mount","abu","माउंट","आबू","kekri","केकड़ी","gangapur","गंगापुर","anupgarh","अनूपगढ़",
+    "jaipur","jodhpur","udaipur","kota","ajmer","bikaner","bharatpur","sikar","alwar","barmer","nagaur","dausa","jhunjhunu","bhilwara","pali","churu","tonk","bundi","baran","jhalawar","dholpur","karauli","sawai","madhopur","deeg","ganganagar","hanumangarh","jaisalmer","jalore","jalor","sirohi","balotra","phalodi","beawar","chittorgarh","banswara","dungarpur","rajsamand","pratapgarh","salumbar","kotputli","behror","khairthal","tijara","didwana","kuchaman",
+    "जयपुर","जोधपुर","उदयपुर","कोटा","अजमेर","बीकानेर","भरतपुर","सीकर","अलवर","बाड़मेर","नागौर","दौसा","झुंझुनू","झुंझुनूं","भीलवाड़ा","पाली","चूरू","टोंक","बूंदी","बारां","झालावाड़","धौलपुर","करौली","सवाई","माधोपुर","डीग","गंगानगर","श्रीगंगानगर","हनुमानगढ़","जैसलमेर","जालोर","जालौर","सिरोही","बालोतरा","फलोदी","ब्यावर","चित्तौड़गढ़","बांसवाड़ा","डूंगरपुर","राजसमंद","प्रतापगढ़","सलूंबर","कोटपूतली","बहरोड़","खैरथल","तिजारा","डीडवाना","कुचामन"
+  ]);
+  const INCIDENT_RX = /(?:protest|dharna|firing|murder|lathicharge|paper\s*leak|scam|bribe|acb|accident|fire|clash|violence|blackout|water\s*crisis|curfew|encroachment|strike|rape|robbery|arrest|blast|raid|seized|धरना|प्रदर्शन|फायरिंग|हत्या|लाठीचार्ज|पेपर\s*लीक|घोटाला|रिश्वत|एसीबी|ट्रैप|हादसा|आग|बवाल|हंगामा|झड़प|कटौती|किल्लत|संकट|जाम|अतिक्रमण|गिरफ्तार|विरोध|छापा|सीज|हड़ताल)/i;
+  const SPORTS_RX = /(?:cricket|ipl|legend\s*league|trophy|jersey|match|bollywood|film|rashifal|क्रिकेट|लीजेंड\s*लीग|ट्रॉफी|जर्सी|मैच|बॉलीवुड|फिल्म|राशिफल)/i;
+
+  let _geoState = { items: [], payload: null, heatmap: null, scopeDiv: "", lens: "all", soundOn: true, wrStreamOn: true, ribStreamOpen: true };
   let _geoMetrics = null;
   let _dismissedSpikes = {};
   let _alertedSpikeKeys = new Set();
+  let _activeSpikeIdx = 0;
+
+  // IG-Live Streamer state (independent pause-on-hover per viewport: rib, mini, wr)
+  let _streamCtx = { title: "", query: "", district: "", division: "", posts: [], key: "" };
+  const _streamEngine = {
+    rib: { idx: 0, paused: false, visible: [] },
+    mini: { idx: 0, paused: false, visible: [] },
+    wr: { idx: 0, paused: false, visible: [] },
+  };
+  let _streamTimer = null;
 
   function _esc(s) {
     return String(s || "").replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
   }
 
-  function _extractQuickTopic(items, fallbackTitle) {
-    if (!items || !items.length) return fallbackTitle || "";
-    const freq = {};
-    items.slice(0, 25).forEach(it => {
+  function _isCityOnly(label) {
+    const toks = String(label || "").toLowerCase().replace(/[^a-zऀ-ॿ\s]/g, " ").trim().split(/\s+/).filter(w => w.length >= 2);
+    return !toks.length || toks.every(w => CITY_STOP.has(w));
+  }
+
+  function _cleanHeadlineMudda(rawText) {
+    let s = String(rawText || "").replace(/https?:\/\/\S+|@\w+/g, " ").replace(/\s+/g, " ").trim();
+    s = s.replace(/^(?:breaking\s*news|breaking|ब्रेकिंग|बड़ी\s*खबर|ताजा\s*खबर|[A-Za-zऀ-ॿ]{3,18}\s*(?:न्यूज|news|में|से)?\s*[:\-–—|,])\s*/i, "").trim();
+    for (const sep of [" | ", " - ", " — ", "। ", ". "]) {
+      if (s.includes(sep)) {
+        const h = s.split(sep)[0].trim();
+        if (h.length >= 16) { s = h; break; }
+      }
+    }
+    if (s.length > 58) s = s.slice(0, 55).replace(/\s+\S*$/, "") + "…";
+    return s;
+  }
+
+  function _fallbackClusterMudda(items) {
+    if (!items || !items.length) return { title: "", query: "", posts: [] };
+    // Filter out pure sports/cricket if real news/civic items exist
+    const nonSports = items.filter(it => !SPORTS_RX.test(String(it.text || "")));
+    const pool = nonSports.length ? nonSports : items;
+    // Group by top non-city distinctive word to find the most talked-about SAME issue
+    const wordBuckets = {};
+    pool.slice(0, 60).forEach(it => {
       const txt = String(it.text || "").replace(/https?:\/\/\S+|@\w+/g, " ");
       const words = txt.match(/[A-Za-z]{4,}|[ऀ-ॿ]{3,}/g) || [];
       const seen = new Set();
       words.forEach(w => {
         const wl = w.toLowerCase();
-        if (TOPIC_STOP.has(wl) || seen.has(wl)) return;
+        if (CITY_STOP.has(wl) || seen.has(wl)) return;
         seen.add(wl);
-        freq[wl] = (freq[wl] || 0) + (it.sentiment === "negative" ? 2 : 1);
+        if (!wordBuckets[wl]) wordBuckets[wl] = { word: w, items: [], score: 0 };
+        wordBuckets[wl].items.push(it);
+        wordBuckets[wl].score += (it.source === "X" ? 3 : 2) + (it.sentiment === "negative" ? 2 : 0);
       });
     });
-    const top = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]);
-    if (top.length) return top.map(w => w[0].toUpperCase() + w.slice(1)).join(" · ");
-    return (items[0].department && items[0].department !== "General / Admin") ? items[0].department : (fallbackTitle || "Active Buzz");
+    const best = Object.values(wordBuckets).sort((a, b) => (b.items.length - a.items.length) || (b.score - a.score))[0];
+    if (best && best.items.length >= 2) {
+      const rep = best.items.slice().sort((a, b) => ((b.sentiment === "negative" ? 1 : 0) - (a.sentiment === "negative" ? 1 : 0)) || ((b.likes || 0) - (a.likes || 0)) || ((b.ts || 0) - (a.ts || 0)))[0];
+      return { title: _cleanHeadlineMudda(rep.text), query: best.word, posts: best.items.slice(0, 12) };
+    }
+    const rep0 = pool.slice().sort((a, b) => ((b.sentiment === "negative" ? 1 : 0) - (a.sentiment === "negative" ? 1 : 0)) || ((b.ts || 0) - (a.ts || 0)))[0];
+    return { title: _cleanHeadlineMudda(rep0.text), query: (best && best.word) || "", posts: pool.slice(0, 10) };
+  }
+
+  function _relTime(ts) {
+    if (!ts) return "just now";
+    const diff = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts)));
+    if (diff < 60) return diff + "s ago";
+    if (diff < 3600) return Math.floor(diff / 60) + "m ago";
+    if (diff < 86400) return Math.floor(diff / 3600) + "h ago";
+    return Math.floor(diff / 86400) + "d ago";
   }
 
   function _computeGeoMetrics() {
@@ -2781,29 +2823,44 @@
     Object.keys(DIST_COORDS).forEach(d => {
       distMap[d] = {
         district: d, div: DIST_COORDS[d].div, x: DIST_COORDS[d].x, y: DIST_COORDS[d].y,
-        total: 0, pos: 0, neg: 0, neu: 0, r45: 0, r2h: 0, neg45: 0, inc45: 0, incTotal: 0,
-        platforms: new Set(), items: [], topTopic: "", latestHeadline: "", velocity: 1.0,
-        spikeLevel: "NONE", heat: 0
+        total: 0, xCount: 0, pos: 0, neg: 0, neu: 0, r45: 0, r2h: 0, neg45: 0,
+        items: [], issues: [], streamPosts: [],
+        topIssue: "", topIssueQuery: "", latestHeadline: "", velocity: 1.0,
+        spikeLevel: "NONE", spikeType: "", heat: 0
       };
     });
     const divMap = {};
     DIV_ORDER.forEach(dv => {
       divMap[dv] = {
-        division: dv, total: 0, pos: 0, neg: 0, neu: 0, r45: 0, r2h: 0,
-        topTopic: "", latestHeadline: "", heat: 0, risk: "CALM", spikeCount: 0, hottestDistrict: ""
+        division: dv, total: 0, xCount: 0, pos: 0, neg: 0, neu: 0, r45: 0,
+        topIssue: "", topIssueQuery: "", issues: [], latestHeadline: "",
+        heat: 0, risk: "CALM", spikeCount: 0, hottestDistrict: ""
       };
     });
 
-    // 1. Seed from backend heatmap summary (division_heat & district_heat) so counts stay rich even before scrolling
+    // 1. Hydrate from Backend Multi-News Clustering Engine (heatmap.district_heat & division_heat & live_spikes)
     const hm = _geoState.heatmap;
     if (hm && Array.isArray(hm.district_heat)) {
       hm.district_heat.forEach(dh => {
         const r = distMap[dh.district];
         if (!r) return;
         r.total = Math.max(r.total, Number(dh.total || 0));
+        r.xCount = Math.max(r.xCount, Number(dh.x_count || 0));
         r.pos = Math.max(r.pos, Number(dh.pos || 0));
         r.neg = Math.max(r.neg, Number(dh.neg || 0));
         r.neu = Math.max(r.neu, Number(dh.neu || 0));
+        r.r45 = Math.max(r.r45, Number(dh.r45 || 0));
+        r.r2h = Math.max(r.r2h, Number(dh.r2h || 0));
+        if (dh.top_issue && !_isCityOnly(dh.top_issue)) r.topIssue = dh.top_issue;
+        if (dh.top_issue_query && !_isCityOnly(dh.top_issue_query)) r.topIssueQuery = dh.top_issue_query;
+        if (Array.isArray(dh.issues) && dh.issues.length) r.issues = dh.issues;
+        if (Array.isArray(dh.stream_posts) && dh.stream_posts.length) r.streamPosts = dh.stream_posts;
+        if (dh.latest_headline) r.latestHeadline = dh.latest_headline;
+        if (dh.spike_level && dh.spike_level !== "NONE") {
+          r.spikeLevel = dh.spike_level;
+          r.spikeType = dh.spike_type || "INCIDENT";
+          r.velocity = Number(dh.velocity || 1.8);
+        }
       });
     }
     if (hm && Array.isArray(hm.division_heat)) {
@@ -2811,14 +2868,18 @@
         const dr = divMap[dv.division];
         if (!dr) return;
         dr.total = Math.max(dr.total, Number(dv.total || 0));
+        dr.xCount = Math.max(dr.xCount, Number(dv.x_count || 0));
         dr.pos = Math.max(dr.pos, Number(dv.pos || 0));
         dr.neg = Math.max(dr.neg, Number(dv.neg || 0));
         dr.neu = Math.max(dr.neu, Number(dv.neu || 0));
-        if (dv.top_issue) dr.topTopic = dv.top_issue;
+        dr.r45 = Math.max(dr.r45, Number(dv.r45 || 0));
+        if (dv.top_issue && !_isCityOnly(dv.top_issue)) dr.topIssue = dv.top_issue;
+        if (dv.top_issue_query && !_isCityOnly(dv.top_issue_query)) dr.topIssueQuery = dv.top_issue_query;
+        if (Array.isArray(dv.issues) && dv.issues.length) dr.issues = dv.issues;
       });
     }
 
-    // 2. Analyze live items for real-time 45m/2h burst velocity, incident signals & district hot topics
+    // 2. Blend live feed items so map works immediately on page 1 before Heatmap API even returns
     const itemPool = [];
     const seenId = new Set();
     const pushArr = arr => (arr || []).forEach(it => {
@@ -2827,125 +2888,162 @@
     pushArr(_geoState.items);
     if (_geoState.payload && _geoState.payload.items) pushArr(_geoState.payload.items);
 
-    const itemDistCount = {};
-    const itemDivCount = {};
     itemPool.forEach(it => {
       const ts = Number(it.ts || 0);
       const ageS = ts > 0 ? Math.max(0, now - ts) : 99999;
-      const in45 = ageS <= 2700;
-      const in2h = ageS <= 7200;
-      const isNeg = it.sentiment === "negative";
-      const isPos = it.sentiment === "positive";
-      const isInc = INCIDENT_RX.test(String(it.text || ""));
       const d = it.district;
       const dv = (d && DIST_COORDS[d]) ? DIST_COORDS[d].div : (divMap[it.division] ? it.division : "");
-
       if (d && distMap[d]) {
         const r = distMap[d];
-        itemDistCount[d] = (itemDistCount[d] || 0) + 1;
         r.items.push(it);
-        if (in45) { r.r45++; if (isNeg) r.neg45++; if (isInc) r.inc45++; }
-        if (in2h) r.r2h++;
-        if (isInc) r.incTotal++;
-        if (it.source) r.platforms.add(it.source);
-        if (!r.latestHeadline && it.text) r.latestHeadline = String(it.text).slice(0, 120);
+        if (ageS <= 2700) { r.r45 = Math.max(r.r45, 1); if (it.sentiment === "negative") r.neg45++; }
       }
       if (dv && divMap[dv]) {
         const dr = divMap[dv];
-        itemDivCount[dv] = (itemDivCount[dv] || 0) + 1;
-        if (in45) dr.r45++;
-        if (in2h) dr.r2h++;
-        if (!dr.latestHeadline && it.text) dr.latestHeadline = String(it.text).slice(0, 120);
+        if (!dr.latestHeadline && it.text && !SPORTS_RX.test(it.text)) dr.latestHeadline = String(it.text).slice(0, 125);
       }
     });
 
-    // Reconcile live item counts with seeded counts + compute velocity & spike level
-    let maxDistTot = 1;
+    let maxDistMetric = 1;
+    const lens = _geoState.lens || "all";
     Object.values(distMap).forEach(r => {
       if (r.items.length > r.total) {
         r.total = r.items.length;
+        r.xCount = r.items.filter(x => x.source === "X").length;
         r.pos = r.items.filter(x => x.sentiment === "positive").length;
         r.neg = r.items.filter(x => x.sentiment === "negative").length;
         r.neu = Math.max(0, r.total - r.pos - r.neg);
       }
-      if (r.total > maxDistTot) maxDistTot = r.total;
-      r.topTopic = _extractQuickTopic(r.items, r.div + " News");
-      // Map heatmap tiles to district if matched
-      if (hm && Array.isArray(hm.tiles)) {
-        const mt = hm.tiles.find(t => (t.top_districts || []).includes(r.district));
-        if (mt && mt.topic) r.topTopic = mt.topic;
+      if ((!r.topIssue || _isCityOnly(r.topIssue)) && r.items.length) {
+        const fb = _fallbackClusterMudda(r.items);
+        if (fb.title && !_isCityOnly(fb.title)) r.topIssue = fb.title;
+        if (fb.query && !_isCityOnly(fb.query)) r.topIssueQuery = fb.query;
+        if (!r.streamPosts.length && fb.posts.length) r.streamPosts = fb.posts;
       }
-      const olderCnt = Math.max(0, r.total - r.r45);
-      const basePer45 = Math.max(0.45, olderCnt / 14.0);
-      r.velocity = Number((r.r45 / basePer45).toFixed(1));
-      const plats = r.platforms.size;
-      if ((r.r45 >= 3) || (r.r45 >= 2 && (r.neg45 >= 1 || r.inc45 >= 1)) || (r.r2h >= 4 && r.neg >= 2 && plats >= 2) || (r.velocity >= 2.8 && r.r2h >= 3)) {
-        r.spikeLevel = "CRITICAL";
-      } else if ((r.r45 >= 2) || (r.r2h >= 3 && (r.neg >= 1 || r.incTotal >= 1)) || (r.r2h >= 2 && plats >= 2)) {
-        r.spikeLevel = "SURGE";
-      } else {
-        r.spikeLevel = "NONE";
+      if (!r.streamPosts.length && r.items.length) {
+        r.streamPosts = r.items.slice().sort((a, b) => ((b.sentiment === "negative" ? 1 : 0) - (a.sentiment === "negative" ? 1 : 0)) || ((b.ts || 0) - (a.ts || 0))).slice(0, 10);
       }
+      if (!r.latestHeadline && r.streamPosts.length) r.latestHeadline = String(r.streamPosts[0].text || "").slice(0, 130);
+
+      // Client fallback spike detection if backend live_spikes hasn't loaded yet (strictly excludes sports!)
+      if (r.spikeLevel === "NONE" && r.items.length >= 2) {
+        const recent45 = r.items.filter(x => (now - Number(x.ts || 0)) <= 2700 && !SPORTS_RX.test(String(x.text || "")));
+        const inc45 = recent45.filter(x => x.sentiment === "negative" || INCIDENT_RX.test(String(x.text || "")));
+        if (inc45.length >= 2 || recent45.length >= 4) {
+          r.r45 = Math.max(r.r45, recent45.length);
+          r.velocity = Number((recent45.length / Math.max(0.5, (r.total - recent45.length) / 12)).toFixed(1));
+          r.spikeLevel = inc45.length >= 2 ? "CRITICAL" : "SURGE";
+          r.spikeType = inc45.length >= 1 ? "INCIDENT" : "X_VIRAL";
+        }
+      }
+
+      const mVal = lens === "x" ? r.xCount : (lens === "crisis" ? r.neg : (lens === "pos" ? r.pos : r.total));
+      r.lensVal = mVal;
+      if (mVal > maxDistMetric) maxDistMetric = mVal;
     });
 
     Object.values(distMap).forEach(r => {
-      const baseHeat = r.total > 0 ? Math.min(100, Math.round((r.total / maxDistTot) * 75 + (r.neg * 6) + (r.r45 * 10))) : 0;
-      r.heat = r.spikeLevel === "CRITICAL" ? Math.max(88, baseHeat) : (r.spikeLevel === "SURGE" ? Math.max(68, baseHeat) : baseHeat);
+      const baseHeat = r.lensVal > 0 ? Math.min(100, Math.round((r.lensVal / maxDistMetric) * 76 + (r.neg * 5) + (r.r45 * 8))) : 0;
+      r.heat = (lens === "all" || lens === "crisis") && r.spikeLevel === "CRITICAL" ? Math.max(88, baseHeat) : baseHeat;
     });
 
-    let maxDivTot = 1;
+    // Prefer backend clustered live_spikes (guaranteed same-story muddas & ZERO city names!)
+    let spikes = [];
+    if (hm && Array.isArray(hm.live_spikes) && hm.live_spikes.length) {
+      spikes = hm.live_spikes.filter(s => s && s.mudda && !_isCityOnly(s.mudda));
+    } else {
+      spikes = Object.values(distMap)
+        .filter(r => r.spikeLevel !== "NONE" && r.topIssue && !_isCityOnly(r.topIssue))
+        .sort((a, b) => ((b.spikeLevel === "CRITICAL" ? 1 : 0) - (a.spikeLevel === "CRITICAL" ? 1 : 0)) || (b.r45 - a.r45) || (b.xCount - a.xCount))
+        .map(r => ({
+          id: "sp_" + r.district.toLowerCase(),
+          district: r.district,
+          division: r.div,
+          mudda: r.topIssue,
+          search_query: r.topIssueQuery || r.district,
+          spike_level: r.spikeLevel,
+          spike_type: r.spikeType || "INCIDENT",
+          total: r.total,
+          x_count: r.xCount,
+          r45: r.r45,
+          neg: r.neg,
+          pos: r.pos,
+          velocity: r.velocity,
+          platforms: ["X", "News"],
+          latest_headline: r.latestHeadline,
+          stream_posts: r.streamPosts
+        }));
+    }
+
+    let maxDivMetric = 1;
     DIV_ORDER.forEach(dv => {
       const dr = divMap[dv];
       const subDists = DIV_GEO[dv].districts.map(d => distMap[d]);
-      const sumSub = subDists.reduce((a, b) => a + b.total, 0);
+      const sumTot = subDists.reduce((a, b) => a + b.total, 0);
+      const sumX = subDists.reduce((a, b) => a + b.xCount, 0);
       const sumNeg = subDists.reduce((a, b) => a + b.neg, 0);
       const sumPos = subDists.reduce((a, b) => a + b.pos, 0);
-      if (sumSub > dr.total) {
-        dr.total = sumSub;
-        dr.neg = Math.max(dr.neg, sumNeg);
-        dr.pos = Math.max(dr.pos, sumPos);
+      if (sumTot > dr.total) {
+        dr.total = sumTot; dr.xCount = Math.max(dr.xCount, sumX);
+        dr.neg = Math.max(dr.neg, sumNeg); dr.pos = Math.max(dr.pos, sumPos);
         dr.neu = Math.max(0, dr.total - dr.pos - dr.neg);
       }
-      if (dr.total > maxDivTot) maxDivTot = dr.total;
-      dr.spikeCount = subDists.filter(x => x.spikeLevel === "CRITICAL" || x.spikeLevel === "SURGE").length;
+      dr.spikeCount = spikes.filter(s => s.division === dv).length;
       const topSub = subDists.slice().sort((a, b) => (b.heat - a.heat) || (b.total - a.total))[0];
       if (topSub && topSub.total > 0) {
         dr.hottestDistrict = topSub.district;
-        if (!dr.topTopic) dr.topTopic = topSub.topTopic;
+        if (!dr.topIssue || _isCityOnly(dr.topIssue)) {
+          dr.topIssue = topSub.topIssue;
+          dr.topIssueQuery = topSub.topIssueQuery;
+        }
         if (!dr.latestHeadline) dr.latestHeadline = topSub.latestHeadline;
       }
+      dr.lensVal = lens === "x" ? dr.xCount : (lens === "crisis" ? dr.neg : (lens === "pos" ? dr.pos : dr.total));
+      if (dr.lensVal > maxDivMetric) maxDivMetric = dr.lensVal;
     });
 
     DIV_ORDER.forEach(dv => {
       const dr = divMap[dv];
-      dr.heat = dr.total > 0 ? Math.min(100, Math.round((dr.total / maxDivTot) * 80 + (dr.neg * 4) + (dr.spikeCount * 12))) : 0;
-      if (dr.spikeCount > 0 || dr.neg >= 6) dr.risk = "CRITICAL";
+      dr.heat = dr.lensVal > 0 ? Math.min(100, Math.round((dr.lensVal / maxDivMetric) * 80 + (dr.spikeCount * 12))) : 0;
+      if (lens === "pos") dr.risk = dr.pos > 0 ? "POSITIVE" : "CALM";
+      else if (lens === "crisis") dr.risk = dr.neg >= 4 ? "CRITICAL" : (dr.neg >= 1 ? "ELEVATED" : "CALM");
+      else if (dr.spikeCount > 0 || dr.neg >= 6) dr.risk = "CRITICAL";
       else if (dr.neg >= 3 || dr.heat >= 65) dr.risk = "ELEVATED";
       else if (dr.pos > dr.neg && dr.pos >= 3) dr.risk = "POSITIVE";
       else if (dr.total > 0) dr.risk = "ACTIVE";
       else dr.risk = "CALM";
     });
 
-    const spikes = Object.values(distMap)
-      .filter(r => r.spikeLevel !== "NONE")
-      .sort((a, b) => ((b.spikeLevel === "CRITICAL" ? 1 : 0) - (a.spikeLevel === "CRITICAL" ? 1 : 0)) || (b.r45 - a.r45) || (b.velocity - a.velocity) || (b.neg - a.neg));
-
-    const rankedDists = Object.values(distMap)
-      .filter(r => r.total > 0)
-      .sort((a, b) => (b.heat - a.heat) || (b.total - a.total));
-
-    return { distMap, divMap, spikes, rankedDists, updatedAt: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) };
+    const rankedDists = Object.values(distMap).filter(r => r.total > 0).sort((a, b) => (b.heat - a.heat) || (b.xCount - a.xCount) || (b.total - a.total));
+    return { distMap, divMap, spikes, rankedDists };
   }
 
   function _divFill(dr, isSelected) {
-    if (!dr || dr.total === 0) return isSelected ? "rgba(30,58,138,0.45)" : "rgba(15,23,42,0.88)";
+    if (!dr || dr.lensVal === 0) return isSelected ? "rgba(30,58,138,0.38)" : "rgba(15,23,42,0.88)";
     if (dr.risk === "CRITICAL") return "url(#geoGradCrit)";
     if (dr.risk === "ELEVATED") return "url(#geoGradHot)";
     if (dr.risk === "POSITIVE") return "url(#geoGradPos)";
     return "url(#geoGradActive)";
   }
 
+  function _distPolyFill(r) {
+    const lens = _geoState.lens || "all";
+    if (!r || r.lensVal === 0) return "rgba(15, 23, 42, 0.90)";
+    if (lens === "pos") return r.pos >= 3 ? "rgba(16, 185, 129, 0.52)" : "rgba(6, 95, 70, 0.56)";
+    if (lens === "crisis") return r.neg >= 3 ? "rgba(239, 68, 68, 0.58)" : "rgba(190, 18, 60, 0.48)";
+    if (lens === "x") return r.xCount >= 5 ? "rgba(14, 165, 233, 0.56)" : "rgba(3, 105, 161, 0.48)";
+    if (r.spikeLevel === "CRITICAL") return "url(#geoGradCrit)";
+    if (r.spikeLevel === "SURGE") return "url(#geoGradHot)";
+    if (r.neg >= 2 && r.neg >= r.pos) return "rgba(225, 29, 72, 0.48)";
+    if (r.pos > r.neg && r.pos >= 2) return "url(#geoGradPos)";
+    return "url(#geoGradActive)";
+  }
+
   function _distColor(r) {
+    const lens = _geoState.lens || "all";
+    if (lens === "pos") return r.pos > 0 ? { fill: "#10b981", stroke: "#a7f3d0", glow: "#10b981" } : { fill: "#334155", stroke: "#64748b", glow: "none" };
+    if (lens === "crisis") return r.neg >= 3 ? { fill: "#ef4444", stroke: "#fecaca", glow: "#ef4444" } : (r.neg > 0 ? { fill: "#f43f5e", stroke: "#fda4af", glow: "#f43f5e" } : { fill: "#334155", stroke: "#64748b", glow: "none" });
+    if (lens === "x") return r.xCount >= 5 ? { fill: "#0ea5e9", stroke: "#e0f2fe", glow: "#38bdf8" } : (r.xCount > 0 ? { fill: "#0284c7", stroke: "#bae6fd", glow: "#0ea5e9" } : { fill: "#334155", stroke: "#64748b", glow: "none" });
     if (r.spikeLevel === "CRITICAL") return { fill: "#ef4444", stroke: "#fecaca", glow: "#ef4444" };
     if (r.spikeLevel === "SURGE") return { fill: "#f97316", stroke: "#fed7aa", glow: "#f97316" };
     if (r.neg >= 2 && r.neg >= r.pos) return { fill: "#f43f5e", stroke: "#fda4af", glow: "#f43f5e" };
@@ -2958,79 +3056,275 @@
     if (!_geoMetrics) return "";
     const { distMap, divMap } = _geoMetrics;
     const scope = _geoState.scopeDiv && DIV_GEO[_geoState.scopeDiv] ? _geoState.scopeDiv : "";
-    const vb = scope ? DIV_GEO[scope].zoom : "0 0 600 540";
-    const hStyle = isBig ? 'class="w-full h-full max-h-[74vh]"' : 'class="w-full h-[265px]"';
+    const gScope = scope ? DIV_GEO[scope] : null;
+    const vb = gScope ? gScope.zoom : "0 0 600 540";
+    const hStyle = isBig ? 'class="w-full h-full max-h-[75vh]"' : 'class="w-full h-[280px]"';
 
-    // 1. Division polygons
-    const polys = DIV_ORDER.map(dv => {
-      const g = DIV_GEO[dv];
-      const dr = divMap[dv];
-      const dimmed = Boolean(scope && scope !== dv);
-      const strokeClr = scope === dv ? "#38bdf8" : (dr.risk === "CRITICAL" ? "#f87171" : (dr.risk === "ELEVATED" ? "#fb923c" : (dr.risk === "POSITIVE" ? "#34d399" : "#334155")));
-      const sw = scope === dv ? 2.4 : (dr.risk === "CRITICAL" ? 1.8 : 1.2);
-      const op = dimmed ? 0.22 : 1;
-      return `<g opacity="${op}" class="geo-div-poly" data-geodiv="${_esc(dv)}"
-                 onmouseenter="window._geoHoverDiv(event,'${_esc(dv)}',${isBig ? 1 : 0})"
-                 onmousemove="window._geoMoveHud(event,${isBig ? 1 : 0})"
-                 onmouseleave="window._geoHideHud(${isBig ? 1 : 0})"
-                 onclick="window._geoClickDiv('${_esc(dv)}')">
-        <polygon points="${g.poly}" fill="${_divFill(dr, scope === dv)}" stroke="${strokeClr}" stroke-width="${sw}" stroke-linejoin="round"/>
-        ${!scope ? `<text x="${g.lx}" y="${g.ly - 4}" text-anchor="middle" fill="#e2e8f0" font-size="11.5" font-weight="800" style="pointer-events:none;text-shadow:0 1px 4px #000">${_esc(dv.toUpperCase())}</text>
-        <text x="${g.lx}" y="${g.ly + 11}" text-anchor="middle" fill="${dr.risk === 'CRITICAL' ? '#fca5a5' : (dr.risk === 'POSITIVE' ? '#6ee7b7' : '#94a3b8')}" font-size="9.5" font-weight="700" style="pointer-events:none">${dr.total} posts${dr.neg ? ' · -' + dr.neg : ''}</text>` : ""}
-      </g>`;
-    }).join("");
+    // Scale typography & pins dynamically to the active viewBox so both small divisions (Bharatpur/Kota) & big ones (Jodhpur/All RJ) look crisp!
+    const vbW = gScope ? Number(gScope.vw || 200) : 600;
+    const kS = scope ? Math.max(0.28, Math.min(0.62, vbW / 380)) : 1.0;
 
-    // 2. District heat nodes (all 41 in full view for active districts; ALL districts of the selected Division in zoomed view!)
-    const targetDists = scope
-      ? DIV_GEO[scope].districts.map(d => distMap[d])
-      : Object.values(distMap).filter(r => r.total > 0 || r.spikeLevel !== "NONE");
+    let mapBody = "";
 
-    const nodes = targetDists.map(r => {
-      const c = _distColor(r);
-      const baseR = scope
-        ? (r.total > 0 ? Math.min(13, 6.5 + Math.sqrt(r.total) * 1.45) : 4.2)
-        : Math.min(14, 5.2 + Math.sqrt(r.total) * 1.65);
-      const isSpike = r.spikeLevel !== "NONE";
-      const lblSize = scope ? (isBig ? 6.8 : 7.4) : (isBig ? 9.5 : 8.5);
-      const showTopicPill = Boolean(scope && r.total > 0 && r.topTopic);
-      return `<g class="geo-dist-node" data-geodist="${_esc(r.district)}"
-                 onmouseenter="window._geoHoverDist(event,'${_esc(r.district)}',${isBig ? 1 : 0})"
-                 onmousemove="window._geoMoveHud(event,${isBig ? 1 : 0})"
-                 onmouseleave="window._geoHideHud(${isBig ? 1 : 0})"
-                 onclick="event.stopPropagation();window._geoClickDist('${_esc(r.district)}','${_esc(r.div)}')">
-        ${isSpike ? `<circle cx="${r.x}" cy="${r.y}" r="${baseR + 3}" fill="none" stroke="${c.glow}" stroke-width="${scope ? 1.5 : 2.2}" class="geo-spike-ring"/>
-                     <circle cx="${r.x}" cy="${r.y}" r="${baseR + 2}" fill="none" stroke="${c.stroke}" stroke-width="${scope ? 1.0 : 1.5}" class="geo-spike-ring-2"/>` : ""}
-        ${r.total > 0 ? `<circle cx="${r.x}" cy="${r.y}" r="${baseR + (scope ? 3.5 : 5)}" fill="${c.glow}" opacity="0.22"/>` : ""}
-        <circle cx="${r.x}" cy="${r.y}" r="${baseR}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${isSpike ? 1.8 : 1.1}"/>
-        ${r.total > 0 ? `<text x="${r.x}" y="${r.y + (scope ? 2.4 : 3.1)}" text-anchor="middle" fill="#ffffff" font-size="${scope ? 6.2 : 8.2}" font-weight="900" style="pointer-events:none">${r.total}</text>` : ""}
-        ${(scope || isSpike || r.heat >= 55) ? `<text x="${r.x}" y="${r.y + baseR + (scope ? 7.5 : 10.5)}" text-anchor="middle" fill="${isSpike ? '#fecaca' : '#f8fafc'}" font-size="${lblSize}" font-weight="800" style="pointer-events:none;paint-order:stroke;stroke:#020617;stroke-width:${scope ? 2.2 : 3}px">${_esc(r.district)}</text>` : ""}
-        ${showTopicPill ? `<text x="${r.x}" y="${r.y + baseR + 14.5}" text-anchor="middle" fill="#fcd34d" font-size="5.6" font-weight="700" style="pointer-events:none;paint-order:stroke;stroke:#020617;stroke-width:1.8px">🔥 ${_esc(r.topTopic.slice(0, 20))}</text>` : ""}
-      </g>`;
-    }).join("");
+    if (!scope) {
+      // ================================================================
+      // STATE VIEW: AUTHENTIC RAJASTHAN MAP (7 Divisions + 41 District Grid)
+      // ================================================================
+      const stateGlow = `<polygon points="${RJ_OUTLINE}" fill="rgba(14,165,233,0.06)" stroke="#38bdf8" stroke-width="3.2" stroke-linejoin="round" opacity="0.45" filter="url(#geoSoftGlow)"/>`;
+
+      const divPolys = DIV_ORDER.map(dv => {
+        const g = DIV_GEO[dv];
+        const dr = divMap[dv];
+        const strokeClr = dr.risk === "CRITICAL" ? "#f87171" : (dr.risk === "ELEVATED" ? "#fb923c" : (dr.risk === "POSITIVE" ? "#34d399" : "#38bdf8"));
+        const sw = dr.risk === "CRITICAL" ? 1.8 : 1.3;
+        const innerDistLines = g.districts.map(dn => {
+          const dc = DIST_COORDS[dn];
+          return dc && dc.poly ? `<polygon points="${dc.poly}" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="0.65" stroke-linejoin="round" style="pointer-events:none"/>` : "";
+        }).join("");
+        return `<g class="geo-div-poly"
+                   onmouseenter="window._geoHoverDiv(event,'${_esc(dv)}',${isBig ? 1 : 0})"
+                   onmousemove="window._geoMoveHud(event,${isBig ? 1 : 0})"
+                   onmouseleave="window._geoHideHud(${isBig ? 1 : 0})"
+                   onclick="window._geoClickDiv('${_esc(dv)}')">
+          <polygon points="${g.poly}" fill="${_divFill(dr, false)}" stroke="${strokeClr}" stroke-width="${sw}" stroke-linejoin="round"/>
+          ${innerDistLines}
+          <text x="${g.lx}" y="${g.ly - 3}" text-anchor="middle" fill="#f8fafc" font-size="${isBig ? 11.5 : 11}" font-weight="900" style="pointer-events:none;paint-order:stroke;stroke:#020617;stroke-width:3px">${_esc(dv.toUpperCase())}</text>
+          <text x="${g.lx}" y="${g.ly + 10}" text-anchor="middle" fill="${dr.risk === 'CRITICAL' ? '#fca5a5' : (dr.risk === 'POSITIVE' ? '#6ee7b7' : '#cbd5e1')}" font-size="9" font-weight="800" style="pointer-events:none;paint-order:stroke;stroke:#020617;stroke-width:2.4px">${dr.lensVal} ${(_geoState.lens === 'x') ? 'X' : 'posts'}${dr.neg && _geoState.lens !== 'pos' ? ' · -' + dr.neg : ''}</text>
+        </g>`;
+      }).join("");
+
+      const activeDists = Object.values(distMap).filter(r => r.lensVal > 0 || r.spikeLevel !== "NONE");
+      const distNodes = activeDists.map(r => {
+        const c = _distColor(r);
+        const val = r.lensVal;
+        const baseR = Math.min(12.5, 4.8 + Math.sqrt(Math.max(1, val)) * 1.35);
+        const isSpike = r.spikeLevel !== "NONE" && (_geoState.lens === "all" || _geoState.lens === "crisis");
+        return `<g class="geo-dist-node"
+                   onmouseenter="window._geoHoverDist(event,'${_esc(r.district)}',${isBig ? 1 : 0})"
+                   onmousemove="window._geoMoveHud(event,${isBig ? 1 : 0})"
+                   onmouseleave="window._geoHideHud(${isBig ? 1 : 0})"
+                   onclick="event.stopPropagation();window._geoClickDist('${_esc(r.district)}','${_esc(r.div)}')">
+          ${isSpike ? `<circle cx="${r.x}" cy="${r.y}" r="${baseR + 2.4}" fill="none" stroke="${c.glow}" stroke-width="2.0" class="geo-spike-ring"/>
+                       <circle cx="${r.x}" cy="${r.y}" r="${baseR + 1.6}" fill="none" stroke="${c.stroke}" stroke-width="1.3" class="geo-spike-ring-2"/>` : ""}
+          ${val > 0 ? `<circle cx="${r.x}" cy="${r.y}" r="${baseR + 4.2}" fill="${c.glow}" opacity="0.22"/>` : ""}
+          <circle cx="${r.x}" cy="${r.y}" r="${baseR}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${isSpike ? 1.7 : 1.0}"/>
+          ${val > 0 ? `<text x="${r.x}" y="${r.y + 2.8}" text-anchor="middle" fill="#ffffff" font-size="7.6" font-weight="900" style="pointer-events:none">${val}</text>` : ""}
+          ${(isSpike || r.heat >= 62) ? `<text x="${r.x}" y="${r.y + baseR + 9.5}" text-anchor="middle" fill="${isSpike ? '#fecaca' : '#fef08a'}" font-size="${isBig ? 8.6 : 8.0}" font-weight="800" style="pointer-events:none;paint-order:stroke;stroke:#020617;stroke-width:2.6px">${_esc(r.district)}</text>` : ""}
+        </g>`;
+      }).join("");
+
+      const stateBorderTop = `<polygon points="${RJ_OUTLINE}" fill="none" stroke="rgba(125,211,252,0.75)" stroke-width="1.6" stroke-linejoin="round" style="pointer-events:none"/>`;
+      mapBody = stateGlow + divPolys + stateBorderTop + distNodes;
+    } else {
+      // ================================================================
+      // DIVISION VIEW: AUTHENTIC DIVISION MAP WITH CHOROPLETH DISTRICT POLYGONS!
+      // ================================================================
+      const ghostState = `<polygon points="${RJ_OUTLINE}" fill="rgba(15,23,42,0.32)" stroke="rgba(71,85,105,0.28)" stroke-width="${(1.4 * kS).toFixed(2)}" stroke-dasharray="${(4 * kS).toFixed(1)},${(3 * kS).toFixed(1)}" style="pointer-events:none"/>`;
+      const divAura = `<polygon points="${gScope.poly}" fill="rgba(14,165,233,0.08)" stroke="#38bdf8" stroke-width="${(4.2 * kS).toFixed(2)}" stroke-linejoin="round" opacity="0.5" filter="url(#geoSoftGlow)" style="pointer-events:none"/>`;
+
+      const distPolys = gScope.districts.map(dn => {
+        const r = distMap[dn];
+        const dc = DIST_COORDS[dn];
+        if (!r || !dc || !dc.poly) return "";
+        const c = _distColor(r);
+        const isSpike = r.spikeLevel !== "NONE" && (_geoState.lens === "all" || _geoState.lens === "crisis");
+        const polyStroke = isSpike ? "#fca5a5" : (r.lensVal > 0 ? "#7dd3fc" : "#475569");
+        return `<polygon points="${dc.poly}" fill="${_distPolyFill(r)}" stroke="${polyStroke}" stroke-width="${((isSpike ? 2.1 : 1.3) * kS).toFixed(2)}" stroke-linejoin="round" class="geo-div-poly"
+                  onmouseenter="window._geoHoverDist(event,'${_esc(r.district)}',${isBig ? 1 : 0})"
+                  onmousemove="window._geoMoveHud(event,${isBig ? 1 : 0})"
+                  onmouseleave="window._geoHideHud(${isBig ? 1 : 0})"
+                  onclick="event.stopPropagation();window._geoClickDist('${_esc(r.district)}','${_esc(r.div)}')"/>`;
+      }).join("");
+
+      const divOuterRim = `<polygon points="${gScope.poly}" fill="none" stroke="#38bdf8" stroke-width="${(2.6 * kS).toFixed(2)}" stroke-linejoin="round" style="pointer-events:none"/>`;
+
+      const distLabelsAndPins = gScope.districts.map(dn => {
+        const r = distMap[dn];
+        if (!r) return "";
+        const c = _distColor(r);
+        const val = r.lensVal;
+        const baseR = (val > 0 ? Math.min(13.5, 7.2 + Math.sqrt(val) * 1.15) : 4.2) * kS;
+        const isSpike = r.spikeLevel !== "NONE" && (_geoState.lens === "all" || _geoState.lens === "crisis");
+        const hasRealMudda = Boolean(r.topIssue && !_isCityOnly(r.topIssue));
+        const shortName = r.district.replace("-Behror", "-Bhr").replace("-Tijara", "-Tjr").replace("-Kuchaman", "-Kch");
+        const nameFs = (isBig ? 11.2 : 11.8) * kS;
+        const muddaFs = (isBig ? 8.6 : 9.0) * kS;
+        const cntFs = (isBig ? 9.5 : 10.0) * kS;
+        return `<g class="geo-dist-node"
+                   onmouseenter="window._geoHoverDist(event,'${_esc(r.district)}',${isBig ? 1 : 0})"
+                   onmousemove="window._geoMoveHud(event,${isBig ? 1 : 0})"
+                   onmouseleave="window._geoHideHud(${isBig ? 1 : 0})"
+                   onclick="event.stopPropagation();window._geoClickDist('${_esc(r.district)}','${_esc(r.div)}')">
+          ${isSpike ? `<circle cx="${r.x}" cy="${r.y - 3 * kS}" r="${baseR + 3.2 * kS}" fill="none" stroke="${c.glow}" stroke-width="${(2.2 * kS).toFixed(2)}" class="geo-spike-ring"/>
+                       <circle cx="${r.x}" cy="${r.y - 3 * kS}" r="${baseR + 2.0 * kS}" fill="none" stroke="${c.stroke}" stroke-width="${(1.4 * kS).toFixed(2)}" class="geo-spike-ring-2"/>` : ""}
+          ${val > 0 ? `<circle cx="${r.x}" cy="${r.y - 3 * kS}" r="${baseR + 4.5 * kS}" fill="${c.glow}" opacity="0.25"/>` : ""}
+          <circle cx="${r.x}" cy="${r.y - 3 * kS}" r="${baseR}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${((isSpike ? 2.0 : 1.2) * kS).toFixed(2)}"/>
+          ${val > 0 ? `<text x="${r.x}" y="${r.y - 3 * kS + cntFs * 0.36}" text-anchor="middle" fill="#ffffff" font-size="${cntFs.toFixed(1)}" font-weight="900" style="pointer-events:none">${val}</text>` : ""}
+          <text x="${r.x}" y="${r.y - 3 * kS + baseR + nameFs * 1.05}" text-anchor="middle" fill="${isSpike ? '#fecaca' : '#ffffff'}" font-size="${nameFs.toFixed(1)}" font-weight="900" style="pointer-events:none;paint-order:stroke;stroke:#020617;stroke-width:${(3.4 * kS).toFixed(2)}px">${_esc(shortName)}</text>
+          ${(val > 0 && hasRealMudda) ? `<text x="${r.x}" y="${r.y - 3 * kS + baseR + nameFs * 1.05 + muddaFs * 1.22}" text-anchor="middle" fill="#fde047" font-size="${muddaFs.toFixed(1)}" font-weight="800" style="pointer-events:none;paint-order:stroke;stroke:#020617;stroke-width:${(2.6 * kS).toFixed(2)}px">🔥 ${_esc(r.topIssue.slice(0, 20))}</text>` : ""}
+        </g>`;
+      }).join("");
+
+      mapBody = ghostState + divAura + distPolys + divOuterRim + distLabelsAndPins;
+    }
 
     return `<svg viewBox="${vb}" ${hStyle} preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <pattern id="geoGridPat" width="28" height="28" patternUnits="userSpaceOnUse">
-          <path d="M 28 0 L 0 0 0 28" fill="none" stroke="rgba(56,189,248,0.065)" stroke-width="0.7"/>
+        <pattern id="geoGridPat" width="24" height="24" patternUnits="userSpaceOnUse">
+          <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(56,189,248,0.06)" stroke-width="0.6"/>
         </pattern>
-        <radialGradient id="geoGradCrit" cx="50%" cy="50%" r="65%">
-          <stop offset="0%" stop-color="rgba(239,68,68,0.52)"/><stop offset="100%" stop-color="rgba(127,29,29,0.72)"/>
-        </radialGradient>
-        <radialGradient id="geoGradHot" cx="50%" cy="50%" r="65%">
-          <stop offset="0%" stop-color="rgba(249,115,22,0.45)"/><stop offset="100%" stop-color="rgba(124,45,18,0.68)"/>
-        </radialGradient>
-        <radialGradient id="geoGradPos" cx="50%" cy="50%" r="65%">
-          <stop offset="0%" stop-color="rgba(16,185,129,0.40)"/><stop offset="100%" stop-color="rgba(6,78,59,0.65)"/>
-        </radialGradient>
-        <radialGradient id="geoGradActive" cx="50%" cy="50%" r="65%">
-          <stop offset="0%" stop-color="rgba(14,165,233,0.32)"/><stop offset="100%" stop-color="rgba(15,23,42,0.88)"/>
-        </radialGradient>
+        <filter id="geoSoftGlow" x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="3.5" result="blur"/>
+          <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+        <radialGradient id="geoGradCrit" cx="50%" cy="50%" r="68%"><stop offset="0%" stop-color="rgba(239,68,68,0.58)"/><stop offset="100%" stop-color="rgba(127,29,29,0.78)"/></radialGradient>
+        <radialGradient id="geoGradHot" cx="50%" cy="50%" r="68%"><stop offset="0%" stop-color="rgba(249,115,22,0.50)"/><stop offset="100%" stop-color="rgba(124,45,18,0.72)"/></radialGradient>
+        <radialGradient id="geoGradPos" cx="50%" cy="50%" r="68%"><stop offset="0%" stop-color="rgba(16,185,129,0.46)"/><stop offset="100%" stop-color="rgba(6,78,59,0.70)"/></radialGradient>
+        <radialGradient id="geoGradActive" cx="50%" cy="50%" r="68%"><stop offset="0%" stop-color="rgba(14,165,233,0.36)"/><stop offset="100%" stop-color="rgba(15,23,42,0.88)"/></radialGradient>
       </defs>
-      <rect x="-50" y="-50" width="700" height="640" fill="url(#geoGridPat)"/>
-      ${polys}
-      ${nodes}
+      <rect x="-120" y="-120" width="840" height="780" fill="url(#geoGridPat)"/>
+      ${mapBody}
     </svg>`;
   }
+
+  // ============================================================================
+  // INSTAGRAM-LIVE RISING COMMENT STREAMER ENGINE
+  // ============================================================================
+  function _platBadge(src) {
+    const s = String(src || "").toUpperCase();
+    if (s === "X") return { ico: "𝕏", cls: "bg-sky-500/25 border-sky-400/50 text-sky-200" };
+    if (s === "NEWSPAPER") return { ico: "🗞", cls: "bg-purple-500/25 border-purple-400/50 text-purple-200" };
+    if (s === "YOUTUBE") return { ico: "▶", cls: "bg-red-500/25 border-red-400/50 text-red-200" };
+    if (s === "FACEBOOK" || s === "INSTAGRAM") return { ico: "📘", cls: "bg-fuchsia-500/25 border-fuchsia-400/50 text-fuchsia-200" };
+    return { ico: "🌐", cls: "bg-emerald-500/25 border-emerald-400/50 text-emerald-200" };
+  }
+
+  function _bubbleHtml(post, compact) {
+    const pb = _platBadge(post.source);
+    const sDot = post.sentiment === "negative" ? "bg-red-500" : (post.sentiment === "positive" ? "bg-emerald-400" : "bg-slate-400");
+    const bdr = post.sentiment === "negative" ? "border-red-500/45 bg-red-950/55" : (post.sentiment === "positive" ? "border-emerald-500/40 bg-emerald-950/45" : "border-slate-700/70 bg-slate-900/80");
+    const safeUrl = (post.url && /^https?:\/\//i.test(post.url)) ? post.url : "";
+    const clk = safeUrl ? `window.open('${_esc(safeUrl)}','_blank','noopener')` : `window._geoOpenActiveStreamNews()`;
+    return `<div onclick="${clk}" class="ig-bubble cursor-pointer rounded-xl px-2.5 py-1.5 border ${bdr} hover:border-sky-400/80 shadow-sm shrink-0">
+      <div class="flex items-center justify-between gap-1.5 text-[9px] mb-0.5">
+        <div class="flex items-center gap-1 min-w-0">
+          <span class="px-1 py-0.2 rounded border ${pb.cls} font-black">${pb.ico}</span>
+          <span class="w-1.5 h-1.5 rounded-full ${sDot} shrink-0"></span>
+          <span class="font-extrabold text-white truncate max-w-[140px]">${_esc(post.author || post.handle || post.source)}</span>
+        </div>
+        <span class="text-slate-400 shrink-0">${_esc(post.time_str || _relTime(post.ts))}</span>
+      </div>
+      <div class="text-[10px] text-slate-100/95 leading-snug ${compact ? 'line-clamp-1' : 'line-clamp-2'}">${_esc(post.text || "")}</div>
+    </div>`;
+  }
+
+  function _spawnReactionSpark(viewportEl, post) {
+    if (!viewportEl) return;
+    const sp = document.createElement("span");
+    sp.className = "ig-spark text-sm";
+    sp.textContent = post.sentiment === "negative" ? "🚨" : (post.source === "X" ? "𝕏" : "🔥");
+    viewportEl.appendChild(sp);
+    setTimeout(() => sp.remove(), 1950);
+  }
+
+  function _pushNextBubble(slot, viewportId, maxShown, compact) {
+    const vp = document.getElementById(viewportId);
+    if (!vp || !_streamCtx.posts.length) return;
+    const st = _streamEngine[slot];
+    if (st.paused) return;
+    const post = _streamCtx.posts[st.idx % _streamCtx.posts.length];
+    st.idx = (st.idx + 1) % _streamCtx.posts.length;
+    st.visible.push(post);
+    if (st.visible.length > maxShown) st.visible.shift();
+    vp.innerHTML = st.visible.map(p => _bubbleHtml(p, compact)).join("");
+    if (slot === "wr" || slot === "rib") _spawnReactionSpark(vp, post);
+  }
+
+  function _setStreamSource(opts) {
+    const posts = (opts && Array.isArray(opts.posts) ? opts.posts : []).filter(p => p && p.text);
+    const key = `${opts.title || ""}|${posts.length}|${posts[0] ? posts[0].id : ""}`;
+    if (key === _streamCtx.key && posts.length) return;
+    _streamCtx = {
+      title: opts.title || "Live Regional Mudda",
+      query: opts.query || "",
+      district: opts.district || "",
+      division: opts.division || "",
+      posts,
+      key
+    };
+    ["rib", "mini", "wr"].forEach(k => { _streamEngine[k].idx = 0; _streamEngine[k].visible = []; });
+
+    const ribMeta = document.getElementById("geoRibIgMeta");
+    if (ribMeta) ribMeta.textContent = `${posts.length} matching post(s)`;
+    const miniWrap = document.getElementById("geoMiniIgWrap");
+    const miniTtl = document.getElementById("geoMiniIgTitle");
+    if (miniWrap) miniWrap.classList.toggle("hidden", posts.length === 0);
+    if (miniTtl) miniTtl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-500 animate-ping inline-block"></span> LIVE: ${_esc(_streamCtx.title.slice(0, 38))} (${posts.length})`;
+    const wrTtl = document.getElementById("geoWrIgTitle");
+    const wrCnt = document.getElementById("geoWrIgCount");
+    if (wrTtl) wrTtl.textContent = _streamCtx.title;
+    if (wrCnt) wrCnt.textContent = `${posts.length} posts`;
+
+    // Seed initial 2-3 bubbles immediately so user never waits for first tick!
+    const seedN = Math.min(posts.length, 3);
+    for (let i = 0; i < seedN; i++) {
+      _pushNextBubble("rib", "geoRibIgViewport", 3, true);
+      _pushNextBubble("mini", "geoMiniIgViewport", 3, false);
+      _pushNextBubble("wr", "geoWrIgViewport", 4, false);
+    }
+    if (!_streamTimer) {
+      _streamTimer = setInterval(() => {
+        if (!_streamCtx.posts.length) return;
+        const rib = document.getElementById("geoLiveSpikeRibbon");
+        if (rib && !rib.classList.contains("hidden") && _geoState.ribStreamOpen) {
+          _pushNextBubble("rib", "geoRibIgViewport", 3, true);
+        }
+        const mini = document.getElementById("geoMiniIgWrap");
+        if (mini && !mini.classList.contains("hidden")) {
+          _pushNextBubble("mini", "geoMiniIgViewport", 3, false);
+        }
+        const wrM = document.getElementById("geoWarRoomModal");
+        if (wrM && !wrM.classList.contains("hidden") && _geoState.wrStreamOn) {
+          _pushNextBubble("wr", "geoWrIgViewport", 4, false);
+        }
+      }, 2400);
+    }
+  }
+
+  window._geoPauseStream = function(slot, paused) {
+    if (_streamEngine[slot]) _streamEngine[slot].paused = Boolean(paused);
+    if (slot === "wr") {
+      const st = document.getElementById("geoWrIgStatus");
+      if (st) st.textContent = paused ? "⏸ Paused" : "▶ Streaming";
+    }
+  };
+
+  window._geoToggleRibbonStream = function() {
+    _geoState.ribStreamOpen = !_geoState.ribStreamOpen;
+    const w = document.getElementById("geoRibIgWrap");
+    const b = document.getElementById("geoSpikeRibStreamToggle");
+    if (w) w.classList.toggle("hidden", !_geoState.ribStreamOpen);
+    if (b) b.textContent = _geoState.ribStreamOpen ? "🔴 Live Stream ▾" : "▶ Live Stream ▸";
+  };
+
+  window._geoToggleWrOverlay = function() {
+    _geoState.wrStreamOn = !_geoState.wrStreamOn;
+    const ov = document.getElementById("geoWrIgOverlay");
+    const b = document.getElementById("geoWrStreamToggleBtn");
+    if (ov) ov.classList.toggle("hidden", !_geoState.wrStreamOn);
+    if (b) b.textContent = _geoState.wrStreamOn ? "🔴 IG-Live Stream: ON" : "▶ IG-Live Stream: OFF";
+  };
+
+  window._geoOpenActiveStreamNews = function() {
+    if (typeof window.openHeatmapDrilldown === "function") {
+      window.openHeatmapDrilldown({
+        q: _streamCtx.query || "",
+        district: _streamCtx.district || "",
+        division: _streamCtx.district ? "" : (_streamCtx.division || ""),
+        title: _streamCtx.title || "Live Mudda"
+      });
+    }
+  };
 
   function _renderDivTabs(hostId) {
     const el = document.getElementById(hostId);
@@ -3045,9 +3339,23 @@
       const cls = on
         ? "bg-orange-600 text-white font-extrabold shadow ring-1 ring-amber-300/70"
         : (dr.spikeCount > 0 ? "bg-red-950/75 border border-red-500/60 text-red-200 hover:bg-red-900/70 font-bold" : "bg-slate-800/85 text-slate-300 hover:bg-slate-700 font-semibold");
-      pills.push(`<button type="button" onclick="window._geoSetMapScope('${dv}')" class="px-2 py-0.5 rounded-md transition ${cls}">${dot}${dv} <span class="opacity-80">${dr.total}</span></button>`);
+      pills.push(`<button type="button" onclick="window._geoSetMapScope('${dv}')" class="px-2 py-0.5 rounded-md transition ${cls}">${dot}${dv} <span class="opacity-80">${dr.lensVal}</span></button>`);
     });
     el.innerHTML = pills.join("");
+  }
+
+  function _syncLensButtons() {
+    ["geoLensBar", "geoWrLensBar"].forEach(id => {
+      const bar = document.getElementById(id);
+      if (!bar) return;
+      bar.querySelectorAll("button[data-lens]").forEach(btn => {
+        const on = btn.dataset.lens === _geoState.lens;
+        btn.classList.toggle("bg-sky-600", on);
+        btn.classList.toggle("text-white", on);
+        btn.classList.toggle("font-bold", on);
+        btn.classList.toggle("bg-slate-800", !on);
+      });
+    });
   }
 
   function _playSonarChime() {
@@ -3058,21 +3366,25 @@
       const ctx = new Ctx();
       const osc = ctx.createOscillator(), gain = ctx.createGain();
       osc.type = "sine";
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(520, ctx.currentTime + 0.28);
-      gain.gain.setValueAtTime(0.06, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
+      osc.frequency.setValueAtTime(860, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(510, ctx.currentTime + 0.25);
+      gain.gain.setValueAtTime(0.05, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
       osc.connect(gain); gain.connect(ctx.destination);
-      osc.start(); osc.stop(ctx.currentTime + 0.32);
+      osc.start(); osc.stop(ctx.currentTime + 0.3);
     } catch (_) {}
   }
+
+  window._geoSelectSpike = function(idx) {
+    _activeSpikeIdx = Math.max(0, Number(idx || 0));
+    _renderSpikesAndBeacon();
+  };
 
   function _renderSpikesAndBeacon() {
     if (!_geoMetrics) return;
     const spikes = _geoMetrics.spikes || [];
     const now = Date.now();
 
-    // Update pulsing badge on the Heatmap right-panel tab button
     const rpBtn = document.getElementById("rpTabHeatmap");
     if (rpBtn) {
       let bdg = document.getElementById("rpHeatmapSpikeDot");
@@ -3084,69 +3396,97 @@
           rpBtn.appendChild(bdg);
         }
         bdg.textContent = "🚨" + spikes.length;
-      } else if (bdg) {
-        bdg.remove();
-      }
+      } else if (bdg) bdg.remove();
     }
 
     const cntPill = document.getElementById("geoMapSpikeCnt");
     if (cntPill) {
       cntPill.classList.toggle("hidden", spikes.length === 0);
-      cntPill.textContent = `🚨 ${spikes.length} SPIKE${spikes.length > 1 ? "S" : ""}`;
+      cntPill.textContent = `🚨 ${spikes.length} MUDDA SPIKE${spikes.length > 1 ? "S" : ""}`;
     }
 
-    // 1. Live Floating Incident Spike Ribbon above main feed (visible even if Heatmap tab is closed!)
+    const activeSpikes = spikes.filter(s => !(_dismissedSpikes[s.id] && (now - _dismissedSpikes[s.id]) < 600000));
+    if (_activeSpikeIdx >= activeSpikes.length) _activeSpikeIdx = 0;
+    const topSpike = activeSpikes[_activeSpikeIdx] || null;
+
+    // 1. Live Incident Spike Ribbon + IG-Live Floating Stream!
     const rib = document.getElementById("geoLiveSpikeRibbon");
-    const topSpike = spikes.find(s => {
-      const k = s.district + ":" + s.r45;
-      return !(_dismissedSpikes[k] && (now - _dismissedSpikes[k]) < 600000);
-    });
     if (rib) {
       if (topSpike) {
-        const skey = topSpike.district + ":" + topSpike.r45;
-        if (!_alertedSpikeKeys.has(skey) && topSpike.spikeLevel === "CRITICAL") {
-          _alertedSpikeKeys.add(skey);
+        if (!_alertedSpikeKeys.has(topSpike.id) && topSpike.spike_level === "CRITICAL") {
+          _alertedSpikeKeys.add(topSpike.id);
           _playSonarChime();
         }
         rib.classList.remove("hidden");
-        document.getElementById("geoSpikeRibTitle").textContent = `${topSpike.district} (${topSpike.div} Div) — ${topSpike.topTopic || "Breaking Surge"}`;
-        document.getElementById("geoSpikeRibVel").textContent = `⚡ +${topSpike.r45 || topSpike.r2h} recent · ${topSpike.velocity}x avg${topSpike.neg ? " · " + topSpike.neg + " neg" : ""}`;
-        document.getElementById("geoSpikeRibSub").textContent = topSpike.latestHeadline || `${topSpike.total} posts across ${topSpike.platforms.size || 1} source(s) right now.`;
-        document.getElementById("geoSpikeRibNewsBtn").onclick = () => window._geoClickDist(topSpike.district, topSpike.div);
-        document.getElementById("geoSpikeRibMapBtn").onclick = () => { window._geoSetMapScope(topSpike.div); window._openGeoWarRoom(); };
-        document.getElementById("geoSpikeRibDismiss").onclick = () => { _dismissedSpikes[skey] = Date.now(); rib.classList.add("hidden"); };
+        const isInc = topSpike.spike_type === "INCIDENT";
+        document.getElementById("geoSpikeRibBadge").textContent = isInc ? "🚨 LIVE INCIDENT SPIKE" : "🔥 X VIRAL MUDDA SURGE";
+        document.getElementById("geoSpikeRibTitle").textContent = `${topSpike.district} (${topSpike.division}) · ${topSpike.mudda}`;
+        const xBit = topSpike.x_count ? `𝕏 ${topSpike.x_count} · ` : "";
+        document.getElementById("geoSpikeRibVel").textContent = `⚡ ${xBit}${topSpike.total} same-story · ${topSpike.velocity}x avg${topSpike.neg ? " · " + topSpike.neg + " neg" : ""}`;
+        document.getElementById("geoSpikeRibSub").textContent = topSpike.latest_headline || `${topSpike.total} posts across ${(topSpike.platforms || []).join(", ")}`;
+        document.getElementById("geoSpikeRibNewsBtn").onclick = () => window._geoClickMudda(topSpike.search_query, topSpike.district, topSpike.mudda, topSpike.stream_posts);
+        document.getElementById("geoSpikeRibMapBtn").onclick = () => { window._geoSetMapScope(topSpike.division); window._openGeoWarRoom(); };
+        document.getElementById("geoSpikeRibDismiss").onclick = () => { _dismissedSpikes[topSpike.id] = Date.now(); rib.classList.add("hidden"); };
+
+        const pillsEl = document.getElementById("geoSpikeRibPills");
+        if (pillsEl) {
+          if (activeSpikes.length > 1) {
+            pillsEl.classList.remove("hidden");
+            pillsEl.innerHTML = activeSpikes.slice(0, 5).map((s, i) =>
+              `<button type="button" onclick="window._geoSelectSpike(${i})" class="px-2 py-0.5 rounded-full text-[10px] font-bold transition ${i === _activeSpikeIdx ? 'bg-red-600 text-white shadow' : 'bg-slate-900/80 border border-rose-500/40 text-rose-200 hover:bg-red-950'}">#${i + 1} ${_esc(s.district)}: ${_esc(s.mudda.slice(0, 26))}</button>`
+            ).join("");
+          } else pillsEl.classList.add("hidden");
+        }
+        // Feed IG-Live rising stream with THAT EXACT SAME SPIKING MUDDA's tweets & posts!
+        _setStreamSource({
+          title: `${topSpike.district} · ${topSpike.mudda}`,
+          query: topSpike.search_query,
+          district: topSpike.district,
+          division: topSpike.division,
+          posts: topSpike.stream_posts || []
+        });
       } else {
         rib.classList.add("hidden");
+        // Still keep mini/WarRoom stream alive with the top regional mudda!
+        const topDist = _geoMetrics.rankedDists[0];
+        if (topDist && topDist.streamPosts && topDist.streamPosts.length) {
+          _setStreamSource({
+            title: `${topDist.district} · ${topDist.topIssue || "Latest Regional Buzz"}`,
+            query: topDist.topIssueQuery || "",
+            district: topDist.district,
+            division: topDist.div,
+            posts: topDist.streamPosts
+          });
+        }
       }
     }
 
-    // 2. Compact Spike Radar Strip below small map
+    // 2. Compact Spike Radar Strip below small map (ALWAYS shows real mudda, NEVER city name!)
     const sList = document.getElementById("geoSpikeList");
     if (sList) {
       if (!spikes.length) {
         sList.innerHTML = `<div class="text-[10px] text-slate-400 flex items-center justify-between px-1">
-          <span>📡 Live Incident Radar Active — monitoring all 41 districts for sudden bursts</span>
+          <span>📡 Live Mudda Radar Active — clustering multi-news &amp; X bursts across all 41 districts</span>
           <span class="text-emerald-400 font-bold">● Calm</span>
         </div>`;
       } else {
-        sList.innerHTML = spikes.slice(0, 3).map(s => {
-          const isC = s.spikeLevel === "CRITICAL";
-          return `<button type="button" onclick="window._geoClickDist('${_esc(s.district)}','${_esc(s.div)}')" class="w-full text-left px-2.5 py-1.5 rounded-lg border ${isC ? 'bg-red-950/60 border-red-500/60 hover:bg-red-900/60' : 'bg-amber-950/50 border-amber-500/50 hover:bg-amber-900/50'} flex items-center justify-between gap-2 transition">
+        sList.innerHTML = spikes.slice(0, 3).map((s, i) => {
+          const isC = s.spike_level === "CRITICAL";
+          return `<button type="button" onclick="window._geoSelectSpike(${i});window._geoClickMudda('${_esc(s.search_query)}','${_esc(s.district)}','${_esc(s.mudda)}')" class="w-full text-left px-2.5 py-1.5 rounded-lg border ${isC ? 'bg-red-950/60 border-red-500/60 hover:bg-red-900/60' : 'bg-amber-950/50 border-amber-500/50 hover:bg-amber-900/50'} flex items-center justify-between gap-2 transition">
             <div class="min-w-0">
               <div class="text-[10px] font-extrabold text-white flex items-center gap-1.5 truncate">
-                <span class="${isC ? 'text-red-400' : 'text-amber-300'}">${isC ? '🚨 SPIKE' : '⚡ SURGE'}</span>
-                <span>${_esc(s.district)}</span>
-                <span class="text-slate-400 font-normal">(${_esc(s.div)})</span>
-                <span class="text-amber-200 truncate">· ${_esc(s.topTopic)}</span>
+                <span class="${isC ? 'text-red-400' : 'text-amber-300'}">${isC ? '🚨 SPIKE' : '⚡ VIRAL'}</span>
+                <span class="px-1 rounded bg-slate-900 text-sky-300">${_esc(s.district)}</span>
+                <span class="text-amber-200 truncate">${_esc(s.mudda)}</span>
               </div>
             </div>
-            <span class="shrink-0 px-1.5 py-0.5 rounded bg-black/50 text-[9px] font-extrabold ${isC ? 'text-red-200' : 'text-amber-200'}">+${s.r45 || s.r2h} (${s.velocity}x) →</span>
+            <span class="shrink-0 px-1.5 py-0.5 rounded bg-black/50 text-[9px] font-extrabold ${isC ? 'text-red-200' : 'text-amber-200'}">${s.x_count ? '𝕏' + s.x_count + ' · ' : ''}${s.total} posts →</span>
           </button>`;
         }).join("");
       }
     }
 
-    // 3. War Room right-side feeds if modal is open
+    // 3. War Room right-side feeds
     const wrModal = document.getElementById("geoWarRoomModal");
     if (wrModal && !wrModal.classList.contains("hidden")) {
       const wrSb = document.getElementById("geoWrSpikeBadge");
@@ -3154,44 +3494,47 @@
       const wrSf = document.getElementById("geoWrSpikeFeed");
       if (wrSf) {
         wrSf.innerHTML = spikes.length
-          ? spikes.slice(0, 8).map(s => {
-              const isC = s.spikeLevel === "CRITICAL";
+          ? spikes.slice(0, 8).map((s, i) => {
+              const isC = s.spike_level === "CRITICAL";
               return `<div class="p-2.5 rounded-xl border ${isC ? 'bg-red-950/55 border-red-500/60' : 'bg-amber-950/45 border-amber-500/45'} space-y-1.5">
                 <div class="flex items-center justify-between gap-2">
                   <div class="font-extrabold text-xs text-white flex items-center gap-1.5">
                     <span>${isC ? '🚨' : '⚡'} ${_esc(s.district)}</span>
-                    <span class="text-[10px] text-slate-400 font-normal">${_esc(s.div)} Div</span>
+                    <span class="text-[10px] text-slate-400 font-normal">${_esc(s.division)} Div</span>
                   </div>
-                  <span class="px-1.5 py-0.5 rounded bg-black/50 text-[10px] font-black ${isC ? 'text-red-300' : 'text-amber-300'}">${s.velocity}x burst</span>
+                  <span class="px-1.5 py-0.5 rounded bg-black/50 text-[10px] font-black ${isC ? 'text-red-300' : 'text-amber-300'}">${s.velocity}x · ${s.x_count ? '𝕏' + s.x_count : s.total}</span>
                 </div>
-                <div class="text-[11px] text-amber-200 font-bold">🔥 ${_esc(s.topTopic)}</div>
-                ${s.latestHeadline ? `<div class="text-[10px] text-slate-300 line-clamp-2">${_esc(s.latestHeadline)}</div>` : ""}
+                <div class="text-[11px] text-amber-200 font-extrabold leading-snug">🔥 ${_esc(s.mudda)}</div>
+                ${s.latest_headline ? `<div class="text-[10px] text-slate-300 line-clamp-2">${_esc(s.latest_headline)}</div>` : ""}
                 <div class="flex items-center justify-between pt-1">
-                  <span class="text-[10px] text-slate-400">${s.total} posts (+${s.r45} in 45m · -${s.neg} neg)</span>
+                  <span class="text-[10px] text-slate-400">${s.total} same-story · ${(s.platforms || []).join(" · ")}</span>
                   <div class="flex gap-1">
-                    <button type="button" onclick="window._geoSetMapScope('${_esc(s.div)}')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-200 text-[10px] font-bold">Zoom</button>
-                    <button type="button" onclick="window._geoClickDist('${_esc(s.district)}','${_esc(s.div)}')" class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-extrabold">News →</button>
+                    <button type="button" onclick="window._geoSelectSpike(${i});window._geoSetMapScope('${_esc(s.division)}')" class="px-2 py-0.5 rounded bg-fuchsia-600/35 hover:bg-fuchsia-600/55 text-fuchsia-100 text-[10px] font-bold">▶ Stream</button>
+                    <button type="button" onclick="window._geoClickMudda('${_esc(s.search_query)}','${_esc(s.district)}','${_esc(s.mudda)}')" class="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[10px] font-extrabold">News →</button>
                   </div>
                 </div>
               </div>`;
             }).join("")
-          : '<div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-400">No sudden abnormal bursts in the last 45 minutes. All 41 districts are under live watch.</div>';
+          : '<div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-400">No sudden abnormal mudda spikes in the last 45 minutes. All 41 districts under live watch.</div>';
       }
       const wrDb = document.getElementById("geoWrDistBoard");
       if (wrDb) {
         const scope = _geoState.scopeDiv || "";
         const list = (_geoMetrics.rankedDists || []).filter(r => !scope || r.div === scope).slice(0, 18);
         wrDb.innerHTML = list.length
-          ? list.map(r => `<button type="button" onclick="window._geoClickDist('${_esc(r.district)}','${_esc(r.div)}')" class="w-full text-left px-2.5 py-2 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-sky-500/50 transition flex items-center justify-between gap-2">
-              <div class="min-w-0">
-                <div class="text-xs font-bold text-white truncate">📍 ${_esc(r.district)} <span class="text-[10px] text-slate-400 font-normal">(${_esc(r.div)})</span></div>
-                <div class="text-[10px] text-amber-300/90 truncate">🔥 ${_esc(r.topTopic)}</div>
+          ? list.map(r => `<div class="p-2 rounded-lg bg-slate-900/85 hover:bg-slate-800/90 border border-slate-800 hover:border-sky-500/50 transition space-y-1">
+              <div class="flex items-center justify-between gap-2 cursor-pointer" onclick="window._geoClickDist('${_esc(r.district)}','${_esc(r.div)}')">
+                <div class="min-w-0">
+                  <div class="text-xs font-bold text-white truncate">📍 ${_esc(r.district)} <span class="text-[10px] text-slate-400 font-normal">(${_esc(r.div)})</span></div>
+                  <div class="text-[10px] text-amber-300 font-semibold truncate">🔥 ${_esc(r.topIssue || "Regional Activity")}</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="text-xs font-extrabold text-sky-300">${r.xCount ? '𝕏' + r.xCount + ' · ' : ''}${r.total}</div>
+                  <div class="text-[10px]"><span class="text-emerald-400">+${r.pos}</span> · <span class="text-red-400">-${r.neg}</span></div>
+                </div>
               </div>
-              <div class="text-right shrink-0">
-                <div class="text-xs font-extrabold text-sky-300">${r.total} <span class="text-[10px] text-slate-400">posts</span></div>
-                <div class="text-[10px]"><span class="text-emerald-400">+${r.pos}</span> · <span class="text-red-400">-${r.neg}</span></div>
-              </div>
-            </button>`).join("")
+              ${(r.issues && r.issues.length > 1) ? `<div class="flex flex-wrap gap-1 pt-0.5">${r.issues.slice(0, 2).map(iss => `<button type="button" onclick="window._geoClickMudda('${_esc(iss.search_query)}','${_esc(r.district)}','${_esc(iss.title)}')" class="px-1.5 py-0.5 rounded bg-slate-950 hover:bg-sky-900/60 border border-slate-700 text-[9px] text-amber-200 truncate max-w-[190px]">• ${_esc(iss.title)} (${iss.total})</button>`).join("")}</div>` : ""}
+            </div>`).join("")
           : '<div class="text-[11px] text-slate-500 p-2">No district activity recorded yet in this view.</div>';
       }
     }
@@ -3207,6 +3550,7 @@
     const wrTag = document.getElementById("geoWrScopeTag");
     if (wrTag) wrTag.textContent = scope ? `${scope.toUpperCase()} DIVISION (${DIV_GEO[scope].districts.length} DISTRICTS)` : "ALL 7 DIVISIONS · 41 DISTRICTS";
 
+    _syncLensButtons();
     _renderDivTabs("geoDivTabs");
     _renderDivTabs("geoWrDivTabs");
 
@@ -3253,18 +3597,20 @@
     if (!dr) return;
     const tot = Math.max(1, dr.total);
     const pP = Math.round((dr.pos / tot) * 100), nP = Math.round((dr.neg / tot) * 100);
+    const issHtml = (dr.issues && dr.issues.length)
+      ? dr.issues.slice(0, 3).map(i => `<div class="text-amber-200 truncate">🔥 ${_esc(i.title)} <span class="text-sky-300">(${i.x_count ? '𝕏' + i.x_count + '/' : ''}${i.total})</span></div>`).join("")
+      : (dr.topIssue && !_isCityOnly(dr.topIssue) ? `<div class="text-amber-200 truncate">🔥 ${_esc(dr.topIssue)}</div>` : "");
     _showHud(isBig, `
       <div class="flex items-center justify-between gap-2 mb-1">
         <span class="font-extrabold text-white text-xs">🗺️ ${_esc(dv)} Division</span>
         <span class="px-1.5 py-0.5 rounded text-[9px] font-black ${dr.risk === 'CRITICAL' ? 'bg-red-600 text-white' : (dr.risk === 'ELEVATED' ? 'bg-orange-500/30 text-orange-200' : 'bg-sky-500/25 text-sky-200')}">${dr.risk}</span>
       </div>
-      <div class="text-slate-300 mb-1"><b>${dr.total}</b> posts · <span class="text-emerald-400">+${dr.pos}</span> · <span class="text-red-400">-${dr.neg}</span> · ${dr.neu} neu</div>
+      <div class="text-slate-300 mb-1"><b>${dr.total}</b> posts ${dr.xCount ? `(<b>𝕏 ${dr.xCount}</b>)` : ""} · <span class="text-emerald-400">+${dr.pos}</span> · <span class="text-red-400">-${dr.neg}</span></div>
       <div class="h-1.5 w-full rounded-full overflow-hidden flex bg-slate-800 mb-1.5">
         <div style="width:${pP}%" class="bg-emerald-500"></div><div style="width:${nP}%" class="bg-red-500"></div>
       </div>
-      ${dr.hottestDistrict ? `<div class="text-amber-200 font-bold">📍 Hottest: ${_esc(dr.hottestDistrict)}</div>` : ""}
-      ${dr.topTopic ? `<div class="text-orange-300 truncate">🔥 ${_esc(dr.topTopic)}</div>` : ""}
-      <div class="text-sky-400 font-semibold mt-1">Click → Zoom Division Map &amp; Districts</div>
+      ${issHtml}
+      <div class="text-sky-400 font-semibold mt-1">Click → Zoom ${_esc(dv)} Division &amp; Muddas</div>
     `, ev);
   };
 
@@ -3275,19 +3621,21 @@
     const tot = Math.max(1, r.total);
     const pP = Math.round((r.pos / tot) * 100), nP = Math.round((r.neg / tot) * 100);
     const badge = r.spikeLevel === "CRITICAL" ? '<span class="px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-black">🚨 SPIKE</span>'
-      : (r.spikeLevel === "SURGE" ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/30 text-amber-200 text-[9px] font-bold">⚡ SURGE</span>' : `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[9px] font-bold">🔥 ${r.heat}</span>`);
+      : (r.spikeLevel === "SURGE" ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/30 text-amber-200 text-[9px] font-bold">⚡ VIRAL</span>' : `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[9px] font-bold">🔥 ${r.heat}</span>`);
+    const issHtml = (r.issues && r.issues.length)
+      ? r.issues.slice(0, 3).map(i => `<div class="text-amber-200 font-bold truncate">🔥 ${_esc(i.title)} <span class="text-sky-300 font-normal">(${i.x_count ? '𝕏' + i.x_count + '/' : ''}${i.total})</span></div>`).join("")
+      : `<div class="text-amber-200 font-bold truncate">🔥 ${_esc(r.topIssue || "Regional News")}</div>`;
     _showHud(isBig, `
       <div class="flex items-center justify-between gap-2 mb-1">
         <span class="font-extrabold text-white text-xs">📍 ${_esc(dName)}</span>
         ${badge}
       </div>
-      <div class="text-slate-300 mb-1"><b>${r.total}</b> posts · <span class="text-emerald-400">+${r.pos}</span> · <span class="text-red-400">-${r.neg}</span> ${r.r45 ? `· <b class="text-amber-300">+${r.r45} in 45m (${r.velocity}x)</b>` : ""}</div>
+      <div class="text-slate-300 mb-1"><b>${r.total}</b> posts ${r.xCount ? `(<b>𝕏 ${r.xCount}</b>)` : ""} · <span class="text-emerald-400">+${r.pos}</span> · <span class="text-red-400">-${r.neg}</span></div>
       <div class="h-1.5 w-full rounded-full overflow-hidden flex bg-slate-800 mb-1.5">
         <div style="width:${pP}%" class="bg-emerald-500"></div><div style="width:${nP}%" class="bg-red-500"></div>
       </div>
-      <div class="text-amber-200 font-bold truncate">🔥 ${_esc(r.topTopic || "Active Topic")}</div>
-      ${r.latestHeadline ? `<div class="text-slate-300/90 line-clamp-2 mt-0.5 leading-snug">${_esc(r.latestHeadline)}</div>` : ""}
-      <div class="text-sky-400 font-extrabold mt-1">Click → Open ${_esc(dName)} Live News →</div>
+      <div class="space-y-0.5">${issHtml}</div>
+      <div class="text-sky-400 font-extrabold mt-1">Click → Live Stream &amp; Exact Mudda News →</div>
     `, ev);
   };
 
@@ -3296,10 +3644,15 @@
     _renderAllGeo();
   };
 
+  window._geoSetLens = function(lens) {
+    _geoState.lens = lens || "all";
+    _renderAllGeo();
+  };
+
   window._geoClickDiv = function(dv) {
     if (_geoState.scopeDiv === dv) {
       if (typeof window.openHeatmapDrilldown === "function") {
-        window.openHeatmapDrilldown({ division: dv, title: dv + " Division Live News" });
+        window.openHeatmapDrilldown({ division: dv, title: dv + " Division Top Muddas" });
       }
     } else {
       window._geoSetMapScope(dv);
@@ -3307,8 +3660,31 @@
   };
 
   window._geoClickDist = function(dName, divName) {
+    const r = _geoMetrics && _geoMetrics.distMap[dName];
+    if (r && r.streamPosts && r.streamPosts.length) {
+      _setStreamSource({
+        title: `${dName} · ${r.topIssue || "Live News"}`,
+        query: r.topIssueQuery || "",
+        district: dName,
+        division: divName,
+        posts: r.streamPosts
+      });
+    }
     if (typeof window.openHeatmapDrilldown === "function") {
-      window.openHeatmapDrilldown({ district: dName, division: "", title: dName + " District (" + divName + " Div)" });
+      window.openHeatmapDrilldown({
+        district: dName,
+        division: "",
+        title: `${dName} — ${(r && r.topIssue && !_isCityOnly(r.topIssue)) ? r.topIssue : (divName + " Div")}`
+      });
+    }
+  };
+
+  window._geoClickMudda = function(q, dName, title, posts) {
+    if (Array.isArray(posts) && posts.length) {
+      _setStreamSource({ title: `${dName} · ${title}`, query: q, district: dName, division: "", posts });
+    }
+    if (typeof window.openHeatmapDrilldown === "function") {
+      window.openHeatmapDrilldown({ q: q || "", district: dName || "", division: "", title: title || dName });
     }
   };
 

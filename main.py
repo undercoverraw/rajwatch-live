@@ -1,4 +1,5 @@
 import asyncio
+from collections import Counter
 import base64
 import email.utils
 import hashlib
@@ -8917,6 +8918,301 @@ _HOT_TOPIC_LABELS: Dict[str, str] = {
 }
 
 
+
+# ============================================================================
+# DEEP REGIONAL MULTI-NEWS / X SAME-STORY CLUSTERING & LIVE SPIKE ENGINE
+# ============================================================================
+_CITY_WORD_STOP: Set[str] = {
+    "rajasthan", "राजस्थान", "india", "भारत", "district", "division", "city", "town", "village", "tehsil",
+    "jila", "zila", "जिला", "जिले", "संभाग", "शहर", "ग्रामीण", "कस्बे", "क्षेत्र", "प्रदेश", "न्यूज", "न्यूज़",
+    "news", "live", "breaking", "update", "today", "video", "watch", "latest", "hindi", "rajasthannews",
+    "खबर", "खबरें", "समाचार", "लाइव", "ताजा", "अपडेट", "ब्रेकिंग", "रिपोर्ट", "वीडियो", "देखें", "समारोह",
+}
+for _dv_n, _d_lst in RAJASTHAN_DIVISIONS.items():
+    _CITY_WORD_STOP.add(_dv_n.lower())
+    for _dn in _d_lst:
+        _CITY_WORD_STOP.add(_dn.lower())
+        for _p_part in re.split(r"[\s\-]+", _dn.lower()):
+            if len(_p_part) >= 3:
+                _CITY_WORD_STOP.add(_p_part)
+for _dn, _al_lst in DISTRICTS.items():
+    _CITY_WORD_STOP.add(_dn.lower())
+    for _al in _al_lst:
+        _CITY_WORD_STOP.add(_al.lower())
+for _dv_n, _h_lst in DIVISION_REGION_HINTS.items():
+    for _hl in _h_lst:
+        _CITY_WORD_STOP.add(_hl.lower())
+
+_CITY_HASHTAG_STOP: Set[str] = {
+    "#rajasthan", "#राजस्थान", "#india", "#news", "#breaking", "#rajasthannews", "#hindinews",
+    "#jaipurnews", "#jodhpurnews", "#udaipurnews", "#kotanews", "#ajmernews", "#bikanernews", "#bharatpurnews",
+}
+for _cw in list(_CITY_WORD_STOP):
+    if " " not in _cw and len(_cw) >= 3:
+        _CITY_HASHTAG_STOP.add("#" + _cw)
+
+_INCIDENT_CRISIS_RX = re.compile(
+    r"(?:protest|dharna|firing|murder|lathicharge|paper\s*leak|scam|bribe|acb\s*trap|accident|road\s*accident|"
+    r"fire|clash|violence|blackout|power\s*cut|water\s*crisis|curfew|encroachment|strike|rape|robbery|arrest|"
+    r"blast|collapse|flood|death|killed|injured|gangster|encounter|boycott|jam|shortage|raid|seized|"
+    r"धरना|प्रदर्शन|फायरिंग|हत्या|लाठीचार्ज|पेपर\s*लीक|घोटाला|रिश्वत|एसीबी|ट्रैप|हादसा|आग|अग्निकांड|बवाल|"
+    r"हंगामा|झड़प|कटौती|किल्लत|संकट|चक्का\s*जाम|अतिक्रमण|गिरफ्तार|विरोध|मौत|घायल|दुष्कर्म|लूट|गैंगस्टर|छापा|सीज|हड़ताल)",
+    re.I,
+)
+_SPORTS_ENT_RX = re.compile(
+    r"(?:cricket|ipl|legend\s*league|trophy|jersey|match|bollywood|film|movie|actor|actress|concert|horoscope|rashifal|"
+    r"क्रिकेट|लीजेंड\s*लीग|ट्रॉफी|जर्सी|मैच|बॉलीवुड|फिल्म|राशिफल|शुभकामनाएं|जन्मदिन)",
+    re.I,
+)
+_LEAD_CITY_STRIP_RX = re.compile(
+    r"^(?:breaking\s*news|breaking|big\s*news|watch|video|live|exclusive|ब्रेकिंग\s*न्यूज|ब्रेकिंग|बड़ी\s*खबर|ताजा\s*खबर|"
+    r"jaipur|jodhpur|udaipur|kota|ajmer|bikaner|bharatpur|sikar|alwar|barmer|nagaur|dausa|jhunjhunu|bhilwara|"
+    r"pali|churu|tonk|bundi|baran|jhalawar|dholpur|karauli|deeg|jalore|sirohi|balotra|phalodi|beawar|chittorgarh|"
+    r"banswara|dungarpur|rajsamand|pratapgarh|salumbar|ganganagar|hanumangarh|jaisalmer|kotputli|behror|khairthal|rajasthan|"
+    r"जयपुर|जोधपुर|उदयपुर|कोटा|अजमेर|बीकानेर|भरतपुर|सीकर|अलवर|बाड़मेर|नागौर|दौसा|झुंझुनू|झुंझुनूं|भीलवाड़ा|पाली|चूरू|"
+    r"टोंक|बूंदी|बारां|झालावाड़|धौलपुर|करौली|डीग|जालोर|सिरोही|बालोतरा|फलोदी|ब्यावर|चित्तौड़गढ़|बांसवाड़ा|डूंगरपुर|राजसमंद|"
+    r"प्रतापगढ़|सलूंबर|गंगानगर|हनुमानगढ़|जैसलमेर|कोटपूतली|बहरोड़|खैरथल|राजस्थान)\s*(?:न्यूज|news|में|से|का|की|के|जिला|जिले)?\s*[:\-–—|,!]\s*",
+    re.I,
+)
+
+
+def _clean_mudda_headline(raw_text: str, canon_label: str = "", shared_words: Optional[List[str]] = None) -> str:
+    """Produces a crisp real-issue headline (NEVER a pure city/district name!)."""
+    s = re.sub(r"https?://\S+|@[A-Za-z0-9_]+", " ", raw_text or "")
+    s = re.sub(r"\s+", " ", s).strip()
+    for _ in range(3):
+        ns = _LEAD_CITY_STRIP_RX.sub("", s).strip()
+        if ns == s:
+            break
+        s = ns
+    for sep in (" | ", " - ", " — ", "। ", ". "):
+        if sep in s:
+            head = s.split(sep, 1)[0].strip()
+            if len(head) >= 18:
+                s = head
+                break
+    s = s.strip(' -–—:|,."\'#')
+    if len(s) > 68:
+        s = s[:65].rsplit(" ", 1)[0].strip() + "…"
+    low_clean = re.sub(r"[^a-zA-Z\u0900-\u097F\s]", " ", s.lower()).strip()
+    non_city_toks = [w for w in low_clean.split() if len(w) >= 2 and w not in _CITY_WORD_STOP]
+    if len(non_city_toks) >= 2 and len(s) >= 12:
+        return s
+    if canon_label:
+        return canon_label
+    if shared_words:
+        good = [w for w in shared_words if w.lower() not in _CITY_WORD_STOP and not w.startswith(("W:", "N:", "T:"))]
+        if good:
+            return " · ".join(w.title() if not DEVANAGARI.search(w) else w for w in good[:3])
+    return s or (canon_label or "Regional Development")
+
+
+def _cluster_search_query(cl_sig: Dict[str, Any], headline: str, canon_label: str = "") -> str:
+    """Picks the best non-city search keyword so clicking a mudda loads exact matching X + News posts."""
+    for code in cl_sig.get("topics") or []:
+        lbl = _HOT_TOPIC_LABELS.get(code, "")
+        if lbl:
+            q0 = lbl.split("/")[0].split("&")[0].strip()
+            if q0.lower() not in _CITY_WORD_STOP:
+                return q0
+    spec_words = [
+        w for w in (cl_sig.get("specific") or [])
+        if not w.startswith(("W:", "N:")) and len(w) >= 3 and w.lower() not in _CITY_WORD_STOP and w.lower() not in _TOP5_STOP
+    ]
+    if spec_words:
+        spec_words.sort(key=len, reverse=True)
+        return " ".join(spec_words[:2])
+    words = [
+        w for w in re.findall(r"[A-Za-z]{4,}|[\u0900-\u097F]{3,}", headline or "")
+        if w.lower() not in _CITY_WORD_STOP and w.lower() not in _TOP5_STOP
+    ]
+    if words:
+        return " ".join(words[:2])
+    return (canon_label.split("/")[0].split("&")[0].strip() if canon_label else "")
+
+
+def _is_city_only_label(label: str) -> bool:
+    low = re.sub(r"[^a-zA-Z\u0900-\u097F\s]", " ", (label or "").lower()).strip()
+    toks = [w for w in low.split() if len(w) >= 2]
+    if not toks:
+        return True
+    return all(w in _CITY_WORD_STOP for w in toks)
+
+
+def _strip_city_from_sig(sig: Dict[str, Any]) -> Dict[str, Any]:
+    """Removes D:<district> from entity matching so two UNRELATED stories in Jaipur never get merged!"""
+    return {
+        "entities": {e for e in (sig.get("entities") or set()) if not e.startswith("D:")},
+        "topics": set(sig.get("topics") or set()),
+        "specific": {w for w in (sig.get("specific") or set()) if w.lower() not in _CITY_WORD_STOP},
+    }
+
+
+def _pack_stream_post(it: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": it.get("id", ""),
+        "source": it.get("source", "NEWS"),
+        "platform": _platform_bucket(it.get("source", "NEWS")),
+        "author": (it.get("author") or it.get("source") or "News")[:60],
+        "handle": it.get("handle") or "",
+        "text": (it.get("text") or "")[:220],
+        "url": it.get("url") or "",
+        "sentiment": it.get("sentiment") or "neutral",
+        "district": it.get("district") or "Statewide",
+        "division": it.get("division") or "Statewide",
+        "time_str": it.get("time_str") or "",
+        "ts": float(it.get("ts") or 0.0),
+        "likes": int(it.get("likes") or 0),
+        "retweets": int(it.get("retweets") or 0),
+    }
+
+
+def _cluster_regional_muddas(items: List[Dict[str, Any]], max_clusters: int = 10) -> List[Dict[str, Any]]:
+    """
+    Clusters multiple X tweets, Web News, Papers, YouTube & FB posts talking about the SAME NEWS / MUDDA.
+    Never uses city/district names as topics! Prioritizes X conversation + cross-platform confirmation + recency bursts.
+    """
+    if not items:
+        return []
+    now_ts = time.time()
+    ordered = sorted(
+        items,
+        key=lambda x: (
+            1 if x.get("source") in ("NEWSPAPER", "NEWS", "X") else 0,
+            int(x.get("likes") or 0) + int(x.get("retweets") or 0),
+            float(x.get("ts") or 0.0),
+        ),
+        reverse=True,
+    )[:360]
+
+    clusters: List[Dict[str, Any]] = []
+    for it in ordered:
+        sig = _strip_city_from_sig(_story_signature(it))
+        if not sig["specific"] and not sig["topics"]:
+            continue
+        best_c = None
+        best_sc = 0.0
+        for cl in clusters:
+            sc = _same_story_score(cl["seed_sig"], sig)
+            if sc > best_sc:
+                best_sc = sc
+                best_c = cl
+        if best_c is None:
+            clusters.append({
+                "seed": it,
+                "seed_sig": sig,
+                "items": [it],
+                "shared_spec": Counter(sig["specific"]),
+                "topics": Counter(sig["topics"]),
+            })
+        else:
+            best_c["items"].append(it)
+            best_c["shared_spec"].update(sig["specific"])
+            best_c["topics"].update(sig["topics"])
+
+    out: List[Dict[str, Any]] = []
+    for cl in clusters:
+        c_items = cl["items"]
+        tot = len(c_items)
+        if tot < 2 and len(ordered) >= 8:
+            continue
+        x_cnt = sum(1 for x in c_items if x.get("source") == "X")
+        pos = sum(1 for x in c_items if x.get("sentiment") == "positive")
+        neg = sum(1 for x in c_items if x.get("sentiment") == "negative")
+        neu = max(0, tot - pos - neg)
+        r45 = sum(1 for x in c_items if 0 <= (now_ts - float(x.get("ts") or 0.0)) <= 2700)
+        r2h = sum(1 for x in c_items if 0 <= (now_ts - float(x.get("ts") or 0.0)) <= 7200)
+        r3h = sum(1 for x in c_items if 0 <= (now_ts - float(x.get("ts") or 0.0)) <= 10800)
+        authors = {str(x.get("handle") or x.get("author") or "").lower() for x in c_items if (x.get("handle") or x.get("author"))}
+        plats: Dict[str, int] = {}
+        dists: Dict[str, int] = {}
+        inc_hits = 0
+        sports_hits = 0
+        eng = 0
+        latest_ts = 0.0
+        for x in c_items:
+            pb = _platform_bucket(x.get("source", "NEWS"))
+            plats[pb] = plats.get(pb, 0) + 1
+            d = x.get("district") or "Statewide"
+            if d != "Statewide":
+                dists[d] = dists.get(d, 0) + 1
+            txt = x.get("text") or ""
+            if _INCIDENT_CRISIS_RX.search(txt):
+                inc_hits += 1
+            if _SPORTS_ENT_RX.search(txt):
+                sports_hits += 1
+            eng += int(x.get("likes") or 0) + int(x.get("retweets") or 0)
+            latest_ts = max(latest_ts, float(x.get("ts") or 0.0))
+
+        hl_cand = sorted(
+            c_items,
+            key=lambda x: (
+                2 if x.get("source") == "NEWSPAPER" else (1 if x.get("source") == "NEWS" else 0),
+                int(x.get("likes") or 0) + int(x.get("retweets") or 0),
+                float(x.get("ts") or 0.0),
+            ),
+            reverse=True,
+        )[0]
+        top_tcode = cl["topics"].most_common(1)[0][0] if cl["topics"] else ""
+        canon_lbl = _HOT_TOPIC_LABELS.get(top_tcode, "")
+        top_spec = [w for w, _ in cl["shared_spec"].most_common(6)]
+        title = _clean_mudda_headline(hl_cand.get("text") or "", canon_label=canon_lbl, shared_words=top_spec)
+        if _is_city_only_label(title):
+            if canon_lbl:
+                title = canon_lbl
+            else:
+                continue
+        sq = _cluster_search_query(cl["seed_sig"], title, canon_lbl)
+        if not sq or _is_city_only_label(sq):
+            sq = title[:36]
+
+        buzz_score = round(
+            tot * 11.0
+            + x_cnt * 13.0
+            + len(plats) * 18.0
+            + len(authors) * 6.5
+            + r45 * 16.0
+            + r2h * 7.0
+            + min(eng, 600) * 0.08,
+            1,
+        )
+        dom_sent = "negative" if neg > max(pos, neu) else ("positive" if pos > max(neg, neu) else "neutral")
+        older = max(0, tot - r45)
+        vel = round(r45 / max(0.4, older / 10.0), 1) if r45 > 0 else round(r2h / max(0.6, max(0, tot - r2h) / 6.0), 1)
+        is_incident = (inc_hits >= 1 or neg >= 2) and (sports_hits < max(1, tot // 2 + 1))
+
+        sorted_stream = sorted(c_items, key=lambda x: float(x.get("ts") or 0.0), reverse=True)
+        out.append({
+            "title": title,
+            "canon_topic": canon_lbl,
+            "search_query": sq,
+            "total": tot,
+            "x_count": x_cnt,
+            "pos": pos,
+            "neg": neg,
+            "neu": neu,
+            "sentiment": dom_sent,
+            "r45": r45,
+            "r2h": r2h,
+            "r3h": r3h,
+            "unique_voices": len(authors),
+            "platforms": sorted(plats.keys()),
+            "platform_counts": plats,
+            "top_districts": [d for d, _ in sorted(dists.items(), key=lambda kv: kv[1], reverse=True)[:3]],
+            "engagement": eng,
+            "buzz_score": buzz_score,
+            "velocity": vel,
+            "is_incident": is_incident,
+            "is_surging": (r45 >= 2 or r3h >= 3),
+            "latest_ts": latest_ts,
+            "latest_time": datetime.fromtimestamp(latest_ts, tz=IST).strftime("%I:%M %p") if latest_ts else "",
+            "stream_posts": [_pack_stream_post(x) for x in sorted_stream[:15]],
+        })
+
+    out.sort(key=lambda x: (x["buzz_score"], x["x_count"], x["total"]), reverse=True)
+    return out[:max_clusters]
+
+
 def compute_rajasthan_hot_topics(items: List[Dict[str, Any]], active_date: str = "", is_archive: bool = False) -> Dict[str, Any]:
     """
     Aggregates what people in Rajasthan are talking about MOST across the whole day
@@ -8976,10 +9272,10 @@ def compute_rajasthan_hot_topics(items: List[Dict[str, Any]], active_date: str =
         txt = it.get("text", "")
         low = txt.lower()
 
-        # 1. Hashtags (#RPSC, #Jaipur, #BhajanlalSharma, etc.)
+        # 1. Hashtags (#RPSC, #PaperLeak, etc. — strictly EXCLUDE pure city/district names!)
         for tg in {t for t in tag_rx.findall(txt)}:
             tl = tg.lower()
-            if tl in ("#rajasthan", "#राजस्थान", "#india", "#news", "#breaking"):
+            if tl in _CITY_HASHTAG_STOP:
                 continue
             _add_hit(f"TAG:{tl}", tg, "Hashtag", tg, it)
 
@@ -8997,10 +9293,7 @@ def compute_rajasthan_hot_topics(items: List[Dict[str, Any]], active_date: str =
             lname = leader_names.get(lid, lid.title())
             _add_hit(f"LDR:{lid}", lname, "Leader", lname.split()[0], it)
 
-        # 4. Active Districts (excluding Jaipur unless >=4 mentions)
-        dist = it.get("district", "Statewide")
-        if dist and dist != "Statewide":
-            _add_hit(f"DIST:{dist.lower()}", f"{dist} District", "District", dist, it)
+        # NOTE: City/District names (Jaipur District, Udaipur District, etc.) are intentionally NOT added as muddas!
 
     ranked_topics: List[Dict[str, Any]] = []
     for b in buckets.values():
@@ -13009,16 +13302,68 @@ def _enrich_heatmap_tile_metrics(tile: Dict[str, Any], pool: List[Dict[str, Any]
     return tile
 
 
-def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: str) -> Dict[str, Any]:
+def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: str, full_state_pool: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """
+    Deep Regional Same-Story / Multi-News Heatmap & Live Incident Spike Engine:
+      - NEVER shows city/district names as topics ('Jaipur District' eliminated!).
+      - Clusters multiple X tweets, Web News, Papers, YouTube & FB posts talking about the SAME MUDDA.
+      - Computes per-division & per-district real clustered muddas + live_spikes with IG-Live stream_posts!
+    """
+    now_ts = time.time()
+    state_pool = full_state_pool if full_state_pool is not None else pool
+
+    story_clusters = _cluster_regional_muddas(pool, max_clusters=10)
     ht = compute_rajasthan_hot_topics(pool, active_date=active_date, is_archive=False)
-    topics = ht.get("topics") or []
-    max_buzz = max((float(t.get("buzz_score", 1.0)) for t in topics), default=1.0)
-    tiles = []
-    for t in topics[:12]:
+    ht_topics = [t for t in (ht.get("topics") or []) if t.get("kind") != "District" and not _is_city_only_label(t.get("topic", ""))]
+
+    max_buzz = max(
+        [float(c.get("buzz_score", 1.0)) for c in story_clusters] + [float(t.get("buzz_score", 1.0)) for t in ht_topics],
+        default=1.0,
+    )
+    tiles: List[Dict[str, Any]] = []
+    seen_tile_k: Set[str] = set()
+
+    for cl in story_clusters[:8]:
+        tk = compact_text(cl["title"])[:28]
+        if not tk or tk in seen_tile_k:
+            continue
+        seen_tile_k.add(tk)
+        heat = int(max(24, min(100, round((float(cl["buzz_score"]) / max_buzz) * 100))))
+        x_part = f"𝕏 {cl['x_count']} tweets · " if cl["x_count"] else ""
+        base_t = {
+            "topic": cl["title"],
+            "kind": "X + News Mudda" if cl["x_count"] >= 2 else "Regional Story",
+            "is_story_cluster": True,
+            "heat": heat,
+            "sentiment": cl["sentiment"],
+            "mentions": cl["total"],
+            "x_count": cl["x_count"],
+            "positive": cl["pos"],
+            "negative": cl["neg"],
+            "neutral": cl["neu"],
+            "recent_3h": cl["r3h"],
+            "r45": cl["r45"],
+            "is_surging": bool(cl["is_surging"]),
+            "platforms": cl["platforms"],
+            "platform_counts": cl["platform_counts"],
+            "top_districts": cl["top_districts"],
+            "search_query": cl["search_query"],
+            "why_hot": f"{x_part}{cl['total']} same-story posts ({cl['unique_voices']} voices) across {', '.join(cl['platforms'] or ['Social'])}",
+            "stream_posts": cl["stream_posts"][:10],
+        }
+        tiles.append(_enrich_heatmap_tile_metrics(base_t, pool))
+
+    for t in ht_topics:
+        if len(tiles) >= 12:
+            break
+        tk = compact_text(t["topic"])[:28]
+        if not tk or tk in seen_tile_k or _is_city_only_label(t["topic"]):
+            continue
+        seen_tile_k.add(tk)
         heat = int(max(18, min(100, round((float(t.get("buzz_score", 0)) / max_buzz) * 100))))
         base_t = {
             "topic": t["topic"],
-            "kind": t.get("kind", "Topic"),
+            "kind": t.get("kind", "Issue / Topic"),
             "heat": heat,
             "sentiment": t.get("sentiment", "neutral"),
             "mentions": t.get("total_mentions", 0),
@@ -13033,39 +13378,192 @@ def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: 
         }
         tiles.append(_enrich_heatmap_tile_metrics(base_t, pool))
 
-    div_heat = []
-    if not div_key:
-        dmap: Dict[str, Dict[str, Any]] = {d: {"total": 0, "neg": 0, "pos": 0, "neu": 0, "_items": []} for d in RAJASTHAN_DIVISIONS}
-        for it in pool:
-            dv = it.get("division") or detect_division(it.get("district", "Statewide"), it.get("text", ""))
-            if dv in dmap:
-                dmap[dv]["total"] += 1
-                dmap[dv]["_items"].append(it)
-                s = it.get("sentiment", "neutral")
-                if s == "negative":
-                    dmap[dv]["neg"] += 1
-                elif s == "positive":
-                    dmap[dv]["pos"] += 1
-                else:
-                    dmap[dv]["neu"] += 1
-        for k, v in dmap.items():
-            sub_tops = _extract_district_topics(v["_items"], max_topics=1) if v["_items"] else []
-            top_iss = sub_tops[0]["topic"] if sub_tops else ""
-            rl = "CRITICAL" if v["neg"] >= 6 else ("ELEVATED" if v["neg"] >= 3 else ("POSITIVE" if v["pos"] > v["neg"] and v["pos"] >= 3 else "WATCH"))
-            div_heat.append({"division": k, "total": v["total"], "neg": v["neg"], "pos": v["pos"], "neu": v["neu"], "top_issue": top_iss, "risk_level": rl})
-        div_heat.sort(key=lambda x: (x["total"], x["neg"]), reverse=True)
-
-    # Top active districts heat strip (clickable!)
-    dist_map: Dict[str, Dict[str, int]] = {}
-    for it in pool:
+    dist_buckets: Dict[str, List[Dict[str, Any]]] = {}
+    div_buckets: Dict[str, List[Dict[str, Any]]] = {d: [] for d in RAJASTHAN_DIVISIONS}
+    for it in state_pool:
         d = it.get("district") or "Statewide"
-        if d == "Statewide":
-            continue
-        r = dist_map.setdefault(d, {"total": 0, "neg": 0, "pos": 0, "neu": 0})
-        r["total"] += 1
-        s = it.get("sentiment", "neutral")
-        r["neg" if s == "negative" else ("pos" if s == "positive" else "neu")] += 1
-    district_heat = sorted([{"district": k, **v} for k, v in dist_map.items()], key=lambda x: (x["neg"], x["total"]), reverse=True)[:10]
+        dv = it.get("division") or detect_division(d, it.get("text", ""))
+        if d != "Statewide":
+            dist_buckets.setdefault(d, []).append(it)
+        if dv in div_buckets:
+            div_buckets[dv].append(it)
+
+    district_heat: List[Dict[str, Any]] = []
+    live_spikes: List[Dict[str, Any]] = []
+
+    for d_name, d_items in dist_buckets.items():
+        dv_of_d = _DISTRICT_TO_DIVISION.get(d_name) or detect_division(d_name, "")
+        tot = len(d_items)
+        pos = sum(1 for x in d_items if x.get("sentiment") == "positive")
+        neg = sum(1 for x in d_items if x.get("sentiment") == "negative")
+        neu = max(0, tot - pos - neg)
+        x_cnt = sum(1 for x in d_items if x.get("source") == "X")
+        r45 = sum(1 for x in d_items if 0 <= (now_ts - float(x.get("ts") or 0.0)) <= 2700)
+        r2h = sum(1 for x in d_items if 0 <= (now_ts - float(x.get("ts") or 0.0)) <= 7200)
+        neg45 = sum(1 for x in d_items if x.get("sentiment") == "negative" and 0 <= (now_ts - float(x.get("ts") or 0.0)) <= 2700)
+
+        d_clusters = _cluster_regional_muddas(d_items, max_clusters=4)
+        top_cl = d_clusters[0] if d_clusters else None
+        if top_cl:
+            top_iss = top_cl["title"]
+            top_iss_q = top_cl["search_query"]
+        else:
+            sub_t = _extract_district_topics(d_items, max_topics=1)
+            if sub_t and not _is_city_only_label(sub_t[0]["topic"]):
+                top_iss = sub_t[0]["topic"]
+                top_iss_q = sub_t[0]["search_query"]
+            else:
+                best_single = sorted(
+                    d_items,
+                    key=lambda x: (1 if x.get("sentiment") == "negative" else 0, int(x.get("likes") or 0) + int(x.get("retweets") or 0), float(x.get("ts") or 0.0)),
+                    reverse=True,
+                )[0]
+                top_iss = _clean_mudda_headline(best_single.get("text") or "")
+                top_iss_q = _cluster_search_query(_strip_city_from_sig(_story_signature(best_single)), top_iss) or d_name
+
+        spike_cl = None
+        for cl in d_clusters:
+            if cl["is_incident"] and (cl["r45"] >= 2 or cl["r2h"] >= 3 or cl["neg"] >= 2):
+                spike_cl = cl
+                break
+        if spike_cl is None:
+            for cl in d_clusters:
+                if (cl["x_count"] >= 3 and cl["r2h"] >= 2) or (cl["total"] >= 4 and len(cl["platforms"]) >= 2 and cl["r2h"] >= 2):
+                    if not _SPORTS_ENT_RX.search(cl["title"]):
+                        spike_cl = cl
+                        break
+
+        spike_level = "NONE"
+        spike_type = ""
+        vel = 1.0
+        if spike_cl:
+            vel = max(1.4, float(spike_cl["velocity"] or 1.5))
+            if spike_cl["is_incident"] and (spike_cl["r45"] >= 2 or spike_cl["neg"] >= 3 or spike_cl["total"] >= 5):
+                spike_level = "CRITICAL"
+                spike_type = "INCIDENT"
+            else:
+                spike_level = "SURGE"
+                spike_type = "INCIDENT" if spike_cl["is_incident"] else "X_VIRAL"
+        elif neg45 >= 2 or (r45 >= 3 and neg >= 2):
+            older_d = max(0, tot - r45)
+            vel = round(r45 / max(0.5, older_d / 12.0), 1)
+            spike_level = "CRITICAL" if neg45 >= 2 else "SURGE"
+            spike_type = "INCIDENT"
+
+        if spike_cl and spike_cl.get("stream_posts"):
+            d_stream = spike_cl["stream_posts"][:12]
+        elif top_cl and top_cl.get("stream_posts"):
+            d_stream = top_cl["stream_posts"][:12]
+        else:
+            d_stream = [_pack_stream_post(x) for x in sorted(d_items, key=lambda x: (1 if x.get("sentiment") == "negative" else 0, float(x.get("ts") or 0.0)), reverse=True)[:10]]
+
+        latest_hl = d_stream[0]["text"][:140] if d_stream else ""
+        compact_issues = [
+            {
+                "title": cl["title"], "search_query": cl["search_query"],
+                "total": cl["total"], "x_count": cl["x_count"],
+                "pos": cl["pos"], "neg": cl["neg"], "neu": cl["neu"],
+                "sentiment": cl["sentiment"], "r45": cl["r45"],
+                "platforms": cl["platforms"], "is_incident": cl["is_incident"],
+                "stream_posts": cl["stream_posts"][:12],
+            }
+            for cl in d_clusters[:3]
+        ]
+
+        district_heat.append({
+            "district": d_name, "division": dv_of_d,
+            "total": tot, "x_count": x_cnt, "pos": pos, "neg": neg, "neu": neu,
+            "r45": r45, "r2h": r2h, "neg45": neg45,
+            "top_issue": top_iss, "top_issue_query": top_iss_q,
+            "issues": compact_issues,
+            "spike_level": spike_level, "spike_type": spike_type, "velocity": vel,
+            "latest_headline": latest_hl,
+            "stream_posts": d_stream,
+        })
+
+        if spike_level != "NONE":
+            sp_mudda = spike_cl["title"] if spike_cl else top_iss
+            sp_q = spike_cl["search_query"] if spike_cl else top_iss_q
+            sp_posts = spike_cl["stream_posts"] if spike_cl else d_stream
+            live_spikes.append({
+                "id": f"sp_{d_name.lower()}_{hid(sp_mudda)[:8]}",
+                "district": d_name,
+                "division": dv_of_d,
+                "mudda": sp_mudda,
+                "search_query": sp_q,
+                "spike_level": spike_level,
+                "spike_type": spike_type or "INCIDENT",
+                "total": spike_cl["total"] if spike_cl else tot,
+                "x_count": spike_cl["x_count"] if spike_cl else x_cnt,
+                "r45": spike_cl["r45"] if spike_cl else r45,
+                "r2h": spike_cl["r2h"] if spike_cl else r2h,
+                "neg": spike_cl["neg"] if spike_cl else neg,
+                "pos": spike_cl["pos"] if spike_cl else pos,
+                "velocity": vel,
+                "platforms": spike_cl["platforms"] if spike_cl else sorted({_platform_bucket(x.get("source", "NEWS")) for x in d_items}),
+                "latest_headline": sp_posts[0]["text"][:145] if sp_posts else latest_hl,
+                "stream_posts": sp_posts[:15],
+            })
+
+    if not live_spikes and story_clusters:
+        for cl in story_clusters[:3]:
+            if cl["total"] >= 3 and (cl["is_incident"] or cl["x_count"] >= 2) and not _SPORTS_ENT_RX.search(cl["title"]):
+                d0 = cl["top_districts"][0] if cl["top_districts"] else (div_key or "Jaipur")
+                dv0 = _DISTRICT_TO_DIVISION.get(d0) or div_key or "Jaipur"
+                live_spikes.append({
+                    "id": f"sp_st_{hid(cl['title'])[:8]}",
+                    "district": d0,
+                    "division": dv0,
+                    "mudda": cl["title"],
+                    "search_query": cl["search_query"],
+                    "spike_level": "CRITICAL" if (cl["is_incident"] and cl["neg"] >= 2) else "SURGE",
+                    "spike_type": "INCIDENT" if cl["is_incident"] else "X_VIRAL",
+                    "total": cl["total"],
+                    "x_count": cl["x_count"],
+                    "r45": cl["r45"],
+                    "r2h": cl["r2h"],
+                    "neg": cl["neg"],
+                    "pos": cl["pos"],
+                    "velocity": max(1.3, float(cl["velocity"] or 1.5)),
+                    "platforms": cl["platforms"],
+                    "latest_headline": cl["stream_posts"][0]["text"][:145] if cl["stream_posts"] else cl["title"],
+                    "stream_posts": cl["stream_posts"][:15],
+                })
+
+    live_spikes.sort(
+        key=lambda s: (1 if s["spike_level"] == "CRITICAL" else 0, 1 if s["spike_type"] == "INCIDENT" else 0, s["r45"], s["x_count"], s["total"]),
+        reverse=True,
+    )
+    district_heat.sort(key=lambda x: (1 if x["spike_level"] == "CRITICAL" else 0, x["x_count"], x["neg"], x["total"]), reverse=True)
+
+    div_heat: List[Dict[str, Any]] = []
+    for dv_name, dv_items in div_buckets.items():
+        tot = len(dv_items)
+        pos = sum(1 for x in dv_items if x.get("sentiment") == "positive")
+        neg = sum(1 for x in dv_items if x.get("sentiment") == "negative")
+        neu = max(0, tot - pos - neg)
+        x_cnt = sum(1 for x in dv_items if x.get("source") == "X")
+        r45 = sum(1 for x in dv_items if 0 <= (now_ts - float(x.get("ts") or 0.0)) <= 2700)
+        dv_clusters = _cluster_regional_muddas(dv_items, max_clusters=3) if dv_items else []
+        top_iss = dv_clusters[0]["title"] if dv_clusters else ""
+        top_iss_q = dv_clusters[0]["search_query"] if dv_clusters else ""
+        if not top_iss and dv_items:
+            st_sub = _extract_district_topics(dv_items, max_topics=1)
+            if st_sub and not _is_city_only_label(st_sub[0]["topic"]):
+                top_iss, top_iss_q = st_sub[0]["topic"], st_sub[0]["search_query"]
+        sp_cnt = sum(1 for s in live_spikes if s["division"] == dv_name)
+        rl = "CRITICAL" if (sp_cnt > 0 or neg >= 6) else ("ELEVATED" if neg >= 3 else ("POSITIVE" if pos > neg and pos >= 3 else ("ACTIVE" if tot > 0 else "WATCH")))
+        div_heat.append({
+            "division": dv_name, "total": tot, "x_count": x_cnt, "neg": neg, "pos": pos, "neu": neu,
+            "r45": r45, "spike_count": sp_cnt,
+            "top_issue": top_iss, "top_issue_query": top_iss_q,
+            "issues": [
+                {"title": c["title"], "search_query": c["search_query"], "total": c["total"], "x_count": c["x_count"], "sentiment": c["sentiment"], "neg": c["neg"]}
+                for c in dv_clusters[:3]
+            ],
+            "risk_level": rl,
+        })
+    div_heat.sort(key=lambda x: (x["spike_count"], x["total"], x["neg"]), reverse=True)
 
     return {
         "ok": True,
@@ -13077,7 +13575,8 @@ def _build_quant_heatmap(pool: List[Dict[str, Any]], active_date: str, div_key: 
         "updated_at": datetime.now(IST).strftime("%I:%M %p IST"),
         "tiles": tiles,
         "division_heat": div_heat,
-        "district_heat": district_heat,
+        "district_heat": district_heat[:41],
+        "live_spikes": live_spikes[:10],
     }
 
 
@@ -13105,12 +13604,13 @@ async def api_ai_heatmap(
         now_ts = time.time()
         pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24) + [m for m in MANUAL_STORE.values() if m.get("ts", 0) >= now_ts - 86400]
 
+    full_state_pool = [it for it in pool if it["id"] not in HIDDEN_ITEM_IDS] if HIDDEN_ITEM_IDS else list(pool)
     if div_key:
-        pool = [it for it in pool if it["id"] not in HIDDEN_ITEM_IDS and item_matches_division(it, div_key)]
-    elif HIDDEN_ITEM_IDS:
-        pool = [it for it in pool if it["id"] not in HIDDEN_ITEM_IDS]
+        pool = [it for it in full_state_pool if item_matches_division(it, div_key)]
+    else:
+        pool = full_state_pool
 
-    base_hm = _build_quant_heatmap(pool, active_date, div_key)
+    base_hm = _build_quant_heatmap(pool, active_date, div_key, full_state_pool=full_state_pool)
 
     # 1. Shared Persistent AI Heatmap Cache (RAM + Upstash Redis -> 0 AI Tokens, 0 Quota on repeat clicks!)
     if not force:
@@ -13124,6 +13624,7 @@ async def api_ai_heatmap(
             out["provider"] = _public_provider_label(out.get("provider", ""), is_adm, fallback=False)
             out["division_heat"] = base_hm["division_heat"]
             out["district_heat"] = base_hm["district_heat"]
+            out["live_spikes"] = base_hm["live_spikes"]
             out["quota"] = _user_ai_quota_info(user["email"])
             return out
 
@@ -13145,6 +13646,8 @@ async def api_ai_heatmap(
                 out["cache_info"] = cache_meta2
                 out["provider"] = _public_provider_label(out.get("provider", ""), is_adm, fallback=False)
                 out["division_heat"] = base_hm["division_heat"]
+                out["district_heat"] = base_hm["district_heat"]
+                out["live_spikes"] = base_hm["live_spikes"]
                 out["quota"] = _user_ai_quota_info(user["email"])
                 return out
 
