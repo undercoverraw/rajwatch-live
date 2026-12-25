@@ -729,6 +729,7 @@ async def search_fb_gql(
     parse_ts_fn: Optional[Callable[[Any], Optional[float]]] = None,
     health_ok_fn: Optional[Callable[[str, int], None]] = None,
     health_fail_fn: Optional[Callable[[str, Any], None]] = None,
+    allow_backup: bool = False,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """
     Safe, jitter-paced, multi-ID LRU load-balanced Facebook GraphQL keyword search.
@@ -738,8 +739,10 @@ async def search_fb_gql(
     if len(q_clean) < 2:
         return [], ""
 
-    if is_fb_gql_paused():
-        return [], "FB GQL search is manually paused by Super Admin."
+    _pinfo = _pause_info()
+    _fb_mode = str(_pinfo.get("fb_mode") or ("paused" if _pinfo.get("fb_paused") else "active")).lower()
+    if is_fb_gql_paused() and not (allow_backup and _fb_mode == "backup"):
+        return [], "FB cookies are in Standby/Paused mode (using cookie-free FB engines)."
     if not FGS_INSTALLED:
         return [], "facebook-gql-scraper package is not installed yet (add it to requirements.txt)."
 
@@ -997,6 +1000,7 @@ def get_fb_pool_report() -> Dict[str, Any]:
         "last_auto_feed_ist": _fmt_ist(LAST_AUTO_FEED_TS),
         "next_auto_feed_s": next_auto_s,
         "cache_entries": len(FB_QUERY_CACHE),
+        "fb_mode": str(pinfo.get("fb_mode") or ("paused" if pinfo.get("fb_paused") else "active")),
         "fb_paused": bool(pinfo.get("fb_paused", False)),
         "fb_paused_by": str(pinfo.get("fb_paused_by") or ""),
         "fb_paused_at_ist": _fmt_ist(float(pinfo.get("fb_paused_at") or 0.0)),
@@ -1079,3 +1083,36 @@ def is_major_rajasthan_political_fb(text: str, author: str = "", url: str = "") 
     if is_curated and (has_pol or len(text or "") >= 35):
         return True
     return has_pol and has_geo
+
+
+_FB_PAGE_BIO_RX = re.compile(
+    r"(?:"
+    r"\d[\d,\.]*\s*(?:likes?|followers?|talking about this|were here)|"
+    r"official\s+(?:facebook\s+)?page\s+of|"
+    r"log\s*in\s*or\s*sign\s*up\s*to\s*view|"
+    r"see\s+posts,\s+photos\s+and\s+more\s+on\s+facebook|"
+    r"join\s+facebook\s+to\s+connect|"
+    r"create\s+an\s+account\s+or\s+log\s+in\s+to\s+facebook|"
+    r"welcome\s+to\s+the\s+official\s+(?:page|facebook)|"
+    r"bharatiya\s+janata\s+party\s+rajasthan\.?\s*official"
+    r")",
+    re.I,
+)
+
+
+def is_fb_page_description_junk(text: str, url: str = "") -> bool:
+    """Returns True if text/url is a static Facebook page bio/login boilerplate instead of a real post."""
+    t = (text or "").strip()
+    u = (url or "").strip().lower()
+    if len(t) < 16:
+        return True
+    if _FB_PAGE_BIO_RX.search(t):
+        return True
+    if u and "facebook.com" in u:
+        has_post_marker = any(
+            mk in u
+            for mk in ("/posts/", "/permalink.php", "/story.php", "/photo", "/videos/", "/reel/", "/watch", "pfbid", "story_fbid=", "fbid=")
+        )
+        if not has_post_marker and re.search(r"facebook\.com/(?:p/|people/|pages/|profile\.php|[^/]+/?$)", u):
+            return True
+    return False

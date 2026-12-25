@@ -1205,11 +1205,15 @@ AUTH_SETTINGS: Dict[str, Any] = {
     "x_search_paused": False,
     "x_paused_by": "",
     "x_paused_at": 0.0,
-    "fb_gql_paused": True,
-    "fb_paused_by": "SYSTEM_SAFE_MODE (Cookie-Free FB Active)",
+    "fb_cookie_mode": "active",  # "active" (real leader posts) | "backup" (standby) | "paused"
+    "fb_gql_paused": False,
+    "fb_paused_by": "",
     "fb_paused_at": 0.0,
     "anti_inspect_enabled": True,
+    "hidden_tabs": [],
 }
+_FB_BACKUP_LAST_TS: float = 0.0
+FB_BACKUP_COOLDOWN_S: int = 180  # Max 1 backup cookie call per 3 min
 DAILY_DIGESTS_CACHE: Dict[str, Dict[str, Any]] = {}  # date_str -> 1x/day all-7-divisions + districts AI digest
 LAST_DIVISION_VIEWED: Dict[str, float] = {}          # div_key -> last viewed ts (for demand-driven bg warming)
 _DIV_BG_TASKS: Dict[str, asyncio.Task] = {}          # "div:win_tag" -> active single-flight bg refresh task
@@ -1220,8 +1224,20 @@ def is_x_search_paused() -> bool:
     return bool(AUTH_SETTINGS.get("x_search_paused", False))
 
 
+def get_fb_cookie_mode() -> str:
+    mode = str(AUTH_SETTINGS.get("fb_cookie_mode") or "backup").strip().lower()
+    return mode if mode in ("backup", "paused", "active") else "backup"
+
+
 def is_fb_gql_paused() -> bool:
-    return bool(AUTH_SETTINGS.get("fb_gql_paused", False))
+    # Routine/background calls NEVER touch FB cookies unless explicitly switched to "active"!
+    return get_fb_cookie_mode() != "active"
+
+
+def can_use_fb_cookie_backup() -> bool:
+    if get_fb_cookie_mode() != "backup":
+        return False
+    return (time.time() - _FB_BACKUP_LAST_TS) >= FB_BACKUP_COOLDOWN_S
 
 
 USER_SEARCH_QUOTA_PER_MIN: int = max(5, int(os.getenv("USER_SEARCH_QUOTA_PER_MIN", "20")))
@@ -1242,7 +1258,8 @@ def check_user_search_quota(user_key: str) -> Tuple[bool, int]:
 
 
 fb_gql_module.bind_pause_getter(lambda: {
-    "fb_paused": bool(AUTH_SETTINGS.get("fb_gql_paused", False)),
+    "fb_mode": get_fb_cookie_mode(),
+    "fb_paused": is_fb_gql_paused(),
     "fb_paused_by": str(AUTH_SETTINGS.get("fb_paused_by") or ""),
     "fb_paused_at": float(AUTH_SETTINGS.get("fb_paused_at") or 0.0),
 })
@@ -2040,12 +2057,15 @@ async def load_state():
                     AUTH_SETTINGS["x_search_paused"] = bool(a["auth_settings"]["x_search_paused"])
                     AUTH_SETTINGS["x_paused_by"] = str(a["auth_settings"].get("x_paused_by") or "")
                     AUTH_SETTINGS["x_paused_at"] = float(a["auth_settings"].get("x_paused_at") or 0.0)
-                if "fb_gql_paused" in a["auth_settings"]:
-                    AUTH_SETTINGS["fb_gql_paused"] = bool(a["auth_settings"]["fb_gql_paused"])
+                if a["auth_settings"].get("fb_cookie_mode") in ("backup", "paused", "active"):
+                    AUTH_SETTINGS["fb_cookie_mode"] = a["auth_settings"]["fb_cookie_mode"]
+                    AUTH_SETTINGS["fb_gql_paused"] = (AUTH_SETTINGS["fb_cookie_mode"] != "active")
                     AUTH_SETTINGS["fb_paused_by"] = str(a["auth_settings"].get("fb_paused_by") or "")
                     AUTH_SETTINGS["fb_paused_at"] = float(a["auth_settings"].get("fb_paused_at") or 0.0)
                 if "anti_inspect_enabled" in a["auth_settings"]:
                     AUTH_SETTINGS["anti_inspect_enabled"] = bool(a["auth_settings"]["anti_inspect_enabled"])
+                if isinstance(a["auth_settings"].get("hidden_tabs"), list):
+                    AUTH_SETTINGS["hidden_tabs"] = [str(x).strip().upper() for x in a["auth_settings"]["hidden_tabs"] if str(x).strip()]
             now = time.time()
             for tok, s in (a.get("sessions") or {}).items():
                 if isinstance(s, dict) and s.get("expires_at", 0) > now:
@@ -2931,6 +2951,7 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
             "keywords": [] if user.get("is_shared_dept") else list(u_rec.get("keywords") or []),
             "clip_token": u_rec.get("clip_token", ""),
         },
+        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []),
     }
     if user["is_admin"]:
         now = time.time()
@@ -3700,14 +3721,21 @@ async def admin_fb_pool(admin: Dict[str, Any] = Depends(require_admin)):
 
 class FbControlReq(BaseModel):
     paused: bool
+    mode: str = ""
 
 
 @app.post("/api/admin/fb-control")
 async def admin_fb_control(req: FbControlReq, super_admin: Dict[str, Any] = Depends(require_super_admin)):
-    """Super Admin Only: Manually Pause or Play all outbound Facebook GraphQL searches globally."""
-    paused = bool(req.paused)
+    """Super Admin Only: Switch FB cookies between Backup/Standby (default), Active, or Hard Paused."""
+    req_m = (req.mode or "").strip().lower()
+    if req_m in ("backup", "paused", "active"):
+        new_mode = req_m
+    else:
+        new_mode = "backup" if bool(req.paused) else "active"
+    paused = (new_mode != "active")
+    AUTH_SETTINGS["fb_cookie_mode"] = new_mode
     AUTH_SETTINGS["fb_gql_paused"] = paused
-    AUTH_SETTINGS["fb_paused_by"] = super_admin["email"] if paused else ""
+    AUTH_SETTINGS["fb_paused_by"] = (f"{super_admin['email']} (Backup Standby)" if new_mode == "backup" else super_admin["email"]) if paused else ""
     AUTH_SETTINGS["fb_paused_at"] = time.time() if paused else 0.0
     FEED_PAYLOAD_CACHE.clear()
     _bump_data_version()
@@ -4492,19 +4520,19 @@ async def get_fb_filter_live(filter_kw: List[str], force: bool = False) -> List[
     key = "fbf:" + "|".join(sorted(k.lower() for k in filter_kw[:4]))
 
     async def factory():
+        global _FB_BACKUP_LAST_TS
         found: List[Dict[str, Any]] = []
-        if fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool() and not is_fb_gql_paused():
-            for kw_item in filter_kw[:2]:
-                try:
-                    gql_its, _ = await fb_gql_module.search_fb_gql(
-                        kw_item, scope="all", rajasthan_only=True, max_items=22, force=force,
-                        ttl_override=FB_AUTO_FEED_TTL,
-                        build_item_fn=build_item, parse_ts_fn=parse_timestamp,
-                        health_ok_fn=health_ok, health_fail_fn=health_fail,
-                    )
-                    found.extend(gql_its)
-                except Exception:
-                    pass
+        # 1) Cookie-Free First: Serper FB + Crawler FB Fallback (zero FB account ban risk!)
+        if get_serper_keys():
+            try:
+                s_its, _, _ = await _fb_search_serper_direct(
+                    filter_kw[0], scope="all", window="7d", rajasthan_only=True, force=force, page_num=1, hl_lang="en"
+                )
+                if s_its:
+                    await crawl_module.expand_truncated_posts(s_its, _sem_get, _sem_post, max_expand=3, enrich_fn=enrich_item)
+                    found.extend(s_its)
+            except Exception:
+                pass
         if len(found) < 6:
             try:
                 cr_its, _ = await crawl_module.search_fb_via_crawler(
@@ -4515,16 +4543,25 @@ async def get_fb_filter_live(filter_kw: List[str], force: bool = False) -> List[
                 found.extend(cr_its)
             except Exception:
                 pass
-        if get_serper_keys() and len(found) < 10:
-            try:
-                s_its, _, _ = await _fb_search_serper_direct(
-                    filter_kw[0], scope="all", window="7d", rajasthan_only=True, force=force, page_num=1, hl_lang="en"
-                )
-                if s_its:
-                    await crawl_module.expand_truncated_posts(s_its, _sem_get, _sem_post, max_expand=3, enrich_fn=enrich_item)
-                    found.extend(s_its)
-            except Exception:
-                pass
+        # 2) FB Cookies ONLY when active OR strictly as emergency backup (<3 posts & 3m cooldown)
+        if fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool():
+            use_active = not is_fb_gql_paused()
+            use_backup = (not use_active) and len(found) < 3 and can_use_fb_cookie_backup()
+            if use_active or use_backup:
+                if use_backup:
+                    _FB_BACKUP_LAST_TS = time.time()
+                for kw_item in filter_kw[:(2 if use_active else 1)]:
+                    try:
+                        gql_its, _ = await fb_gql_module.search_fb_gql(
+                            kw_item, scope="all", rajasthan_only=True, max_items=14, force=force,
+                            ttl_override=FB_AUTO_FEED_TTL,
+                            build_item_fn=build_item, parse_ts_fn=parse_timestamp,
+                            health_ok_fn=health_ok, health_fail_fn=health_fail,
+                            allow_backup=use_backup,
+                        )
+                        found.extend(gql_its)
+                    except Exception:
+                        pass
         if found:
             ingest_items(found)
             health_ok("FB Filter Live", len(found))
@@ -5218,17 +5255,20 @@ async def get_youtube(force: bool):
             except Exception as e2:
                 last_err = last_err or e2
 
-            # Tier 3: Zero-503 Bing News / YouTube Search fallback for the channel
-            try:
-                bing_vids = await _fetch_bing_news_rss(
-                    f'site:youtube.com "{name}" Rajasthan',
-                    lang="hi", source="YOUTUBE", author_override=name, limit=12,
-                )
-                if bing_vids:
-                    health_ok(f"YT {name}", len(bing_vids))
-                    return bing_vids
-            except Exception as e3:
-                last_err = last_err or e3
+            # Tier 3: Zero-503 Bing News / YouTube Search fallback (EN + HI unquoted)
+            for b_lang, b_q in (
+                ("en", f"site:youtube.com {name} Rajasthan"),
+                ("hi", f"site:youtube.com {name} राजस्थान"),
+            ):
+                try:
+                    bing_vids = await _fetch_bing_news_rss(
+                        b_q, lang=b_lang, source="YOUTUBE", author_override=name, limit=12,
+                    )
+                    if bing_vids:
+                        health_ok(f"YT {name}", len(bing_vids))
+                        return bing_vids
+                except Exception as e3:
+                    last_err = last_err or e3
 
             # Tier 4: YouTube Search page fallback for channel name (Today)
             try:
@@ -6281,12 +6321,15 @@ async def api_feed(
     active_date, cutoff = (date_window[0] if is_archive else today_str), now_ts - 86400
     is_adm = bool(user.get("is_admin"))
 
-    # Fast Dashboard Cache (serves 100+ concurrent users in <1ms with zero CPU recomputation!)
+    # Fast Dashboard Cache (SHARED across ALL browsers/users — serves instant cached data even when stale!)
     dash_key = f"{'arch' if is_archive else 'live'}:{active_date}:{div_key or 'ALL'}:{'|'.join(sorted(k.lower() for k in user_kws[:8]))}"
     dash_ttl = 180.0 if is_archive else float(DASHBOARD_CACHE_TTL)
     if not force and not live_filter:
         cached_ent = FEED_PAYLOAD_CACHE.get(dash_key)
-        if cached_ent and (now_ts - cached_ent["ts"] < dash_ttl) and cached_ent["ver"] == DATA_VERSION:
+        if cached_ent:
+            is_fresh = (now_ts - cached_ent["ts"] < dash_ttl) and (cached_ent["ver"] == DATA_VERSION)
+            if not is_fresh and div_key:
+                _trigger_division_bg_refresh(div_key, date_window if is_archive else None, force=False)
             return _slice_feed_response(
                 cached_ent["base"], cached_ent["items"], page, page_size, is_adm,
                 cached_ent["x_status"], cached_ent["x_error"], user_email=user["email"],
@@ -9205,6 +9248,9 @@ async def _fb_search_serper_direct(
 
             author = _extract_fb_author(title, link)
             body_txt = snippet if len(snippet) >= 20 else title
+            if fb_gql_module.is_fb_page_description_junk(body_txt, link):
+                dropped_stale += 1
+                continue
             if title and snippet and title.lower()[:25] not in snippet.lower():
                 clean_title = re.sub(r"\s*[-|–—]\s*Facebook.*$", "", title, flags=re.I).strip()
                 body_txt = f"{clean_title} — {snippet}" if len(clean_title) < 95 else snippet
@@ -9438,7 +9484,10 @@ async def api_fb_keyword_search(
     errors: List[str] = []
     filtered_old = 0
     if gql_configured and is_fb_gql_paused():
-        errors.append("FB GraphQL is manually PAUSED by Super Admin (using Serper / cached FB fallback).")
+        if get_fb_cookie_mode() == "backup":
+            engines_used.append("Cookie-Free Primary (FB Cookies on Standby Backup)")
+        else:
+            errors.append("FB GraphQL is manually PAUSED by Super Admin (using Serper / cached FB fallback).")
 
     if labeled_tasks:
         results = await asyncio.gather(*(t[1] for t in labeled_tasks), return_exceptions=True)
@@ -9479,6 +9528,25 @@ async def api_fb_keyword_search(
                 filtered_old += int(ex_res[2]) if len(ex_res) > 2 else 0
                 if ex_res[0]:
                     live_items.extend(ex_res[0])
+
+    # Emergency FB Cookie Backup: ONLY fires if Cookie-Free engines returned < 3 posts and backup cooldown allows!
+    if pg == 1 and len(live_items) < 3 and gql_configured and (not gql_active) and can_use_fb_cookie_backup():
+        global _FB_BACKUP_LAST_TS
+        _FB_BACKUP_LAST_TS = time.time()
+        try:
+            bk_its, bk_err = await fb_gql_module.search_fb_gql(
+                query_clean, scope=sc, rajasthan_only=rajasthan_only, max_items=12, force=force,
+                build_item_fn=build_item, parse_ts_fn=parse_timestamp,
+                health_ok_fn=health_ok, health_fail_fn=health_fail,
+                allow_backup=True,
+            )
+            if bk_its:
+                live_items.extend(bk_its)
+                engines_used.append(f"FB Cookie Backup ({len(bk_its)})")
+            elif bk_err and not live_items:
+                errors.append(bk_err)
+        except Exception as e_bk:
+            errors.append(f"FB Backup: {str(e_bk)[:90]}")
 
     if live_items:
         # Automatically expand truncated '...' Serper FB snippets into full post text via integrated crawler!
@@ -11956,8 +12024,9 @@ async def api_smart_search(req: SmartSearchReq, user: Dict[str, Any] = Depends(r
         if len(db_matched) >= 50:
             break
 
-    # If Database has hits and user didn't force AI -> Return instantly with ZERO AI credits used!
-    if db_matched and not req.force_ai:
+    # Always keep Database-first instant if user didn't force AI AND has >= 5 fresh hits;
+    # otherwise fall through to parallel Online News + Fast AI (Groq/Gemini)!
+    if len(db_matched) >= 5 and not req.force_ai:
         pos = sum(1 for x in db_matched if x.get("sentiment") == "positive")
         neg = sum(1 for x in db_matched if x.get("sentiment") == "negative")
         neu = sum(1 for x in db_matched if x.get("sentiment") == "neutral")
@@ -13344,3 +13413,44 @@ async def admin_del_tg_channel(username: str, admin: Dict[str, Any] = Depends(re
     mark_meta_dirty()
     schedule_save()
     return {"ok": True, "tg_channels": list(intel_upgrades_module.TG_CHANNELS_DB)}
+
+
+# ============================================================================
+# ADMIN UI TAB VISIBILITY (HIDE / UNHIDE TOP TABS & FEATURES FOR USERS)
+# ============================================================================
+CONTROLLABLE_UI_TABS: List[str] = [
+    "ALL", "LEADERS", "TOP_NEWS", "HOT_TOPICS", "TRENDING", "WATCHLIST",
+    "X", "HANDLES", "ACCOUNTS", "SOCIAL", "FB_VISUAL",
+    "NEWSPAPER", "NEWS", "HINDI", "ENGLISH", "YOUTUBE", "LIVE_TV",
+    "INTEL_DRAWER",
+]
+
+
+class UiVisibilityReq(BaseModel):
+    hidden_tabs: List[str] = []
+
+
+@app.get("/api/ui-config")
+async def api_ui_config(user: Dict[str, Any] = Depends(require_user)):
+    return {
+        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []),
+        "available_tabs": CONTROLLABLE_UI_TABS,
+    }
+
+
+@app.post("/api/admin/ui-visibility")
+async def admin_set_ui_visibility(req: UiVisibilityReq, admin: Dict[str, Any] = Depends(require_admin)):
+    cleaned = sorted({
+        str(t).strip().upper()
+        for t in (req.hidden_tabs or [])
+        if str(t).strip().upper() in CONTROLLABLE_UI_TABS
+    })
+    AUTH_SETTINGS["hidden_tabs"] = cleaned
+    mark_auth_dirty(urgent=True)
+    await save_state()
+    record_user_event(
+        admin["email"], "AUTH_SETTING",
+        f"Updated hidden tabs for users: {', '.join(cleaned) if cleaned else 'NONE (All ON)'}",
+        ip=admin["ip"], device=admin["device"], actor_name=admin["name"],
+    )
+    return {"ok": True, "hidden_tabs": cleaned, "available_tabs": CONTROLLABLE_UI_TABS}

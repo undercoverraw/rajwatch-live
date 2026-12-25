@@ -920,7 +920,7 @@ async def _fb_discover_bing_rss(query: str, sem_get: Callable[..., Any], window:
                 desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(m_d.group(1)))).strip() if m_d else ""
                 pub_raw = html.unescape(m_p.group(1)).strip() if m_p else ""
                 txt = f"{title} — {desc}" if (title and desc and title[:20].lower() not in desc.lower()) else (desc or title)
-                if len(txt) < 18:
+                if len(txt) < 18 or _FB_BIO_JUNK_RX.search(txt):
                     continue
                 pts, pdo = extract_true_fb_timestamp(pub_raw=pub_raw, title=title, snippet=desc, url=link)
                 seen_u.add(u_key)
@@ -1012,6 +1012,17 @@ async def _fb_discover_gnews_rss(query: str, sem_get: Callable[..., Any], window
         return rows
     except Exception:
         return []
+
+
+
+_FB_BIO_JUNK_RX = re.compile(
+    r"(?:\d[\d,\.]*\s*(?:likes?|followers?|talking about this|were here)|"
+    r"official\s+(?:facebook\s+)?page\s+of|"
+    r"log\s*in\s*or\s*sign\s*up\s*to\s*view|"
+    r"see\s+posts,\s+photos\s+and\s+more\s+on\s+facebook|"
+    r"join\s+facebook\s+to\s+connect)",
+    re.I,
+)
 
 
 async def search_fb_via_crawler(

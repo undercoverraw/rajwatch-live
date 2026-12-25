@@ -1822,6 +1822,24 @@
         <button id="iTabYt" onclick="switchIntelTab('yt')" class="px-3 py-1 rounded-lg bg-slate-800 text-red-300 font-semibold">🎙 YT Speech Transcript</button>
       </div>
 
+      <div id="intelTgBar" class="hidden space-y-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="intelTgIn" type="text" onkeydown="if(event.key==='Enter'){event.preventDefault();addIntelTgChannel();}" placeholder="Add public Telegram channel (@username ya t.me/username)..." class="field flex-1 min-w-[200px]" />
+          <input id="intelTgNameIn" type="text" placeholder="Display Name (optional)" class="field w-44" />
+          <button onclick="addIntelTgChannel()" class="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">+ Add Channel</button>
+        </div>
+        <div id="intelTgChips" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+      </div>
+
+      <div id="intelFbpBar" class="hidden space-y-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="intelFbpIn" type="text" onkeydown="if(event.key==='Enter'){event.preventDefault();addIntelFbPage();}" placeholder="Add FB Page slug ya URL (e.g. RajCMO, BJP4Rajasthan)..." class="field flex-1 min-w-[200px]" />
+          <input id="intelFbpNameIn" type="text" placeholder="Display Name (optional)" class="field w-44" />
+          <button onclick="addIntelFbPage()" class="px-3.5 py-1.5 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-xs font-bold">+ Add FB Page</button>
+        </div>
+        <div id="intelFbpChips" class="flex flex-wrap gap-1.5 text-[11px]"></div>
+      </div>
+
       <div id="intelYtBar" class="hidden flex flex-wrap items-center gap-2">
         <input id="intelYtUrlIn" type="text" onkeydown="if(event.key==='Enter'){event.preventDefault();fetchIntelYtTranscript(false);}" placeholder="Paste any YouTube video URL or 11-char ID (First India / Zee RJ / Rajasthan Tak)..." class="field flex-1 min-w-[220px]" />
         <button onclick="fetchIntelYtTranscript(false)" class="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold">🎙 Extract Speech</button>
@@ -1925,6 +1943,10 @@
       const map = { surge: "iTabSurge", tg: "iTabTg", fbp: "iTabFbp", yt: "iTabYt" };
       const cur = document.getElementById(map[tab]);
       if (cur) cur.className = "px-3 py-1 rounded-lg font-bold bg-cyan-600 text-white";
+      const tgBar = document.getElementById("intelTgBar");
+      const fbpBar = document.getElementById("intelFbpBar");
+      if (tgBar) tgBar.classList.toggle("hidden", tab !== "tg");
+      if (fbpBar) fbpBar.classList.toggle("hidden", tab !== "fbp");
       document.getElementById("intelYtBar").classList.toggle("hidden", tab !== "yt");
       renderIntelTab();
     };
@@ -1961,8 +1983,22 @@
             </div>
           </div>`).join("") : '<div class="p-6 text-center text-emerald-300 font-semibold">✅ No cross-platform crisis surge detected in the last 45 minutes.</div>';
       } else if (_activeTab === "tg") {
+        const chs = _intelData.telegram_channels || [];
+        const tgBox = document.getElementById("intelTgChips");
+        if (tgBox) {
+          tgBox.innerHTML = chs.length
+            ? chs.map(c => `<span class="px-2 py-0.5 rounded-full bg-sky-950/80 border border-sky-500/45 text-sky-200 inline-flex items-center gap-1">@${_esc(c.username)} <button onclick="delIntelTgChannel('${_esc(c.username)}')" title="Remove channel" class="text-red-300 hover:text-white font-bold">✕</button></span>`).join("")
+            : '<span class="text-slate-400">No Telegram channels added yet. Add a public @channel above.</span>';
+        }
         body.innerHTML = _renderCards(_intelData.telegram_items || [], "bg-sky-500/25 text-sky-200", "TELEGRAM");
       } else if (_activeTab === "fbp") {
+        const pgs = _intelData.fb_watch_pages || [];
+        const fbpBox = document.getElementById("intelFbpChips");
+        if (fbpBox) {
+          fbpBox.innerHTML = pgs.length
+            ? pgs.map(p => `<span class="px-2 py-0.5 rounded-full bg-fuchsia-950/80 border border-fuchsia-500/45 text-fuchsia-200 inline-flex items-center gap-1">${_esc(p.name || p.slug)} <button onclick="delIntelFbPage('${_esc(p.slug)}')" title="Remove FB page" class="text-red-300 hover:text-white font-bold">✕</button></span>`).join("")
+            : '<span class="text-slate-400">No FB pages added yet. Add a public page slug above.</span>';
+        }
         body.innerHTML = _renderCards(_intelData.fb_pages_items || [], "bg-fuchsia-500/25 text-fuchsia-200", "FB PAGE");
       } else if (_activeTab === "yt") {
         if (!body.dataset.hasYt) {
@@ -1970,6 +2006,64 @@
         }
       }
     }
+
+    window.addIntelTgChannel = async function() {
+      const target = (document.getElementById("intelTgIn").value || "").trim();
+      const name = (document.getElementById("intelTgNameIn").value || "").trim();
+      if (!target || !_tok) return;
+      try {
+        const r = await _origFetch("/api/admin/intel/tg-channels", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-session-token": _tok },
+          body: JSON.stringify({ target, name, category: "CUSTOM" })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { alert(d.detail || "Only Admin can add Telegram channels."); return; }
+        document.getElementById("intelTgIn").value = "";
+        document.getElementById("intelTgNameIn").value = "";
+        refreshIntelUpgrades(true);
+      } catch (e) { alert("Error: " + e.message); }
+    };
+
+    window.delIntelTgChannel = async function(username) {
+      if (!_tok || !username) return;
+      try {
+        const r = await _origFetch("/api/admin/intel/tg-channels/" + encodeURIComponent(username), {
+          method: "DELETE", headers: { "x-session-token": _tok }
+        });
+        if (!r.ok) { alert("Only Admin can remove Telegram channels."); return; }
+        refreshIntelUpgrades(true);
+      } catch (e) { alert("Error: " + e.message); }
+    };
+
+    window.addIntelFbPage = async function() {
+      const target = (document.getElementById("intelFbpIn").value || "").trim();
+      const name = (document.getElementById("intelFbpNameIn").value || "").trim();
+      if (!target || !_tok) return;
+      try {
+        const r = await _origFetch("/api/admin/intel/fb-pages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-session-token": _tok },
+          body: JSON.stringify({ target, name, category: "CUSTOM" })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { alert(d.detail || "Only Admin can add FB pages."); return; }
+        document.getElementById("intelFbpIn").value = "";
+        document.getElementById("intelFbpNameIn").value = "";
+        refreshIntelUpgrades(true);
+      } catch (e) { alert("Error: " + e.message); }
+    };
+
+    window.delIntelFbPage = async function(slug) {
+      if (!_tok || !slug) return;
+      try {
+        const r = await _origFetch("/api/admin/intel/fb-pages/" + encodeURIComponent(slug), {
+          method: "DELETE", headers: { "x-session-token": _tok }
+        });
+        if (!r.ok) { alert("Only Admin can remove FB pages."); return; }
+        refreshIntelUpgrades(true);
+      } catch (e) { alert("Error: " + e.message); }
+    };
 
     window.fetchIntelYtTranscript = async function(force) {
       const val = (document.getElementById("intelYtUrlIn").value || "").trim();
@@ -2215,6 +2309,116 @@
     };
   })();
   </script>
+
+
+<script>
+(function(){
+  const _ALL_TABS = [
+    ["ALL","All Live"], ["LEADERS","CMO & Leaders X"], ["TOP_NEWS","Top 10 Rajasthan"],
+    ["HOT_TOPICS","Hot Topics (RJ)"], ["TRENDING","Trending (RJ/IN)"], ["WATCHLIST","Handle Watch"],
+    ["X","X (Twitter)"], ["HANDLES","Handles"], ["ACCOUNTS","Accounts"],
+    ["SOCIAL","FB / IG"], ["FB_VISUAL","FB Visual (RJ Pol)"], ["NEWSPAPER","Papers"],
+    ["NEWS","Web News"], ["HINDI","Hindi"], ["ENGLISH","English"],
+    ["YOUTUBE","YouTube"], ["LIVE_TV","LIVE TV"], ["INTEL_DRAWER","TG · FB Pages · Transcripts"]
+  ];
+  let _hiddenTabs = [];
+  let _tokVis = "";
+  let _isAdmVis = false;
+  const _of = window.fetch;
+
+  function _applyTabVis() {
+    if (_isAdmVis) return; // Admin always sees all tabs
+    const hs = new Set(_hiddenTabs.map(x => String(x).toUpperCase()));
+    document.querySelectorAll("#tabsBar .src-btn").forEach(btn => {
+      const s = (btn.dataset.src || "").toUpperCase();
+      btn.classList.toggle("hidden", hs.has(s));
+    });
+    const intelBtn = document.getElementById("intelRadarHdrBtn");
+    if (intelBtn) intelBtn.classList.toggle("hidden", hs.has("INTEL_DRAWER"));
+  }
+
+  function _renderAdmVisBox() {
+    if (!_isAdmVis) return;
+    const host = document.getElementById("admUsersPane");
+    if (!host || document.getElementById("admTabVisBox")) return;
+    const wrap = document.createElement("div");
+    wrap.id = "admTabVisBox";
+    wrap.className = "mt-3 p-3 rounded-xl bg-slate-950/90 border border-sky-500/40 space-y-2 text-xs";
+    wrap.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <div class="font-extrabold text-sky-300 uppercase text-[11px]">🎛 Top Tab Visibility Control (Hide / Unhide for Users)</div>
+        <div class="text-[10px] text-slate-400">Toggle any tab OFF to hide it from non-admin users immediately. Admins always see all tabs.</div>
+      </div>
+      <button type="button" onclick="window._saveAdminTabVis()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]">💾 Save Visibility</button>
+    </div>
+    <div id="admTabVisGrid" class="flex flex-wrap gap-1.5 pt-1"></div>`;
+    host.parentElement.insertBefore(wrap, host);
+    _paintVisChips();
+  }
+
+  function _paintVisChips() {
+    const g = document.getElementById("admTabVisGrid");
+    if (!g) return;
+    const hs = new Set(_hiddenTabs.map(x => String(x).toUpperCase()));
+    g.innerHTML = _ALL_TABS.map(([k, lbl]) => {
+      const off = hs.has(k);
+      return `<button type="button" onclick="window._toggleVisTab('${k}')" class="px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${off ? 'bg-red-950/60 border-red-500/60 text-red-300 line-through' : 'bg-emerald-950/50 border-emerald-500/50 text-emerald-200'}">${off ? 'OFF' : 'ON'} · ${lbl}</button>`;
+    }).join("");
+  }
+
+  window._toggleVisTab = function(k) {
+    const idx = _hiddenTabs.indexOf(k);
+    if (idx >= 0) _hiddenTabs.splice(idx, 1);
+    else _hiddenTabs.push(k);
+    _paintVisChips();
+  };
+
+  window._saveAdminTabVis = async function() {
+    if (!_tokVis) return;
+    try {
+      const r = await _of("/api/admin/ui-visibility", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-session-token": _tokVis },
+        body: JSON.stringify({ hidden_tabs: _hiddenTabs })
+      });
+      if (!r.ok) { alert("Unable to save tab visibility."); return; }
+      const d = await r.json();
+      _hiddenTabs = d.hidden_tabs || [];
+      _paintVisChips();
+      alert("Saved! Non-admin users will now see the updated tabs.");
+    } catch (e) { alert("Error: " + e.message); }
+  };
+
+  async function _syncVis() {
+    if (!_tokVis) return;
+    try {
+      const me = await _of("/api/auth/me", { headers: { "x-session-token": _tokVis } });
+      if (me.ok) {
+        const md = await me.json();
+        _isAdmVis = Boolean(md && md.user && md.user.is_admin);
+        _hiddenTabs = Array.isArray(md.hidden_tabs) ? md.hidden_tabs : [];
+        _applyTabVis();
+        _renderAdmVisBox();
+      }
+    } catch (_) {}
+  }
+
+  const _origF = window.fetch;
+  window.fetch = function(input, init) {
+    try {
+      const h = init && init.headers;
+      if (h) {
+        const t = (h instanceof Headers) ? h.get("x-session-token") : (h["x-session-token"] || h["X-Session-Token"]);
+        if (t && t !== _tokVis) {
+          _tokVis = t;
+          setTimeout(_syncVis, 1200);
+        }
+      }
+    } catch (_) {}
+    return _origF.apply(this, arguments);
+  };
+})();
+</script>
 
 </body>
 </html>

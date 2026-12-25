@@ -197,7 +197,7 @@ async def fetch_telegram_channels(
     if not force and _TG_CACHE["items"] and (now - float(_TG_CACHE["ts"])) < TG_TTL_S:
         return list(_TG_CACHE["items"])
 
-    cutoff = now - 72 * 3600  # 72h rolling window so active RJ channels always populate cleanly
+    cutoff = now - 14 * 86400  # 14-day rolling window so added & regional RJ channels always populate
 
     async def _scrape_one(ch: Dict[str, str]) -> List[Dict[str, Any]]:
         uname = ch["username"]
@@ -256,8 +256,9 @@ async def fetch_telegram_channels(
     # Zero-cost public index backup if t.me/s/ returns 0 from cloud IP
     if not merged:
         try:
-            q_tg = "site:t.me/s/ (Rajasthan OR Jaipur OR RPSC OR Bhajanlal OR राजस्थान)"
-            u_bing = f"https://www.bing.com/search?q={urllib.parse.quote(q_tg)}&format=rss&cc=IN&setlang=en&filters=ex1%3a%22ez2%22"
+            ch_or = " OR ".join(f"site:t.me/{c['username']}" for c in TG_CHANNELS_DB[:5])
+            q_tg = f"({ch_or} OR site:t.me) (Rajasthan OR Jaipur OR RPSC OR Utkarsh OR Bhajanlal OR राजस्थान)"
+            u_bing = f"https://www.bing.com/search?q={urllib.parse.quote(q_tg)}&format=rss&cc=IN&setlang=en"
             rb = await sem_get(u_bing, kind="http", headers=_TG_HEADERS, timeout=9)
             if rb.status_code == 200 and rb.text and "<item>" in rb.text:
                 for blk in re.findall(r"<item>(.*?)</item>", rb.text, re.S | re.I)[:15]:
