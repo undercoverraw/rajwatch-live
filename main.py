@@ -9657,7 +9657,18 @@ async def api_fb_keyword_search(
     seen_ids: Set[str] = set()
     seen_urls: Set[str] = set()
     final_items: List[Dict[str, Any]] = []
+    _win_max_s = crawl_module._window_max_age_s(win)
+    _now_fbs = time.time()
     for it in sorted(pool, key=lambda x: x.get("ts", 0), reverse=True):
+        if it.get("ts_approx") and not it.get("manual") and it.get("fb_kind") != "clipped":
+            filtered_old += 1
+            continue
+        if fb_gql_module.is_fb_page_description_junk(it.get("text", ""), it.get("url", "")) and not it.get("manual") and it.get("fb_kind") != "clipped":
+            filtered_old += 1
+            continue
+        if _win_max_s is not None and (_now_fbs - float(it.get("ts", 0))) > _win_max_s and not it.get("manual"):
+            filtered_old += 1
+            continue
         u_norm = (it.get("url") or "").split("?")[0].lower()
         if it["id"] in seen_ids or (u_norm and u_norm in seen_urls):
             continue
