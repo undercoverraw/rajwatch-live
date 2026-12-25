@@ -37,18 +37,34 @@ except Exception as _imp_err:
 IST = timezone(timedelta(hours=5, minutes=30))
 COOKIE_TMP_DIR = Path(tempfile.gettempdir()) / "ciu_fb_cookies"
 
-# ---------------- Configurable Pacing & Refresh Settings ----------------
-FB_MIN_CALL_GAP: float = max(3.0, float(os.getenv("FB_MIN_CALL_GAP", "4.5")))
-FB_MAX_CALL_GAP: float = max(FB_MIN_CALL_GAP + 1.5, float(os.getenv("FB_MAX_CALL_GAP", "10.0")))
+# ---------------- Configurable Human-Like Pacing & Multi-ID Safety ----------------
+FB_MIN_CALL_GAP: float = max(4.0, float(os.getenv("FB_MIN_CALL_GAP", "5.5")))
+FB_MAX_CALL_GAP: float = max(FB_MIN_CALL_GAP + 2.5, float(os.getenv("FB_MAX_CALL_GAP", "13.5")))
 FB_GQL_CACHE_TTL: int = max(300, int(os.getenv("FB_GQL_CACHE_TTL", "600")))  # 10-min auto refresh TTL
 FB_MAX_ITEMS_PER_QUERY: int = max(8, min(30, int(os.getenv("FB_GQL_MAX_ITEMS", "22"))))
 FB_ALLOW_ANON: bool = os.getenv("FB_ALLOW_ANON", "false").strip().lower() in ("1", "true", "yes", "on")
 
-# Multi-ID polite load distribution (NO hard hourly/daily quota blocking feed!)
-FB_ACCOUNT_MIN_REST_S: float = max(5.0, float(os.getenv("FB_ACCOUNT_MIN_REST_S", "12.0")))
-FB_REST_AFTER_CALLS: int = max(4, int(os.getenv("FB_REST_AFTER_CALLS", "8")))
-FB_REST_WINDOW_MIN_S: int = max(30, int(os.getenv("FB_REST_WINDOW_MIN_S", "60")))
-FB_REST_WINDOW_MAX_S: int = max(FB_REST_WINDOW_MIN_S + 20, int(os.getenv("FB_REST_WINDOW_MAX_S", "110")))
+# Human-like multi-cookie rotation & organic browsing pauses
+FB_ACCOUNT_MIN_REST_S: float = max(15.0, float(os.getenv("FB_ACCOUNT_MIN_REST_S", "30.0")))
+FB_ACCOUNT_MAX_REST_S: float = max(FB_ACCOUNT_MIN_REST_S + 10.0, float(os.getenv("FB_ACCOUNT_MAX_REST_S", "60.0")))
+FB_REST_AFTER_CALLS: int = max(3, int(os.getenv("FB_REST_AFTER_CALLS", "4")))
+FB_REST_WINDOW_MIN_S: int = max(45, int(os.getenv("FB_REST_WINDOW_MIN_S", "75")))
+FB_REST_WINDOW_MAX_S: int = max(FB_REST_WINDOW_MIN_S + 30, int(os.getenv("FB_REST_WINDOW_MAX_S", "150")))
+FB_SOFT_HOURLY_PER_COOKIE: int = max(6, int(os.getenv("FB_SOFT_HOURLY_PER_COOKIE", "14")))
+
+_HUMAN_BROWSER_PROFILES: List[Dict[str, str]] = [
+    {"ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "lang": "en-IN,en;q=0.9,hi;q=0.8"},
+    {"ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0", "lang": "hi-IN,hi;q=0.9,en-IN;q=0.8"},
+    {"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "lang": "en-IN,en-US;q=0.9,en;q=0.8"},
+    {"ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0", "lang": "en-IN,en;q=0.9,hi;q=0.7"},
+    {"ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "lang": "en-US,en;q=0.9,hi;q=0.7"},
+]
+
+
+def _human_profile_for_uid(uid: str) -> Dict[str, str]:
+    """Deterministically assigns ONE sticky browser fingerprint per FB account so it never looks like a bot."""
+    h = int(hashlib.md5((uid or "default").encode("utf-8")).hexdigest()[:8], 16)
+    return _HUMAN_BROWSER_PROFILES[h % len(_HUMAN_BROWSER_PROFILES)]
 
 # ---------------- Runtime Pool & Live UI Cookies State ----------------
 RUNTIME_FB_COOKIES: List[Dict[str, Any]] = []  # Persisted in Upstash via main.py
@@ -385,10 +401,20 @@ def _account_block_info(uid: str, st: Dict[str, Any], now: float, force: bool = 
     if rest_until > now and not force:
         return "PACING", rest_until, f"Load-balance rest ({int(rest_until - now)}s)"
 
+    h_cnt, _ = _prune_account_usage(st, now)
+    if h_cnt >= FB_SOFT_HOURLY_PER_COOKIE and not force:
+        oldest_h = min(st.get("hour_calls") or [now])
+        until_h = oldest_h + 3600.0
+        return "PACING", until_h, f"Human hourly pacing ({h_cnt}/{FB_SOFT_HOURLY_PER_COOKIE} hr)"
+
+    next_ok_ts = float(st.get("next_human_ts", 0.0))
+    if next_ok_ts > now and not force:
+        return "PACING", next_ok_ts, f"Human reading pause ({int(next_ok_ts - now)}s)"
+
     last_slot = float(st.get("last_slot_call_ts", 0.0))
     if last_slot > 0 and (now - last_slot) < FB_ACCOUNT_MIN_REST_S and not force:
         until = last_slot + FB_ACCOUNT_MIN_REST_S
-        return "PACING", until, f"Multi-ID spacing ({int(until - now)}s)"
+        return "PACING", until, f"Multi-ID human spacing ({int(until - now)}s)"
 
     return "READY", 0.0, ""
 
@@ -446,6 +472,7 @@ def _mark_fb_ok(item: Dict[str, Any]):
     st["hour_calls"].append(now)
     st["day_calls"] = int(st.get("day_calls", 0)) + 1
     st["streak_calls"] = int(st.get("streak_calls", 0)) + 1
+    st["next_human_ts"] = now + random.uniform(FB_ACCOUNT_MIN_REST_S, FB_ACCOUNT_MAX_REST_S)
 
     if st["streak_calls"] >= FB_REST_AFTER_CALLS:
         rest_s = random.randint(FB_REST_WINDOW_MIN_S, FB_REST_WINDOW_MAX_S)
@@ -519,16 +546,17 @@ def _mark_fb_fail(item: Dict[str, Any], err: Any) -> str:
 
 
 async def _pace_fb_call():
-    """Polite randomized pacing with occasional natural breather pause."""
+    """Human-like organic think-time pacing (triangular jitter + natural browsing breaks)."""
     global FB_LAST_CALL_TS, FB_CALL_LOCK, FB_SESSION_CALLS_SINCE_BREAK, FB_NEXT_BREAK_AT
     if FB_CALL_LOCK is None:
         FB_CALL_LOCK = asyncio.Lock()
     async with FB_CALL_LOCK:
-        target_gap = random.uniform(FB_MIN_CALL_GAP, FB_MAX_CALL_GAP)
+        mode_gap = (FB_MIN_CALL_GAP + FB_MAX_CALL_GAP) * 0.45
+        target_gap = random.triangular(FB_MIN_CALL_GAP, FB_MAX_CALL_GAP, mode_gap)
         if FB_SESSION_CALLS_SINCE_BREAK >= FB_NEXT_BREAK_AT:
-            target_gap += random.uniform(6.0, 12.0)
+            target_gap += random.uniform(10.0, 22.0)
             FB_SESSION_CALLS_SINCE_BREAK = 0
-            FB_NEXT_BREAK_AT = random.randint(5, 8)
+            FB_NEXT_BREAK_AT = random.randint(3, 6)
         elapsed = time.time() - FB_LAST_CALL_TS if FB_LAST_CALL_TS > 0 else target_gap
         wait = target_gap - elapsed
         if wait > 0:
@@ -663,18 +691,28 @@ def _extract_post_record(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def _get_or_create_ctx(cookies_file: Optional[str]):
+def _get_or_create_ctx(cookies_file: Optional[str], uid: str = ""):
     ckey = cookies_file or "__anon__"
     ctx = _FB_CTX_CACHE.get(ckey)
     if ctx is None:
         ctx = _fgs.FacebookContext(cookies_file=cookies_file, quiet=True) if cookies_file else _fgs.FacebookContext(quiet=True)
+        prof = _human_profile_for_uid(uid or ckey)
+        for attr in ("session", "_session", "client", "_client"):
+            sess = getattr(ctx, attr, None)
+            hdrs = getattr(sess, "headers", None) if sess is not None else None
+            if hdrs is not None and hasattr(hdrs, "__setitem__"):
+                try:
+                    hdrs["User-Agent"] = prof["ua"]
+                    hdrs["Accept-Language"] = prof["lang"]
+                except Exception:
+                    pass
         _FB_CTX_CACHE[ckey] = ctx
         if len(_FB_CTX_CACHE) > 30:
             _FB_CTX_CACHE.pop(next(iter(_FB_CTX_CACHE)), None)
     return ctx
 
 
-def _sync_gql_search(cookies_file: Optional[str], query: str, scope: str, max_items: int, soft_budget_s: float = 26.0) -> List[Dict[str, Any]]:
+def _sync_gql_search(cookies_file: Optional[str], query: str, scope: str, max_items: int, soft_budget_s: float = 26.0, uid: str = "") -> List[Dict[str, Any]]:
     """
     Blocking call executed inside asyncio.to_thread.
     Reuses FacebookContext per cookie (saves ~10s handshake per call) and stops cleanly at
@@ -684,7 +722,7 @@ def _sync_gql_search(cookies_file: Optional[str], query: str, scope: str, max_it
         raise RuntimeError(f"facebook-gql-scraper not installed ({FGS_IMPORT_ERR})")
 
     deadline = time.monotonic() + max(10.0, soft_budget_s)
-    ctx = _get_or_create_ctx(cookies_file)
+    ctx = _get_or_create_ctx(cookies_file, uid=uid)
     engine = _fgs.SearchEngine(ctx)
 
     filter_map = {"all": "post", "posts": "post", "groups": "group", "reels": "video"}
@@ -788,7 +826,7 @@ async def search_fb_gql(
                     await _pace_fb_call()
                     cpath = _write_slot_cookie_file(slot_item)
                     raw_records = await asyncio.wait_for(
-                        asyncio.to_thread(_sync_gql_search, cpath, q_eff, scope, max_items, 26.0),
+                        asyncio.to_thread(_sync_gql_search, cpath, q_eff, scope, max_items, 26.0, slot_item['c_user']),
                         timeout=36,
                     )
                     _mark_fb_ok(slot_item)
@@ -816,8 +854,28 @@ async def search_fb_gql(
             return [], last_err or "All FB accounts are currently cooling down or expired."
 
         out_items: List[Dict[str, Any]] = []
+        _cmp_rx = re.compile(r"(?:^|[\s·•,|\-—(])(\d{1,2})\s*(m|min|mins|h|hr|hrs|d|w)(?=[\s·•,|\-—).]|$)", re.I)
         for rec in raw_records:
+            if is_fb_page_description_junk(rec.get("text", ""), rec.get("url", "")):
+                continue
             ts_val = parse_ts_fn(rec["ts_raw"]) if parse_ts_fn else None
+            if ts_val is None:
+                m_c = _cmp_rx.search((rec.get("text") or "")[:320])
+                if m_c:
+                    n_v = int(m_c.group(1))
+                    u_v = m_c.group(2).lower()
+                    now_f = time.time()
+                    if u_v in ("m", "min", "mins") and 1 <= n_v <= 59:
+                        ts_val = now_f - n_v * 60
+                    elif u_v in ("h", "hr", "hrs") and 1 <= n_v <= 48:
+                        ts_val = now_f - n_v * 3600
+                    elif u_v == "d" and 1 <= n_v <= 30:
+                        ts_val = now_f - n_v * 86400
+                    elif u_v == "w" and 1 <= n_v <= 8:
+                        ts_val = now_f - n_v * 7 * 86400
+            # STRICT DATE VERIFICATION: NEVER emit undated ('Date unverified') FB posts!
+            if ts_val is None:
+                continue
             if build_item_fn:
                 it = build_item_fn(
                     id_=f"fbgql_{rec['pid']}",

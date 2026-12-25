@@ -80,6 +80,15 @@ _JUNK_LINE_RX = re.compile(
     re.I,
 )
 
+_FB_BIO_JUNK_RX = re.compile(
+    r"(?:\d[\d,\.]*\s*(?:likes?|followers?|talking about this|were here)|"
+    r"official\s+(?:facebook\s+)?page\s+of|"
+    r"log\s*in\s*or\s*sign\s*up\s*to\s*view|"
+    r"see\s+posts,\s+photos\s+and\s+more\s+on\s+facebook|"
+    r"join\s+facebook\s+to\s+connect)",
+    re.I,
+)
+
 DEFAULT_FB_PUBLIC_PAGES: List[Tuple[str, str]] = [
     ("RajCMO", "CMO Rajasthan"),
     ("BJP4Rajasthan", "BJP Rajasthan"),
@@ -107,6 +116,10 @@ _MONTHS_MAP = {
 }
 _REL_EN_RX = re.compile(
     r"\b(\d+|a|an)\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|wk|wks|week|weeks|mo|mos|month|months|yr|yrs|year|years)\s+ago\b",
+    re.I,
+)
+_FB_COMPACT_REL_RX = re.compile(
+    r"(?:^|[\s·•,|\-—(])(\d{1,2})\s*(m|min|mins|h|hr|hrs|d|w)(?=[\s·•,|\-—).]|$|\s*(?:like|comment|share|reaction))",
     re.I,
 )
 _REL_HI_RX = re.compile(
@@ -216,6 +229,19 @@ def _parse_text_date(raw: Any) -> Tuple[Optional[float], bool]:
         mult = mult_map.get(unit, 86400)
         return max(1_400_000_000.0, now_ts - num * mult), (mult >= 86400)
 
+    m_cmp = _FB_COMPACT_REL_RX.search(s)
+    if m_cmp:
+        num = int(m_cmp.group(1))
+        u = m_cmp.group(2).lower()
+        if u in ("m", "min", "mins") and 1 <= num <= 59:
+            return max(1_400_000_000.0, now_ts - num * 60), False
+        if u in ("h", "hr", "hrs") and 1 <= num <= 48:
+            return max(1_400_000_000.0, now_ts - num * 3600), False
+        if u == "d" and 1 <= num <= 30:
+            return max(1_400_000_000.0, now_ts - num * 86400), True
+        if u == "w" and 1 <= num <= 8:
+            return max(1_400_000_000.0, now_ts - num * 7 * 86400), True
+
     m_iso = _ABS_ISO_RX.search(s)
     if m_iso:
         try:
@@ -269,7 +295,7 @@ def extract_true_fb_timestamp(
     if t_pub is not None:
         candidates.append((t_pub, do_pub))
 
-    for chunk in ((snippet or "")[:180], (title or "")[:140]):
+    for chunk in ((snippet or "")[:360], (title or "")[:160]):
         t_c, do_c = _parse_text_date(chunk)
         if t_c is not None:
             candidates.append((t_c, do_c))
@@ -1015,14 +1041,6 @@ async def _fb_discover_gnews_rss(query: str, sem_get: Callable[..., Any], window
 
 
 
-_FB_BIO_JUNK_RX = re.compile(
-    r"(?:\d[\d,\.]*\s*(?:likes?|followers?|talking about this|were here)|"
-    r"official\s+(?:facebook\s+)?page\s+of|"
-    r"log\s*in\s*or\s*sign\s*up\s*to\s*view|"
-    r"see\s+posts,\s+photos\s+and\s+more\s+on\s+facebook|"
-    r"join\s+facebook\s+to\s+connect)",
-    re.I,
-)
 
 
 async def search_fb_via_crawler(
@@ -1099,7 +1117,7 @@ async def search_fb_via_crawler(
                 if not u or ("facebook.com" not in u.lower() and "news.google.com" not in u.lower()) or _is_fb_non_post_url(u):
                     continue
                 txt = str(row.get("text") or row.get("snippet") or "").strip()
-                if len(txt) < 18:
+                if len(txt) < 18 or _FB_BIO_JUNK_RX.search(txt):
                     continue
                 pts = row.get("post_ts")
                 pdo = bool(row.get("date_only", False))
@@ -1148,14 +1166,13 @@ async def search_fb_via_crawler(
     dropped_old = 0
     for row in dedup_raw:
         pts = row.get("post_ts")
-        if max_age is not None:
-            # Drop posts verified older than requested window; allow Bing/DDG native-window candidates if undated
-            if pts is not None and (now_chk - float(pts)) > max_age:
-                dropped_old += 1
-                continue
-            if pts is None and row.get("engine") not in ("Bing FB Web", "Bing FB News", "DDG FB Crawler"):
-                dropped_old += 1
-                continue
+        # STRICT DATE VERIFICATION: NEVER show undated ('Date unverified') Facebook posts!
+        if pts is None:
+            dropped_old += 1
+            continue
+        if max_age is not None and (now_chk - float(pts)) > max_age:
+            dropped_old += 1
+            continue
         u_key = row["url"].split("?")[0].lower()
         pid = hashlib.md5(u_key.encode("utf-8")).hexdigest()[:16]
         if build_item_fn:

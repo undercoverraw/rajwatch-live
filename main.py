@@ -1386,6 +1386,11 @@ def ingest_items(items: List[Dict[str, Any]]):
         return
     min_date = (datetime.now(IST) - timedelta(days=RETENTION_DAYS)).strftime("%Y-%m-%d")
     for it in items:
+        if it.get("source") in ("FACEBOOK", "INSTAGRAM") and not it.get("manual") and it.get("fb_kind") != "clipped":
+            if it.get("ts_approx"):
+                continue
+            if fb_gql_module.is_fb_page_description_junk(it.get("text", ""), it.get("url", "")):
+                continue
         d = it.get("date_ist")
         if not d or d < min_date:
             continue
@@ -2087,7 +2092,10 @@ async def load_state():
             raw_media = obj.get("media") or {}
             clean_media = {
                 k: v for k, v in raw_media.items()
-                if not (isinstance(v, dict) and v.get("source") == "YOUTUBE" and v.get("ts_approx"))
+                if not (isinstance(v, dict) and v.get("ts_approx") and (
+                    v.get("source") == "YOUTUBE"
+                    or (v.get("source") in ("FACEBOOK", "INSTAGRAM") and not v.get("manual") and v.get("fb_kind") != "clipped")
+                ))
             }
             b["media"].update(clean_media)
             raw_daily = obj.get("daily") or {}
@@ -2713,6 +2721,7 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
             "keywords": [] if is_shared else list(u.get("keywords") or []),
             "clip_token": u.get("clip_token", ""),
         },
+        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []),
     }
 
 
@@ -5469,6 +5478,15 @@ async def get_division_web_news(div_key: str, date_window: Optional[Tuple[str, s
         for i in range(0, min(len(en_terms), 8), 4):
             chunk = [_fmt_x_term(t) for t in en_terms[i:i + 4]]
             queries.append(("en", f"({' OR '.join(chunk)}) Rajasthan {time_q}"))
+        # Dedicated Division Political & Governance News queries (HI + EN) + Key Division Leaders
+        pol_hi_dists = " OR ".join(_fmt_x_term(t) for t in (hi_terms[:4] or [div_key]))
+        pol_en_dists = " OR ".join(_fmt_x_term(t) for t in (en_terms[:4] or [div_key]))
+        queries.append(("hi", f"({pol_hi_dists}) (भाजपा OR कांग्रेस OR विधायक OR सांसद OR मंत्री OR सरकार OR राजनीति) {time_q}"))
+        queries.append(("en", f"({pol_en_dists}) (BJP OR Congress OR MLA OR MP OR minister OR politics OR govt) {time_q}"))
+        div_ldr_names = [ld.get("name", "") for ld in get_division_leaders(div_key)[:4] if ld.get("name")]
+        if div_ldr_names:
+            ldr_or = " OR ".join(_fmt_x_term(nm) for nm in div_ldr_names[:4])
+            queries.append(("hi", f"({ldr_or}) राजस्थान {time_q}"))
 
         results = await asyncio.gather(
             *(_fetch_gn_rss_items(q, lang=lng, source="NEWS", limit=30) for lng, q in queries),
@@ -5621,16 +5639,21 @@ async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, A
         prev = (CACHE.get(cache_key) or {}).get("val", [])
         items: List[Dict[str, Any]] = []
         if fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool() and not is_fb_gql_paused():
-            try:
-                gql_items, _ = await fb_gql_module.search_fb_gql(
-                    f"{div_key} news BJP Congress CM MLA पुलिस समाचार",
-                    scope="all", rajasthan_only=True, force=force,
-                    build_item_fn=build_item, parse_ts_fn=parse_timestamp,
-                    health_ok_fn=health_ok, health_fail_fn=health_fail,
-                )
-                items.extend(gql_items)
-            except Exception:
-                pass
+            div_ldr_top = [ld.get("name", "") for ld in get_division_leaders(div_key)[:2] if ld.get("name")]
+            fb_div_queries = [f"{div_key} BJP Congress MLA news Rajasthan"]
+            if div_ldr_top:
+                fb_div_queries.append(f"{div_ldr_top[0]} {div_key} Rajasthan")
+            for fq in fb_div_queries:
+                try:
+                    gql_items, _ = await fb_gql_module.search_fb_gql(
+                        fq,
+                        scope="posts", rajasthan_only=False, max_items=14, force=force,
+                        build_item_fn=build_item, parse_ts_fn=parse_timestamp,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    )
+                    items.extend(gql_items)
+                except Exception:
+                    pass
         if get_serper_keys():
             q_en = f"({' OR '.join(en_terms[:4])}) (news OR BJP OR Congress OR CM OR MLA OR govt OR police)"
             q_hi = f"({' OR '.join(hi_terms[:4])}) (समाचार OR भाजपा OR कांग्रेस OR सरकार OR विधायक OR पुलिस)"
@@ -5668,6 +5691,10 @@ async def get_division_fb(div_key: str, force: bool = False) -> List[Dict[str, A
         seen_fb: Set[str] = set()
         dedup_fb: List[Dict[str, Any]] = []
         for it in sorted(items, key=lambda x: x.get("ts", 0), reverse=True):
+            if it.get("ts_approx") and not it.get("manual") and it.get("fb_kind") != "clipped":
+                continue
+            if fb_gql_module.is_fb_page_description_junk(it.get("text", ""), it.get("url", "")):
+                continue
             if it["id"] not in seen_fb:
                 # Filter out random non-political/non-news junk posts on Division FB!
                 if not fb_gql_module.is_political_or_news_fb(it.get("text", ""), it.get("author", "")):
@@ -6043,7 +6070,7 @@ async def pulse(
         "new_total": new_x + new_media,
         "division": div_key,
         "division_refreshing": div_ref,
-        "x_paused": is_x_search_paused(),
+        "x_paused": is_x_search_paused() if user.get("is_admin") else False,
     }
 
 
@@ -6290,12 +6317,18 @@ def _slice_feed_response(base_payload: Dict[str, Any], full_items: List[Dict[str
     else:
         out["x_status"] = "live"
         out["x_error"] = ""
+        out["x_paused"] = False
+        out["x_paused_by"] = ""
+        out["x_paused_at_ist"] = ""
+        out["fb_paused"] = False
+        out["fb_paused_by"] = ""
         out["sources"] = []
         if isinstance(out.get("stats"), dict):
             st_clean = dict(out["stats"])
             st_clean["sheet_linked"] = False
             st_clean.pop("sheet_total_all", None)
             out["stats"] = st_clean
+    out["hidden_tabs"] = list(AUTH_SETTINGS.get("hidden_tabs") or [])
     return out
 
 
@@ -6440,7 +6473,7 @@ async def api_feed(
 
     deduped_media, seen_media = [], set()
     for it in sorted(media_pool, key=lambda x: x["ts"], reverse=True):
-        if it.get("source") == "YOUTUBE" and it.get("ts_approx"):
+        if it.get("ts_approx") and (it.get("source") == "YOUTUBE" or (it.get("source") in ("FACEBOOK", "INSTAGRAM") and not it.get("manual") and it.get("fb_kind") != "clipped")):
             continue
         if is_archive and it.get("date_ist") != active_date:
             continue
@@ -6463,7 +6496,7 @@ async def api_feed(
                     seen_x.add(tw["id"])
                     deduped_x.append(tw)
             for md in b_hyd["media"].values():
-                if md.get("source") == "YOUTUBE" and md.get("ts_approx"):
+                if md.get("ts_approx") and (md.get("source") == "YOUTUBE" or (md.get("source") in ("FACEBOOK", "INSTAGRAM") and not md.get("manual") and md.get("fb_kind") != "clipped")):
                     continue
                 if not is_archive and md.get("ts", 0) < cutoff:
                     continue
@@ -6522,7 +6555,7 @@ async def api_feed(
                     seen_x.add(tw["id"])
                     deduped_x.append(tw)
             for md in extra_div_media:
-                if md.get("source") == "YOUTUBE" and md.get("ts_approx"):
+                if md.get("ts_approx") and (md.get("source") == "YOUTUBE" or (md.get("source") in ("FACEBOOK", "INSTAGRAM") and not md.get("manual") and md.get("fb_kind") != "clipped")):
                     continue
                 if is_archive and md.get("date_ist") != active_date:
                     continue
@@ -9395,6 +9428,10 @@ async def api_fb_trending(
     seen_urls: Set[str] = set()
     final_items: List[Dict[str, Any]] = []
     for it in sorted(pool, key=lambda x: (1 if x.get("fb_kind") == "clipped" else 0, x.get("ts", 0)), reverse=True):
+        if it.get("ts_approx") and not it.get("manual") and it.get("fb_kind") != "clipped":
+            continue
+        if fb_gql_module.is_fb_page_description_junk(it.get("text", ""), it.get("url", "")) and not it.get("manual") and it.get("fb_kind") != "clipped":
+            continue
         u_norm = (it.get("url") or "").split("?")[0].lower()
         if it["id"] in seen_ids or (u_norm and u_norm in seen_urls):
             continue
@@ -9849,7 +9886,7 @@ async def api_fb_visual_political(
         "updated_at": bundle.get("updated_at", ""),
         "next_refresh_ist": bundle.get("next_refresh_ist", ""),
         "refresh_interval_min": 60,
-        "cookie_free_mode": is_fb_gql_paused(),
+        "cookie_free_mode": is_fb_gql_paused() if user.get("is_admin") else False,
         "category": cat_f,
         "division": div_key,
         "counts": cat_counts,
@@ -13419,6 +13456,7 @@ async def admin_del_tg_channel(username: str, admin: Dict[str, Any] = Depends(re
 # ADMIN UI TAB VISIBILITY (HIDE / UNHIDE TOP TABS & FEATURES FOR USERS)
 # ============================================================================
 CONTROLLABLE_UI_TABS: List[str] = [
+    "FILTERS_BAR", "SEARCH",
     "ALL", "LEADERS", "TOP_NEWS", "HOT_TOPICS", "TRENDING", "WATCHLIST",
     "X", "HANDLES", "ACCOUNTS", "SOCIAL", "FB_VISUAL",
     "NEWSPAPER", "NEWS", "HINDI", "ENGLISH", "YOUTUBE", "LIVE_TV",
