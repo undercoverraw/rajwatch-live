@@ -37,8 +37,13 @@ import live_tv_module
 import fb_gql_module
 import crawl_module
 import intel_upgrades_module
+from intel_os_store import IntelOSStore, OS_QUOTA_PREFIX, OS_RL_PREFIX
+from intel_os_engines import PoliticalIntelOS
+from intel_os_routes import create_intel_os_router
 
 AI_SHARED_CACHE = ai_cache_engine.SharedAiCache()
+INTEL_OS_STORE = IntelOSStore()
+INTEL_OS = PoliticalIntelOS(INTEL_OS_STORE)
 
 try:
     import orjson as _orjson
@@ -158,7 +163,9 @@ def _parse_email_set(raw: str) -> Set[str]:
 
 
 _raw_super = os.getenv("SUPER_ADMIN_EMAILS", "") + " " + os.getenv("SUPER_ADMIN_EMAIL", "")
-SUPER_ADMIN_EMAILS: Set[str] = {"janmejay@alphanc.in", "janmejay.pandey@alphanc.in"} | _parse_email_set(_raw_super)
+SUPER_ADMIN_EMAILS: Set[str] = _parse_email_set(_raw_super)
+if not SUPER_ADMIN_EMAILS:
+    log.warning("SECURITY NOTICE: SUPER_ADMIN_EMAILS environment variable is not set. Configure SUPER_ADMIN_EMAILS in Render Environment for Super Admin access.")
 _raw_admins = os.getenv("ADMIN_EMAILS", "") + " " + os.getenv("ADMIN_EMAIL", "")
 ENV_ADMIN_EMAILS: Set[str] = _parse_email_set(_raw_admins)
 ADMIN_EMAILS: Set[str] = SUPER_ADMIN_EMAILS | ENV_ADMIN_EMAILS
@@ -185,8 +192,13 @@ AUDIT_TTL_SECONDS = (AUDIT_RETENTION_DAYS + 1) * 86400
 SESSION_TTL_SECONDS = 7 * 86400
 STATE_DIR = Path(tempfile.gettempdir()) / "ciuwatch_store"
 BG_COLLECT_INTERVAL = max(60, int(os.getenv("BG_COLLECT_SECONDS", "180")))
-AUTOSAVE_INTERVAL = max(45, int(os.getenv("AUTOSAVE_SECONDS", "90")))
-HEAVY_FLUSH_INTERVAL = max(180, int(os.getenv("HEAVY_FLUSH_SECONDS", "600")))
+AUTOSAVE_INTERVAL = max(120, int(os.getenv("AUTOSAVE_SECONDS", "300")))
+HEAVY_FLUSH_INTERVAL = max(600, int(os.getenv("HEAVY_FLUSH_SECONDS", "1800")))
+GSHEET_SYNC_INTERVAL = max(30, int(os.getenv("GSHEET_SYNC_SECONDS", "60")))
+# Ultra-Slim Upstash Mode: When Google Sheet is connected, keep heavy daily tweets/media in Google Sheet (NOT Upstash!)
+# Cuts Upstash Redis bandwidth by >95% (safe under 10 GB/month Free Tier!).
+UPSTASH_STORE_DAYS = os.getenv("UPSTASH_STORE_DAYS", "false" if GSHEET_WEBHOOK_URL else "true").strip().lower() in ("1", "true", "yes", "on")
+UPSTASH_AUDIT_MAX_ROWS = max(50, min(500, int(os.getenv("UPSTASH_AUDIT_MAX_ROWS", "250"))))
 DASHBOARD_CACHE_TTL = max(5, int(os.getenv("DASHBOARD_CACHE_SECONDS", "20")))
 
 
@@ -1416,6 +1428,9 @@ NEXT_BG_COLLECT_TS: float = 0.0
 LAST_GOOD_X_INDIA_TRENDS: List[Dict[str, Any]] = []
 LAST_GOOD_X_JAIPUR_TRENDS: List[Dict[str, Any]] = []
 GSHEET_PENDING: Dict[str, Dict[str, Any]] = {}   # tweet_id -> item waiting to sync to Google Sheet
+GSHEET_AUDIT_PENDING: List[Dict[str, Any]] = []  # audit events queued for optional Google Sheet Team_Audit_Log tab
+_GSHEET_AUDIT_SUPPORTED: Optional[bool] = None
+_LAST_AI_CACHE_PERSIST_TS: float = 0.0
 GSHEET_SYNCED_IDS: Set[str] = set()              # tweet_ids already confirmed in Google Sheet
 GSHEET_STATE: Dict[str, Any] = {
     "configured": bool(GSHEET_WEBHOOK_URL), "ok": False, "sheet_url": "", "export_url": "",
@@ -1502,6 +1517,8 @@ AUDIT_LOGS: Dict[str, List[Dict[str, Any]]] = {}  # YYYY-MM-DD -> [event, ...]
 _dirty_meta = False
 _dirty_auth = False
 _dirty_auth_urgent = False
+_META_LOADED_OK = not bool(UPSTASH_URL and UPSTASH_TOKEN)
+_AUTH_LOADED_OK = not bool(UPSTASH_URL and UPSTASH_TOKEN)
 _dirty_days: Set[str] = set()
 _dirty_audits: Set[str] = set()
 _dirty_sess_puts: Dict[str, Dict[str, Any]] = {}
@@ -1642,6 +1659,10 @@ def ingest_items(items: List[Dict[str, Any]]):
             b["daily"][it["id"]] = rec
             mark_day_dirty(d)
 
+    try:
+        INTEL_OS.on_items_ingested(items)
+    except Exception as e_os:
+        log.debug("IntelOS incremental hook skip: %s", e_os)
     _bump_data_version()
     for d, b in list(DAY_STORES.items()):
         if d < min_date:
@@ -1715,6 +1736,22 @@ def is_admin_email(email_addr: str) -> bool:
     return bool(em) and (em in SUPER_ADMIN_EMAILS or em in ENV_ADMIN_EMAILS or em in DYNAMIC_ADMINS_DB)
 
 
+def _get_effective_hidden_tabs(user_or_email: Any) -> List[str]:
+    """Returns combined global + per-user hidden UI/module keys (always empty for admins)."""
+    if isinstance(user_or_email, dict):
+        if user_or_email.get("is_admin"):
+            return []
+        em = (user_or_email.get("email") or "").strip().lower()
+    else:
+        em = str(user_or_email or "").strip().lower()
+        if is_admin_email(em):
+            return []
+    glob = {str(x).strip().upper() for x in (AUTH_SETTINGS.get("hidden_tabs") or []) if str(x).strip()}
+    u_rec = USERS_DB.get(em) or {}
+    priv = {str(x).strip().upper() for x in (u_rec.get("hidden_tabs") or []) if str(x).strip()}
+    return sorted(glob | priv)
+
+
 def parse_device(ua: str) -> str:
     u = ua or ""
     br = "Edge" if "Edg/" in u else ("Chrome" if "Chrome/" in u and "Chromium" not in u else ("Firefox" if "Firefox/" in u else ("Safari" if "Safari/" in u else "Browser")))
@@ -1722,9 +1759,14 @@ def parse_device(ua: str) -> str:
     return f"{br} / {os_name}"
 
 
+def _extract_trusted_ip(xff_header: str, direct_host: str) -> str:
+    """Uses the rightmost X-Forwarded-For IP appended by Render's trusted reverse proxy (unspoofable by client)."""
+    parts = [p.strip() for p in (xff_header or "").split(",") if p.strip()]
+    return parts[-1] if parts else (direct_host or "unknown")
+
+
 def client_ip(req: Request) -> str:
-    xff = (req.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    return xff or (req.client.host if req.client else "unknown")
+    return _extract_trusted_ip(req.headers.get("x-forwarded-for") or "", req.client.host if req.client else "unknown")
 
 
 _DEPT_ID_RX = re.compile(r"^[a-z0-9][a-z0-9._@\-]{2,58}$")
@@ -1745,28 +1787,29 @@ def _verify_pwd(password: str, salt: str, expected_hash: str) -> bool:
 
 
 def _check_pwd_rate_limit(ip: str, ident: str):
-    key = f"{ip}:{ident}"
     now = time.time()
-    recent = [t for t in LOGIN_FAIL_LOG.get(key, []) if now - t < 600]
-    LOGIN_FAIL_LOG[key] = recent
-    if len(recent) >= 8:
-        wait_m = max(1, int((600 - (now - recent[0])) / 60) + 1)
-        raise HTTPException(429, f"Too many failed password attempts. Please try again in {wait_m} minute(s).")
+    for key, lim in ((f"{ip}:{ident}", 8), (f"id:{ident}", 20)):
+        recent = [t for t in LOGIN_FAIL_LOG.get(key, []) if now - t < 600]
+        LOGIN_FAIL_LOG[key] = recent
+        if len(recent) >= lim:
+            wait_m = max(1, int((600 - (now - recent[0])) / 60) + 1)
+            raise HTTPException(429, f"Too many failed password attempts. Please try again in {wait_m} minute(s).")
 
 
 def _record_pwd_fail(ip: str, ident: str):
-    key = f"{ip}:{ident}"
     now = time.time()
-    arr = [t for t in LOGIN_FAIL_LOG.get(key, []) if now - t < 600]
-    arr.append(now)
-    LOGIN_FAIL_LOG[key] = arr
-    if len(LOGIN_FAIL_LOG) > 500:
-        for k in list(LOGIN_FAIL_LOG)[:150]:
+    for key in (f"{ip}:{ident}", f"id:{ident}"):
+        arr = [t for t in LOGIN_FAIL_LOG.get(key, []) if now - t < 600]
+        arr.append(now)
+        LOGIN_FAIL_LOG[key] = arr
+    if len(LOGIN_FAIL_LOG) > 600:
+        for k in list(LOGIN_FAIL_LOG)[:180]:
             LOGIN_FAIL_LOG.pop(k, None)
 
 
 def _clear_pwd_fail(ip: str, ident: str):
     LOGIN_FAIL_LOG.pop(f"{ip}:{ident}", None)
+    LOGIN_FAIL_LOG.pop(f"id:{ident}", None)
 
 
 def _sync_env_dept_accounts():
@@ -1794,9 +1837,40 @@ def _sync_env_dept_accounts():
             salt = secrets.token_hex(12)
             DEPT_ACCOUNTS_DB[did] = {
                 "id": did, "name": dname, "notes": notes, "max_users": max_u,
-                "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt), "plain_pwd": pwd,
+                "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt),
                 "disabled": False, "created_at": now, "created_by": "ENV", "source": "env",
             }
+
+
+def _prune_dept_session_map(dept: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
+    t_now = now if now is not None else time.time()
+    smap = dept.setdefault("active_session_map", {})
+    if not isinstance(smap, dict):
+        smap = {}
+        dept["active_session_map"] = smap
+    for sid in [k for k, v in smap.items() if not isinstance(v, dict) or float(v.get("exp", 0)) <= t_now]:
+        smap.pop(sid, None)
+    return smap
+
+
+def _revoke_user_sessions(target_id: str) -> int:
+    """Restart-proof logout: stamps revoked_before on user + wipes dept active_session_map + deletes RAM & Redis sessions."""
+    now_r = time.time()
+    u = USERS_DB.get(target_id)
+    if u is not None:
+        u["revoked_before"] = now_r
+    dept = DEPT_ACCOUNTS_DB.get(target_id)
+    prev_tracked = 0
+    if dept is not None:
+        smap = _prune_dept_session_map(dept, now_r)
+        prev_tracked = len(smap)
+        dept["active_session_map"] = {}
+    toks = [k for k, v in SESSIONS_DB.items() if v.get("email") == target_id]
+    for t in toks:
+        SESSIONS_DB.pop(t, None)
+        _queue_sess_del(t)
+    mark_auth_dirty(urgent=True)
+    return max(len(toks), prev_tracked)
 
 
 def _active_sessions_by_user() -> Dict[str, int]:
@@ -1807,6 +1881,10 @@ def _active_sessions_by_user() -> Dict[str, int]:
             em = s.get("email", "")
             if em:
                 counts[em] = counts.get(em, 0) + 1
+    for did, dept in DEPT_ACCOUNTS_DB.items():
+        smap = _prune_dept_session_map(dept, now)
+        if len(smap) > counts.get(did, 0):
+            counts[did] = len(smap)
     return counts
 
 
@@ -1919,7 +1997,7 @@ def record_user_event(email_addr: str, action: str, detail: str = "", ip: str = 
             day_counts.pop(old_d, None)
 
     logs = AUDIT_LOGS.setdefault(day_str, [])
-    logs.append({
+    ev_obj = {
         "ts": now,
         "date": day_str,
         "time_ist": dt_ist.strftime("%I:%M:%S %p"),
@@ -1931,9 +2009,14 @@ def record_user_event(email_addr: str, action: str, detail: str = "", ip: str = 
         "ip": ip or u.get("last_ip", ""),
         "device": device or u.get("last_device", ""),
         "flagged": bool(meta and meta.get("flagged")),
-    })
+    }
+    logs.append(ev_obj)
     if len(logs) > 2500:
         del logs[:400]
+    if GSHEET_WEBHOOK_URL and _GSHEET_AUDIT_SUPPORTED is not False:
+        GSHEET_AUDIT_PENDING.append(ev_obj)
+        if len(GSHEET_AUDIT_PENDING) > 1000:
+            del GSHEET_AUDIT_PENDING[:200]
 
     mark_auth_dirty(urgent=False)
     mark_audit_dirty(day_str)
@@ -2073,21 +2156,46 @@ def _kv_unpack(raw: Optional[str]) -> Optional[str]:
     return raw
 
 
-async def _kv_get_key(key: str) -> Optional[str]:
+async def _kv_get_key_checked(key: str) -> Tuple[Optional[str], bool]:
+    """Returns (value_or_None, read_succeeded_bool) so callers NEVER confuse a transient Upstash outage with an empty DB!"""
     if UPSTASH_URL and UPSTASH_TOKEN:
         try:
-            r = await _sem_post(UPSTASH_URL, kind="http", headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"}, json=["GET", key], timeout=8)
+            r = await _sem_post(UPSTASH_URL, kind="http", headers={"Authorization": f"Bearer {UPSTASH_TOKEN}"}, json=["GET", key], timeout=10)
             r.raise_for_status()
-            return _kv_unpack(_json_loads(r.content).get("result"))
+            res = _json_loads(r.content).get("result")
+            if res is None:
+                return None, True
+            unpacked = _kv_unpack(res)
+            if unpacked is None:
+                return None, False
+            return unpacked, True
         except Exception as e:
             health_fail("Upstash DB", e)
             log.warning("Upstash GET %s fail: %s", key, e)
-            return None
+            return None, False
     try:
         p = STATE_DIR / (re.sub(r"[^a-zA-Z0-9_.-]+", "_", key) + ".json")
-        return _kv_unpack(p.read_text(encoding="utf-8")) if p.exists() else None
+        if not p.exists():
+            return None, True
+        unpacked = _kv_unpack(p.read_text(encoding="utf-8"))
+        return unpacked, (unpacked is not None)
     except Exception:
-        return None
+        return None, False
+
+
+async def _kv_get_key(key: str) -> Optional[str]:
+    val, _ok = await _kv_get_key_checked(key)
+    return val
+
+
+async def _kv_get_key_with_retry(key: str, retries: int = 3) -> Tuple[Optional[str], bool]:
+    for attempt in range(max(1, retries)):
+        val, ok = await _kv_get_key_checked(key)
+        if ok:
+            return val, True
+        if attempt + 1 < retries:
+            await asyncio.sleep(0.6 * (attempt + 1))
+    return None, False
 
 
 async def _kv_set_key(key: str, val: str, ttl: int = 604800) -> bool:
@@ -2185,6 +2293,11 @@ def _queue_sess_del(tok: str):
 
 
 def _schedule_ai_cache_persist():
+    global _LAST_AI_CACHE_PERSIST_TS
+    now_t = time.time()
+    if (now_t - _LAST_AI_CACHE_PERSIST_TS) < 600.0:
+        return
+    _LAST_AI_CACHE_PERSIST_TS = now_t
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -2250,7 +2363,17 @@ def _merge_legacy_blob(data: Dict[str, Any]):
 
 
 async def load_state():
-    meta_raw, auth_raw = await asyncio.gather(_kv_get_key(META_KEY), _kv_get_key(AUTH_KEY))
+    global _META_LOADED_OK, _AUTH_LOADED_OK
+    (meta_raw, meta_ok), (auth_raw, auth_ok) = await asyncio.gather(
+        _kv_get_key_with_retry(META_KEY, retries=3),
+        _kv_get_key_with_retry(AUTH_KEY, retries=3),
+    )
+    _META_LOADED_OK = bool(meta_ok)
+    _AUTH_LOADED_OK = bool(auth_ok)
+    if not auth_ok:
+        log.error("CRITICAL BOOT GUARD: Upstash AUTH_KEY read failed after 3 retries! AUTH_KEY writes are locked until Upstash recovers so existing users cannot be overwritten.")
+    if not meta_ok:
+        log.error("CRITICAL BOOT GUARD: Upstash META_KEY read failed after 3 retries! META_KEY writes are locked until Upstash recovers.")
     if meta_raw:
         try:
             m = _json_loads(meta_raw)
@@ -2281,6 +2404,12 @@ async def load_state():
             USERS_DB.update(a.get("users") or {})
             DEPT_ACCOUNTS_DB.update(a.get("dept_accounts") or {})
             DYNAMIC_ADMINS_DB.update(a.get("dynamic_admins") or {})
+            for _drec in DEPT_ACCOUNTS_DB.values():
+                if isinstance(_drec, dict):
+                    _drec.pop("plain_pwd", None)
+            for _arec in DYNAMIC_ADMINS_DB.values():
+                if isinstance(_arec, dict):
+                    _arec.pop("plain_pwd", None)
             if isinstance(a.get("fb_runtime_cookies"), list):
                 fb_gql_module.load_runtime_cookies(a.get("fb_runtime_cookies"))
             if isinstance(a.get("auth_settings"), dict):
@@ -2309,40 +2438,63 @@ async def load_state():
             log.warning("Auth load fail: %s", e)
     _sync_env_dept_accounts()
 
-    dates = _recent_dates(RETENTION_DAYS)
-    audit_dates = _recent_dates(min(3, AUDIT_RETENTION_DAYS))
-    day_raws = await asyncio.gather(*(_kv_get_key(DAY_KEY_PREFIX + d) for d in dates))
-    for d, raw in zip(dates, day_raws):
-        if not raw:
-            continue
+    today_d = datetime.now(IST).strftime("%Y-%m-%d")
+    if UPSTASH_STORE_DAYS or not GSHEET_WEBHOOK_URL:
+        dates = _recent_dates(RETENTION_DAYS)
+        day_raws = await asyncio.gather(*(_kv_get_key(DAY_KEY_PREFIX + d) for d in dates))
+        for d, raw in zip(dates, day_raws):
+            if not raw:
+                continue
+            try:
+                obj = _json_loads(raw)
+                b = _day_bucket(d)
+                b["tweets"].update(obj.get("tweets") or {})
+                raw_media = obj.get("media") or {}
+                clean_media = {
+                    k: v for k, v in raw_media.items()
+                    if not (isinstance(v, dict) and v.get("ts_approx") and (
+                        v.get("source") == "YOUTUBE"
+                        or (v.get("source") in ("FACEBOOK", "INSTAGRAM") and not v.get("manual") and v.get("fb_kind") != "clipped")
+                    ))
+                }
+                b["media"].update(clean_media)
+                raw_daily = obj.get("daily") or {}
+                b["daily"].update({k: v for k, v in raw_daily.items() if k in b["tweets"] or k in b["media"] or (isinstance(v, dict) and v.get("source") != "YOUTUBE")})
+            except Exception as e:
+                log.warning("Day %s load fail: %s", d, e)
+    else:
+        # Ultra-Slim Upstash Mode: Quick 3.5s hydrate on boot, then finish full hydrate asynchronously in background so server starts instantly!
         try:
-            obj = _json_loads(raw)
-            b = _day_bucket(d)
-            b["tweets"].update(obj.get("tweets") or {})
-            raw_media = obj.get("media") or {}
-            clean_media = {
-                k: v for k, v in raw_media.items()
-                if not (isinstance(v, dict) and v.get("ts_approx") and (
-                    v.get("source") == "YOUTUBE"
-                    or (v.get("source") in ("FACEBOOK", "INSTAGRAM") and not v.get("manual") and v.get("fb_kind") != "clipped")
-                ))
-            }
-            b["media"].update(clean_media)
-            raw_daily = obj.get("daily") or {}
-            b["daily"].update({k: v for k, v in raw_daily.items() if k in b["tweets"] or k in b["media"] or (isinstance(v, dict) and v.get("source") != "YOUTUBE")})
-        except Exception as e:
-            log.warning("Day %s load fail: %s", d, e)
+            hyd_n = await asyncio.wait_for(gsheet_day_hydrate(today_d, force=True), timeout=3.5)
+        except Exception:
+            hyd_n = 0
+            try:
+                _t_hyd = asyncio.create_task(gsheet_day_hydrate(today_d, force=True))
+                BG_TASKS.add(_t_hyd)
+                _t_hyd.add_done_callback(BG_TASKS.discard)
+            except Exception:
+                pass
+        if hyd_n == 0:
+            try:
+                raw_today = await _kv_get_key(DAY_KEY_PREFIX + today_d)
+                if raw_today:
+                    obj = _json_loads(raw_today)
+                    b = _day_bucket(today_d)
+                    b["tweets"].update(obj.get("tweets") or {})
+                    b["media"].update(obj.get("media") or {})
+                    b["daily"].update(obj.get("daily") or {})
+            except Exception as e:
+                log.warning("Boot fallback day load fail: %s", e)
 
-    audit_raws = await asyncio.gather(*(_kv_get_key(AUDIT_KEY_PREFIX + d) for d in audit_dates))
-    for d, raw in zip(audit_dates, audit_raws):
-        if not raw:
-            continue
+    # Load only TODAY's compact audit log at boot (older days load on-demand when Admin opens Team Report!)
+    audit_today_raw = await _kv_get_key(AUDIT_KEY_PREFIX + today_d)
+    if audit_today_raw:
         try:
-            lst = _json_loads(raw)
+            lst = _json_loads(audit_today_raw)
             if isinstance(lst, list):
-                AUDIT_LOGS[d] = lst[-2500:]
+                AUDIT_LOGS[today_d] = lst[-2500:]
         except Exception as e:
-            log.warning("Audit %s load fail: %s", d, e)
+            log.warning("Audit %s load fail: %s", today_d, e)
 
     legacy_raws = (await asyncio.gather(*(_kv_get_key(k) for k in LEGACY_STATE_KEYS))) if not meta_raw else []
     migrated_any = False
@@ -2371,6 +2523,13 @@ async def load_state():
 async def ensure_day_loaded(date_str: str):
     if date_str in DAY_STORES and (DAY_STORES[date_str]["tweets"] or DAY_STORES[date_str]["daily"]):
         return
+    if GSHEET_WEBHOOK_URL and not UPSTASH_STORE_DAYS:
+        try:
+            n_gs = await gsheet_day_hydrate(date_str, force=False)
+            if n_gs > 0:
+                return
+        except Exception:
+            pass
     raw = await _kv_get_key(DAY_KEY_PREFIX + date_str)
     if not raw:
         return
@@ -2428,7 +2587,7 @@ _LAST_DIV_PERSIST_TS: float = 0.0
 
 
 def _schedule_division_persist():
-    """Persists newly searched division Web/Paper/YouTube/FB/X items to Upstash + Google Sheet in the background."""
+    """Persists newly searched division Web/Paper/YouTube/FB/X items directly to Google Sheet (0 Upstash bandwidth!)."""
     global _LAST_DIV_PERSIST_TS
     now = time.time()
     if (now - _LAST_DIV_PERSIST_TS) < 45.0:
@@ -2441,9 +2600,10 @@ def _schedule_division_persist():
 
     async def _runner():
         try:
-            await save_state(include_heavy=True, force_days=True)
             if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
-                await flush_gsheet_queue(batch_size=100)
+                await flush_gsheet_queue(batch_size=150)
+            elif UPSTASH_STORE_DAYS:
+                await save_state(include_heavy=True, force_days=True)
         except Exception as e:
             log.warning("division persist bg: %s", e)
 
@@ -2452,21 +2612,80 @@ def _schedule_division_persist():
     t.add_done_callback(BG_TASKS.discard)
 
 
+async def _try_recover_meta_from_kv() -> bool:
+    """Safely re-hydrates META_KEY if boot load failed, merging existing remote data before allowing writes."""
+    global _META_LOADED_OK
+    if _META_LOADED_OK:
+        return True
+    raw, ok = await _kv_get_key_checked(META_KEY)
+    if not ok:
+        return False
+    if raw:
+        try:
+            m = _json_loads(raw)
+            for k, v in (m.get("learned") or {}).items():
+                LEARNED_LEXICON.setdefault(k, v)
+            for k, v in (m.get("overrides") or {}).items():
+                ITEM_OVERRIDES.setdefault(k, v)
+            for k, v in (m.get("manual") or {}).items():
+                MANUAL_STORE.setdefault(k, v)
+            for k, v in (m.get("custom_divisions") or {}).items():
+                CUSTOM_DIVISIONS_DB.setdefault(k, v)
+            for k, v in (m.get("hidden_item_meta") or {}).items():
+                HIDDEN_ITEM_META.setdefault(k, v)
+            HIDDEN_ITEM_IDS.update(str(x) for x in (m.get("hidden_item_ids") or []) if x)
+        except Exception as e:
+            log.warning("Meta recover parse fail: %s", e)
+            return False
+    _META_LOADED_OK = True
+    log.info("Recovered META_KEY from Upstash safely; writes unlocked.")
+    return True
+
+
+async def _try_recover_auth_from_kv() -> bool:
+    """Safely re-hydrates AUTH_KEY if boot load failed, merging existing users/depts/admins so ZERO users can ever be wiped!"""
+    global _AUTH_LOADED_OK
+    if _AUTH_LOADED_OK:
+        return True
+    raw, ok = await _kv_get_key_checked(AUTH_KEY)
+    if not ok:
+        return False
+    if raw:
+        try:
+            a = _json_loads(raw)
+            for k, v in (a.get("users") or {}).items():
+                USERS_DB.setdefault(k, v)
+            for k, v in (a.get("dept_accounts") or {}).items():
+                DEPT_ACCOUNTS_DB.setdefault(k, v)
+            for k, v in (a.get("dynamic_admins") or {}).items():
+                DYNAMIC_ADMINS_DB.setdefault(k, v)
+        except Exception as e:
+            log.warning("Auth recover parse fail: %s", e)
+            return False
+    _AUTH_LOADED_OK = True
+    log.info("Recovered AUTH_KEY from Upstash safely (%d users, %d depts); writes unlocked.", len(USERS_DB), len(DEPT_ACCOUNTS_DB))
+    return True
+
+
 async def save_state(force: bool = False, include_heavy: bool = False, force_days: bool = False):
     """
-    Two-tier bandwidth-saving Upstash persistence:
-      - Light/Urgent keys (individual sessions, urgent auth/dept/admin changes, meta) flush immediately.
-      - Heavy blobs (day stores, audit logs, passive heartbeat telemetry) compress with zlib (4-6x smaller)
-        and flush at most once every HEAVY_FLUSH_INTERVAL (10 min), on force_days (division search save), or on shutdown.
-      - Content-hash dedup skips writing any key whose value hasn't changed since last save.
+    Crash-Safe Ultra-Slim Upstash Persistence (>95% Bandwidth Reduction):
+      - Boot-failure guard: NEVER overwrites AUTH_KEY or META_KEY if boot read failed until safely recovered.
+      - Atomic dirty flags: dirty flags & session queues clear ONLY AFTER _kv_pipeline() confirms success (auto-retries on failure!).
+      - Heavy daily tweets/news go directly to Google Sheet (NOT Upstash) whenever GSHEET_WEBHOOK_URL is set.
     """
     global _dirty_meta, _dirty_auth, _dirty_auth_urgent, UPSTASH_LAST_HEAVY_FLUSH
     lock = LOCKS.setdefault("save_state_lock", asyncio.Lock())
     async with lock:
         now = time.time()
-        heavy_due = force or force_days or (include_heavy and (UPSTASH_LAST_HEAVY_FLUSH == 0.0 or (now - UPSTASH_LAST_HEAVY_FLUSH) >= HEAVY_FLUSH_INTERVAL))
+        heavy_due = force or (include_heavy and (UPSTASH_LAST_HEAVY_FLUSH == 0.0 or (now - UPSTASH_LAST_HEAVY_FLUSH) >= HEAVY_FLUSH_INTERVAL))
 
-        days_to_save = (set(DAY_STORES.keys()) if force else set(_dirty_days)) if heavy_due else set()
+        if UPSTASH_STORE_DAYS:
+            days_to_save = (set(DAY_STORES.keys()) if force else set(_dirty_days)) if (heavy_due or force_days) else set()
+        else:
+            _dirty_days.clear()
+            days_to_save = set()
+
         audits_to_save = (set(AUDIT_LOGS.keys()) if force else set(_dirty_audits)) if heavy_due else set()
         sess_puts = dict(_dirty_sess_puts)
         sess_dels = set(_dirty_sess_dels)
@@ -2474,10 +2693,14 @@ async def save_state(force: bool = False, include_heavy: bool = False, force_day
         save_auth = force or _dirty_auth_urgent or (heavy_due and _dirty_auth)
 
         if not days_to_save and not audits_to_save and not sess_puts and not sess_dels and not save_meta and not save_auth:
+            if force:
+                await AI_SHARED_CACHE.persist_to_kv(_kv_set_key, _kv_pack, _json_dumps, force=True)
             return
 
         commands: List[List[Any]] = []
         pending_hashes: Dict[str, str] = {}
+        wrote_meta = False
+        wrote_auth = False
 
         def _queue_set(k: str, packed_val: str, ttl_s: int):
             h = _hash_payload(packed_val)
@@ -2487,73 +2710,138 @@ async def save_state(force: bool = False, include_heavy: bool = False, force_day
             pending_hashes[k] = h
 
         if save_meta:
-            _dirty_meta = False
-            meta_raw = _json_dumps({
-                "keywords": ACTIVE_KEYWORDS, "learned": LEARNED_LEXICON,
-                "overrides": ITEM_OVERRIDES, "feedback_log": FEEDBACK_LOG[-100:], "manual": MANUAL_STORE,
-                "custom_divisions": CUSTOM_DIVISIONS_DB,
-                "division_leaders": DIVISION_LEADERS_DB,
-                "hidden_item_ids": list(HIDDEN_ITEM_IDS)[-400:],
-                "hidden_item_meta": {k: HIDDEN_ITEM_META[k] for k in list(HIDDEN_ITEM_IDS)[-400:] if k in HIDDEN_ITEM_META},
-                **intel_upgrades_module.export_watchlists(),
-            })
-            _queue_set(META_KEY, _kv_pack(meta_raw), 1209600)
+            if await _try_recover_meta_from_kv():
+                wrote_meta = True
+                slim_manual = dict(sorted(MANUAL_STORE.items(), key=lambda kv: float(kv[1].get("ts", 0)), reverse=True)[:150])
+                meta_raw = _json_dumps({
+                    "keywords": ACTIVE_KEYWORDS, "learned": LEARNED_LEXICON,
+                    "overrides": ITEM_OVERRIDES, "feedback_log": FEEDBACK_LOG[-60:], "manual": slim_manual,
+                    "custom_divisions": CUSTOM_DIVISIONS_DB,
+                    "division_leaders": DIVISION_LEADERS_DB,
+                    "hidden_item_ids": list(HIDDEN_ITEM_IDS)[-300:],
+                    "hidden_item_meta": {k: HIDDEN_ITEM_META[k] for k in list(HIDDEN_ITEM_IDS)[-300:] if k in HIDDEN_ITEM_META},
+                    **intel_upgrades_module.export_watchlists(),
+                })
+                _queue_set(META_KEY, _kv_pack(meta_raw), 1209600)
+            else:
+                log.warning("Skipping META_KEY write: Upstash boot read has not recovered yet.")
 
         if save_auth:
-            _dirty_auth = False
-            _dirty_auth_urgent = False
-            live_sessions = {k: v for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) > now}
-            auth_raw = _json_dumps({
-                "users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB,
-                "dynamic_admins": DYNAMIC_ADMINS_DB, "sessions": live_sessions,
-                "auth_settings": AUTH_SETTINGS,
-                "fb_runtime_cookies": fb_gql_module.export_runtime_cookies(),
-            })
-            _queue_set(AUTH_KEY, _kv_pack(auth_raw), 2592000)
+            if await _try_recover_auth_from_kv():
+                wrote_auth = True
+                # Sessions live in individual ciuwatch:sess:* keys (~180B each); only tiny dept active_session_map is stored in DEPT_ACCOUNTS_DB.
+                auth_raw = _json_dumps({
+                    "users": USERS_DB, "dept_accounts": DEPT_ACCOUNTS_DB,
+                    "dynamic_admins": DYNAMIC_ADMINS_DB,
+                    "auth_settings": AUTH_SETTINGS,
+                    "fb_runtime_cookies": fb_gql_module.export_runtime_cookies(),
+                })
+                _queue_set(AUTH_KEY, _kv_pack(auth_raw), 2592000)
+            else:
+                log.warning("Skipping AUTH_KEY write: Upstash boot read has not recovered yet (protecting existing users).")
 
         for tok, rec in sess_puts.items():
-            _dirty_sess_puts.pop(tok, None)
             ttl_s = max(60, int(float(rec.get("expires_at", now + SESSION_TTL_SECONDS)) - now))
             _queue_set(SESS_KEY_PREFIX + tok, _json_dumps(rec), ttl_s)
 
         for tok in list(sess_dels):
-            _dirty_sess_dels.discard(tok)
             k = SESS_KEY_PREFIX + tok
-            _KV_LAST_HASHES.pop(k, None)
             commands.append(["DEL", k])
 
-        if days_to_save or audits_to_save:
-            UPSTASH_LAST_HEAVY_FLUSH = now
-
         for d in list(days_to_save):
-            _dirty_days.discard(d)
             b = DAY_STORES.get(d)
             if b:
                 _queue_set(DAY_KEY_PREFIX + d, _serialize_day_safe(b), DAY_TTL_SECONDS)
 
         for d in list(audits_to_save):
-            _dirty_audits.discard(d)
             lst = AUDIT_LOGS.get(d)
             if lst is not None:
-                trimmed = lst[-2000:]
+                trimmed = lst[-UPSTASH_AUDIT_MAX_ROWS:]
                 packed = _kv_pack(_json_dumps(trimmed))
-                while len(packed) > 850_000 and len(trimmed) > 200:
-                    trimmed = trimmed[200:]
+                while len(packed) > 120_000 and len(trimmed) > 50:
+                    trimmed = trimmed[50:]
                     packed = _kv_pack(_json_dumps(trimmed))
                 _queue_set(AUDIT_KEY_PREFIX + d, packed, AUDIT_TTL_SECONDS)
 
-        if commands:
-            ok = await _kv_pipeline(commands)
-            if ok:
+        ok = await _kv_pipeline(commands) if commands else True
+        if ok:
+            # Clear dirty flags ONLY AFTER pipeline confirmed success!
+            if wrote_meta:
+                _dirty_meta = False
+            if wrote_auth:
+                _dirty_auth = False
+                _dirty_auth_urgent = False
+            for tok, rec in sess_puts.items():
+                if _dirty_sess_puts.get(tok) == rec:
+                    _dirty_sess_puts.pop(tok, None)
+            for tok in sess_dels:
+                _dirty_sess_dels.discard(tok)
+                _KV_LAST_HASHES.pop(SESS_KEY_PREFIX + tok, None)
+            for d in days_to_save:
+                _dirty_days.discard(d)
+            for d in audits_to_save:
+                _dirty_audits.discard(d)
+            if days_to_save or audits_to_save or heavy_due:
+                UPSTASH_LAST_HEAVY_FLUSH = now
+            if pending_hashes:
                 _KV_LAST_HASHES.update(pending_hashes)
                 if len(_KV_LAST_HASHES) > 400:
                     for old_k in list(_KV_LAST_HASHES)[:100]:
                         if old_k.startswith(SESS_KEY_PREFIX):
                             _KV_LAST_HASHES.pop(old_k, None)
-                if UPSTASH_URL and UPSTASH_TOKEN:
-                    tot = sum(len(b["tweets"]) + len(b["media"]) for b in DAY_STORES.values())
-                    health_ok("Upstash DB", tot)
-        await AI_SHARED_CACHE.persist_to_kv(_kv_set_key, _kv_pack, _json_dumps, force=force)
+            if commands and UPSTASH_URL and UPSTASH_TOKEN:
+                tot = sum(len(b["tweets"]) + len(b["media"]) for b in DAY_STORES.values())
+                health_ok("Upstash DB", tot)
+        else:
+            log.warning("save_state pipeline failed — keeping dirty flags intact for automatic retry!")
+
+        if heavy_due or force:
+            await AI_SHARED_CACHE.persist_to_kv(_kv_set_key, _kv_pack, _json_dumps, force=force)
+
+
+async def flush_gsheet_audit_queue(batch_size: int = 80):
+    """Pushes team audit logs to Google Sheet (action=append_audit) if supported by the Apps Script webhook."""
+    global _GSHEET_AUDIT_SUPPORTED
+    if not GSHEET_WEBHOOK_URL or not GSHEET_AUDIT_PENDING or _GSHEET_AUDIT_SUPPORTED is False:
+        return
+    batch = GSHEET_AUDIT_PENDING[:batch_size]
+    if not batch:
+        return
+    try:
+        r = await _sem_post(
+            GSHEET_WEBHOOK_URL, kind="gsheet",
+            json={"action": "append_audit", "secret": GSHEET_SECRET, "rows": batch},
+            headers={"Content-Type": "application/json"}, timeout=18,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            if data.get("ok"):
+                _GSHEET_AUDIT_SUPPORTED = True
+                del GSHEET_AUDIT_PENDING[:len(batch)]
+            else:
+                err_s = str(data.get("error") or "").lower()
+                if "unknown" in err_s or "action" in err_s or "invalid" in err_s:
+                    _GSHEET_AUDIT_SUPPORTED = False
+                    GSHEET_AUDIT_PENDING.clear()
+    except Exception:
+        pass
+
+
+async def gsheet_sync_loop():
+    """Lightweight loop: flushes all new Tweets/News/Papers/YT/FB & audit rows to Google Sheet every 60s (0 Upstash traffic!)."""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            if GSHEET_WEBHOOK_URL:
+                for _ in range(3):
+                    if not GSHEET_PENDING:
+                        break
+                    await flush_gsheet_queue(batch_size=150)
+                if GSHEET_AUDIT_PENDING:
+                    await flush_gsheet_audit_queue(batch_size=80)
+        except Exception as e:
+            log.warning("gsheet_sync_loop: %s", e)
+        await asyncio.sleep(GSHEET_SYNC_INTERVAL)
 
 
 async def autosave_loop():
@@ -2562,11 +2850,10 @@ async def autosave_loop():
         await asyncio.sleep(AUTOSAVE_INTERVAL)
         ticks += 1
         try:
-            if ticks % 20 == 0:
+            if ticks % 10 == 0:
                 self_tune_lexicon()
             await save_state(include_heavy=True)
-            if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
-                await flush_gsheet_queue()
+            await INTEL_OS_STORE.save(force=False)
         except Exception as e:
             log.warning("autosave: %s", e)
 
@@ -2657,7 +2944,14 @@ async def background_collector_loop():
                 except Exception as e:
                     log.debug("Hot division warm(%s) skip: %s", pick_div, e)
 
+            try:
+                await INTEL_OS.sync_political_ads(force=False)
+                await INTEL_OS.run_autonomous_pipeline(force=False)
+            except Exception as e_osbg:
+                log.debug("IntelOS bg pipeline skip: %s", e_osbg)
             LAST_BG_COLLECT_TS = time.time()
+            if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
+                await flush_gsheet_queue(batch_size=150)
             await save_state(include_heavy=True)
         except Exception as e:
             log.warning("bg collector: %s", e)
@@ -2678,13 +2972,53 @@ async def lifespan(app: FastAPI):
         limits=httpx.Limits(max_connections=40, max_keepalive_connections=15),
         follow_redirects=True,
     )
+    INTEL_OS_STORE.bind(
+        upstash_url=UPSTASH_URL,
+        upstash_token=UPSTASH_TOKEN,
+        sem_post=_sem_post,
+        kv_get_checked=_kv_get_key_checked,
+        kv_pipeline=_kv_pipeline,
+        state_dir=STATE_DIR,
+    )
+    INTEL_OS.bind_runtime(
+        get_live_items=lambda hrs: (all_recent_tweets(time.time(), hours_back=hrs) + all_recent_media(time.time(), hours_back=hrs) + list(MANUAL_STORE.values())),
+        get_day_stores=lambda: DAY_STORES,
+        get_meta_ads=get_meta_political_ads,
+        fetch_sheet_rollup=lambda days, rebuild: _fetch_sheet_rollup_raw(days=days, rebuild=rebuild),
+        call_ai=_call_ai,
+        parse_ai_json=_parse_ai_json,
+        live_web_search=_live_web_search_for_ai,
+        ai_cache=AI_SHARED_CACHE,
+        sem_get=_sem_get,
+        sem_post=_sem_post,
+        gemini_key=GEMINI_API_KEY,
+        gemini_model=GEMINI_MODEL_FAST,
+    )
     await load_state()
+    await INTEL_OS_STORE.load()
+    try:
+        boot_items = all_recent_tweets(time.time(), hours_back=48) + all_recent_media(time.time(), hours_back=48)
+        if boot_items:
+            INTEL_OS.on_items_ingested(boot_items)
+    except Exception:
+        pass
     save_task = asyncio.create_task(autosave_loop())
+    gsheet_task = asyncio.create_task(gsheet_sync_loop())
     collect_task = asyncio.create_task(background_collector_loop())
     yield
     save_task.cancel()
+    gsheet_task.cancel()
     collect_task.cancel()
+    if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
+        try:
+            await asyncio.wait_for(flush_gsheet_queue(batch_size=250), timeout=12)
+        except Exception:
+            pass
     await save_state(force=True)
+    try:
+        await INTEL_OS_STORE.save(force=True)
+    except Exception:
+        pass
     await HTTP.aclose()
 
 
@@ -2706,8 +3040,8 @@ class RateLimitMiddleware:
 
         headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in (scope.get("headers") or [])}
         tok = (headers.get("x-session-token") or headers.get("x-clip-token") or "").strip()
-        xff = (headers.get("x-forwarded-for") or "").split(",")[0].strip()
-        ip = xff or (scope.get("client")[0] if scope.get("client") else "unknown")
+        direct_host = scope.get("client")[0] if scope.get("client") else "unknown"
+        ip = _extract_trusted_ip(headers.get("x-forwarded-for") or "", direct_host)
 
         if path.startswith("/api/auth/"):
             bucket, limit, win = f"auth:{ip}", 25, 60.0
@@ -2722,6 +3056,24 @@ class RateLimitMiddleware:
             for k in list(self.hits):
                 if not self.hits[k] or now - self.hits[k][-1] > 120:
                     self.hits.pop(k, None)
+
+        # Distributed atomic Redis rate limit for auth & heavy export endpoints (multi-worker safe)
+        if (bucket.startswith("auth:") or bucket.startswith("heavy:")) and INTEL_OS_STORE.has_redis:
+            cnt_dist = await INTEL_OS_STORE.atomic_incr_window(OS_RL_PREFIX + bucket, int(win))
+            if cnt_dist > limit:
+                retry_s = int(win)
+                body = _json_dumps_bytes({"detail": f"Too many requests. Please retry after {retry_s} second(s)."})
+                await send({
+                    "type": "http.response.start",
+                    "status": 429,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"retry-after", str(retry_s).encode("ascii")),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                    ],
+                })
+                await send({"type": "http.response.body", "body": body})
+                return
 
         arr = [t for t in self.hits.get(bucket, []) if now - t < win]
         if len(arr) >= limit:
@@ -2790,12 +3142,20 @@ app = FastAPI(
 app.add_middleware(StealthSecurityMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(RateLimitMiddleware)
+_raw_origins = [o.strip().rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+_default_origins = [
+    "http://localhost:8000", "http://127.0.0.1:8000", "http://localhost:3000",
+    "https://ciuwatch.onrender.com", "https://ciuwatch.vercel.app",
+]
+_cors_origins = _raw_origins if _raw_origins else _default_origins
+_cors_regex = None if _raw_origins else r"^https://[a-z0-9-]+\.(?:onrender\.com|vercel\.app)$|^chrome-extension://[a-z0-9]+$"
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
+    allow_origin_regex=_cors_regex,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Session-Token", "X-Clip-Token", "Authorization"],
 )
 
 
@@ -2805,9 +3165,8 @@ app.add_middleware(
 async def require_user(
     request: Request,
     x_session_token: str = Header(default=""),
-    session_token: str = Query(default=""),
 ) -> Dict[str, Any]:
-    tok = (x_session_token or session_token or "").strip()
+    tok = (x_session_token or "").strip()
     if not tok:
         raise HTTPException(status_code=401, detail="login_required")
     now_chk = time.time()
@@ -2837,6 +3196,12 @@ async def require_user(
                 pass
     if not user:
         raise HTTPException(status_code=401, detail="user_not_found")
+    revoked_before = float(user.get("revoked_before", 0.0) or 0.0)
+    if revoked_before > 0.0 and float(sess.get("created_at", 0.0) or 0.0) < revoked_before:
+        SESSIONS_DB.pop(tok, None)
+        _queue_sess_del(tok)
+        schedule_save(2.0)
+        raise HTTPException(status_code=401, detail="session_expired")
     dept_rec = DEPT_ACCOUNTS_DB.get(em)
     if user.get("blocked") or (dept_rec and dept_rec.get("disabled")):
         SESSIONS_DB.pop(tok, None)
@@ -2844,6 +3209,26 @@ async def require_user(
         schedule_save(2.0)
         raise HTTPException(status_code=403, detail="account_blocked")
     now_ts = time.time()
+    if dept_rec:
+        smap = _prune_dept_session_map(dept_rec, now_ts)
+        sid = hid(tok)
+        if sess.get("tracked_dept"):
+            if sid not in smap:
+                SESSIONS_DB.pop(tok, None)
+                _queue_sess_del(tok)
+                schedule_save(2.0)
+                raise HTTPException(status_code=401, detail="session_expired")
+            smap[sid]["seen"] = now_ts
+        elif sid not in smap:
+            # Auto-enroll legacy pre-upgrade dept session into persisted map so restarts count it too!
+            smap[sid] = {
+                "exp": float(sess.get("expires_at", now_ts + SESSION_TTL_SECONDS)),
+                "cid": str(sess.get("client_id") or "")[:64],
+                "op": str(sess.get("operator_name") or "")[:60],
+                "seen": now_ts,
+            }
+            sess["tracked_dept"] = True
+            mark_auth_dirty(urgent=False)
     user["last_active"] = now_ts
     sess["last_seen"] = now_ts
     is_shared = bool(dept_rec or user.get("is_shared_dept"))
@@ -2928,6 +3313,15 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
         "email": em, "created_at": now, "last_seen": now, "expires_at": now + SESSION_TTL_SECONDS,
         "ip": ip, "device": dev, "client_id": (client_id or "")[:64], "operator_name": op_clean,
     }
+    if is_shared and em in DEPT_ACCOUNTS_DB:
+        sess_rec["tracked_dept"] = True
+        smap = _prune_dept_session_map(DEPT_ACCOUNTS_DB[em], now)
+        smap[hid(tok)] = {
+            "exp": sess_rec["expires_at"],
+            "cid": (client_id or "")[:64],
+            "op": op_clean,
+            "seen": now,
+        }
     SESSIONS_DB[tok] = sess_rec
     _queue_sess_put(tok, sess_rec)
     if len(SESSIONS_DB) > 1200:
@@ -2951,7 +3345,7 @@ def _issue_session(em: str, name: str, role: str, account_type: str, ip: str, de
             "keywords": [] if is_shared else list(u.get("keywords") or []),
             "clip_token": u.get("clip_token", ""),
         },
-        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []),
+        "hidden_tabs": _get_effective_hidden_tabs(em),
     }
 
 
@@ -3009,10 +3403,11 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
         if len(op_name) < 2:
             raise HTTPException(400, "NEED_OPERATOR_NAME: Please enter your full name in the 'Your Name' field to sign in with a Department ID.")
 
-        # Clean expired sessions first
+        # Clean expired sessions (both RAM and persisted dept active_session_map!)
         now = time.time()
         for tk in [k for k, v in SESSIONS_DB.items() if v.get("expires_at", 0) <= now]:
             SESSIONS_DB.pop(tk, None)
+        smap = _prune_dept_session_map(dept, now)
         # Replace old session ONLY if the exact same person on the exact same browser logs in again
         if cid:
             for tk in [
@@ -3020,19 +3415,27 @@ async def auth_login_password(req: PasswordLoginReq, request: Request):
                 if v.get("email") == ident and v.get("client_id") == cid and (v.get("operator_name") or "").lower() == op_name.lower()
             ]:
                 SESSIONS_DB.pop(tk, None)
+                _queue_sess_del(tk)
+                smap.pop(hid(tk), None)
+            for sid in [
+                k for k, v in smap.items()
+                if v.get("cid") == cid and (v.get("op") or "").lower() == op_name.lower()
+            ]:
+                smap.pop(sid, None)
 
-        active_for_dept = [k for k, v in SESSIONS_DB.items() if v.get("email") == ident and v.get("expires_at", 0) > now]
+        ram_sids = {hid(k) for k, v in SESSIONS_DB.items() if v.get("email") == ident and v.get("expires_at", 0) > now}
+        active_count = len(ram_sids | set(smap.keys()))
         max_u = int(dept.get("max_users", 0) or 0)
-        if max_u > 0 and len(active_for_dept) >= max_u:
-            record_user_event(ident, "LIMIT_BLOCKED", f"Blocked login for {op_name} ({len(active_for_dept)}/{max_u} active) from {dev} ({ip})", ip=ip, device=dev, actor_name=op_name)
+        if max_u > 0 and active_count >= max_u:
+            record_user_event(ident, "LIMIT_BLOCKED", f"Blocked login for {op_name} ({active_count}/{max_u} active) from {dev} ({ip})", ip=ip, device=dev, actor_name=op_name)
             raise HTTPException(
                 403,
-                f"Concurrent device limit reached ({len(active_for_dept)}/{max_u} active sessions). Please sign out from another device or contact your administrator to increase the limit.",
+                f"Concurrent device limit reached ({active_count}/{max_u} active sessions). Please sign out from another device or contact your administrator to increase the limit.",
             )
 
         return _issue_session(
             ident, dept.get("name") or ident, dept.get("notes") or "Department Desk",
-            "department", ip, dev, "DEPT_LOGIN", f"{op_name} signed in ({len(active_for_dept) + 1}/{max_u if max_u > 0 else '∞'} · {dev})",
+            "department", ip, dev, "DEPT_LOGIN", f"{op_name} signed in ({active_count + 1}/{max_u if max_u > 0 else '∞'} · {dev})",
             client_id=cid, operator_name=op_name,
         )
 
@@ -3167,7 +3570,7 @@ async def auth_verify_otp(req: VerifyOtpReq, request: Request):
             "keywords": list(u_obj.get("keywords") or []),
             "clip_token": u_obj.get("clip_token", ""),
         },
-        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []),
+        "hidden_tabs": _get_effective_hidden_tabs(em),
     }
 
 
@@ -3191,7 +3594,7 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
             "keywords": [] if user.get("is_shared_dept") else list(u_rec.get("keywords") or []),
             "clip_token": u_rec.get("clip_token", ""),
         },
-        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []),
+        "hidden_tabs": _get_effective_hidden_tabs(user),
     }
     if user["is_admin"]:
         now = time.time()
@@ -3205,9 +3608,15 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
 
 @app.post("/api/auth/logout")
 async def auth_logout(user: Dict[str, Any] = Depends(require_user)):
-    SESSIONS_DB.pop(user["token"], None)
-    _queue_sess_del(user["token"])
-    record_user_event(user["email"], "LOGOUT", "User logged out", ip=user["ip"], device=user["device"], actor_name=user["name"])
+    tok = user["token"]
+    em = user["email"]
+    SESSIONS_DB.pop(tok, None)
+    _queue_sess_del(tok)
+    if em in DEPT_ACCOUNTS_DB:
+        smap = _prune_dept_session_map(DEPT_ACCOUNTS_DB[em])
+        if smap.pop(hid(tok), None) is not None:
+            mark_auth_dirty(urgent=True)
+    record_user_event(em, "LOGOUT", "User logged out", ip=user["ip"], device=user["device"], actor_name=user["name"])
     schedule_save(2.0)
     return {"ok": True}
 
@@ -3363,15 +3772,8 @@ def _build_admin_dataset(
             "ai_used_today": int((u.get("ai_usage_by_day") or {}).get(target_date, 0)),
             "exports_total": int(c_all.get("EXPORT", 0)) + int(c_all.get("BRIEF_COPY", 0)),
             "watchlist": list(u.get("watchlist") or []),
-            "assigned_password": (
-                (DEPT_ACCOUNTS_DB.get(em) or {}).get("plain_pwd", "")
-                if em in DEPT_ACCOUNTS_DB
-                else (
-                    ((DYNAMIC_ADMINS_DB.get(em) or {}).get("plain_pwd") or (ADMIN_PASSWORD if not (DYNAMIC_ADMINS_DB.get(em) or {}).get("pwd_hash") else ""))
-                    if (is_admin_email(em) and (viewer_is_super or em == (viewer_email or "").lower()))
-                    else ""
-                )
-            ),
+            "hidden_tabs": list(u.get("hidden_tabs") or []),
+            "assigned_password": "",
             "last_device": u.get("last_device", ""),
             "last_ip": u.get("last_ip", ""),
         })
@@ -3488,17 +3890,13 @@ async def admin_user_action(req: AdminUserActionReq, admin: Dict[str, Any] = Dep
         u["blocked"] = True
         if em in DEPT_ACCOUNTS_DB:
             DEPT_ACCOUNTS_DB[em]["disabled"] = True
-        for tok in [k for k, v in SESSIONS_DB.items() if v.get("email") == em]:
-            SESSIONS_DB.pop(tok, None)
-            _queue_sess_del(tok)
+        _revoke_user_sessions(em)
     elif act == "unblock":
         u["blocked"] = False
         if em in DEPT_ACCOUNTS_DB:
             DEPT_ACCOUNTS_DB[em]["disabled"] = False
     elif act == "force_logout":
-        for tok in [k for k, v in SESSIONS_DB.items() if v.get("email") == em]:
-            SESSIONS_DB.pop(tok, None)
-            _queue_sess_del(tok)
+        _revoke_user_sessions(em)
     else:
         raise HTTPException(400, "Invalid action")
     mark_auth_dirty()
@@ -3519,17 +3917,7 @@ def _list_admins(viewer_email: str = "", viewer_is_super: bool = True) -> List[D
         has_own = bool(dyn.get("pwd_hash"))
         can_see_pwd = bool(viewer_is_super or (ve and em == ve))
         eff_pwd = ""
-        pwd_source = "unset"
-        if can_see_pwd:
-            if dyn.get("plain_pwd"):
-                eff_pwd = dyn["plain_pwd"]
-                pwd_source = "custom"
-            elif has_own:
-                eff_pwd = ""
-                pwd_source = "hashed_only"
-            elif ADMIN_PASSWORD:
-                eff_pwd = ADMIN_PASSWORD
-                pwd_source = "default_admin"
+        pwd_source = "hashed_only" if has_own else ("default_admin" if ADMIN_PASSWORD else "unset")
         out.append({
             "email": em,
             "name": dyn.get("name") or u.get("name") or em.split("@")[0].replace(".", " ").title(),
@@ -3588,7 +3976,7 @@ async def admin_set_coadmin_password(req: SetCoAdminPwdReq, super_admin: Dict[st
     salt = secrets.token_hex(12)
     rec["pwd_salt"] = salt
     rec["pwd_hash"] = _pwd_hash(pwd, salt)
-    rec["plain_pwd"] = pwd
+    rec.pop("plain_pwd", None)
     DYNAMIC_ADMINS_DB[em] = rec
     record_user_event(super_admin["email"], "ADMIN_GRANT", f"Updated password for Co-Admin: {em}", ip=super_admin["ip"], device=super_admin["device"])
     mark_auth_dirty(urgent=True)
@@ -3614,7 +4002,7 @@ async def admin_add_coadmin(req: AddCoAdminReq, super_admin: Dict[str, Any] = De
         salt = secrets.token_hex(12)
         rec["pwd_salt"] = salt
         rec["pwd_hash"] = _pwd_hash(pwd, salt)
-        rec["plain_pwd"] = pwd
+        rec.pop("plain_pwd", None)
     DYNAMIC_ADMINS_DB[em] = rec
     if em in USERS_DB:
         USERS_DB[em]["blocked"] = False
@@ -3687,7 +4075,7 @@ def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
             "id": did,
             "name": d.get("name", did),
             "notes": d.get("notes", ""),
-            "password": d.get("plain_pwd", ""),
+            "password": "",
             "max_users": max_u,
             "disabled": bool(d.get("disabled")),
             "online": is_online,
@@ -3704,6 +4092,7 @@ def _list_dept_accounts(target_date: str = "") -> List[Dict[str, Any]]:
             "searches_total": int(c_all.get("SEARCH", 0)) + int(c_all.get("FILTER", 0)),
             "ai_daily_limit": int(u.get("ai_daily_limit", DEFAULT_AI_DAILY_LIMIT)),
             "ai_used_today": int((u.get("ai_usage_by_day") or {}).get(target_date, 0)),
+            "hidden_tabs": list(u.get("hidden_tabs") or []),
             "last_device": u.get("last_device", ""),
             "last_ip": u.get("last_ip", ""),
         })
@@ -3762,7 +4151,7 @@ async def admin_create_department(req: CreateDeptReq, admin: Dict[str, Any] = De
     now = time.time()
     DEPT_ACCOUNTS_DB[did] = {
         "id": did, "name": name, "notes": notes, "max_users": max_u,
-        "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt), "plain_pwd": pwd,
+        "pwd_salt": salt, "pwd_hash": _pwd_hash(pwd, salt),
         "disabled": False, "created_at": now, "created_by": admin["email"], "source": "panel",
     }
     if did not in USERS_DB:
@@ -3797,11 +4186,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
         raise HTTPException(404, "Department ID not found.")
 
     def _kick_all_for(target_id: str) -> int:
-        toks = [k for k, v in SESSIONS_DB.items() if v.get("email") == target_id]
-        for t in toks:
-            SESSIONS_DB.pop(t, None)
-            _queue_sess_del(t)
-        return len(toks)
+        return _revoke_user_sessions(target_id)
 
     if act == "set_limit":
         if req.max_users is None:
@@ -3811,17 +4196,21 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
         kicked = 0
         if new_lim > 0:
             now = time.time()
-            act_toks = [
-                (k, float(v.get("last_seen", v.get("created_at", 0))))
-                for k, v in SESSIONS_DB.items()
-                if v.get("email") == did and v.get("expires_at", 0) > now
-            ]
-            if len(act_toks) > new_lim:
-                # Keep newest active devices, log out oldest excess devices
-                act_toks.sort(key=lambda x: x[1])
-                for old_tk, _ in act_toks[:len(act_toks) - new_lim]:
-                    SESSIONS_DB.pop(old_tk, None)
-                    _queue_sess_del(old_tk)
+            smap = _prune_dept_session_map(dept, now)
+            # Combine persisted map + RAM sessions, trim oldest excess devices
+            ram_by_sid = {hid(k): k for k, v in SESSIONS_DB.items() if v.get("email") == did and v.get("expires_at", 0) > now}
+            for sid_r, tk_r in ram_by_sid.items():
+                if sid_r not in smap:
+                    s_r = SESSIONS_DB[tk_r]
+                    smap[sid_r] = {"exp": float(s_r.get("expires_at", now + SESSION_TTL_SECONDS)), "seen": float(s_r.get("last_seen", now))}
+            if len(smap) > new_lim:
+                ordered_sids = sorted(smap.items(), key=lambda kv: float(kv[1].get("seen", 0)))
+                for old_sid, _ in ordered_sids[:len(ordered_sids) - new_lim]:
+                    smap.pop(old_sid, None)
+                    old_tk = ram_by_sid.get(old_sid)
+                    if old_tk:
+                        SESSIONS_DB.pop(old_tk, None)
+                        _queue_sess_del(old_tk)
                     kicked += 1
         record_user_event(admin["email"], "DEPT_ADMIN", f"Set limit for {did} -> {new_lim or 'unlimited'} (kicked {kicked})", ip=admin["ip"], device=admin["device"])
     elif act == "reset_password":
@@ -3831,7 +4220,7 @@ async def admin_update_department(req: UpdateDeptReq, admin: Dict[str, Any] = De
         salt = secrets.token_hex(12)
         dept["pwd_salt"] = salt
         dept["pwd_hash"] = _pwd_hash(pwd, salt)
-        dept["plain_pwd"] = pwd
+        dept.pop("plain_pwd", None)
         dept["disabled"] = False
         if req.name.strip():
             dept["name"] = clean_text(req.name)[:60]
@@ -6335,9 +6724,48 @@ async def delete_manual(item_id: str, user: Dict[str, Any] = Depends(require_use
     return {"ok": True}
 
 
+_HOME_CACHE: Dict[str, Any] = {"mtime": 0.0, "raw": b"", "gz": b"", "etag": ""}
+
+
+def _get_home_cached() -> Dict[str, Any]:
+    p = Path(__file__).parent / "index.html"
+    try:
+        mt = p.stat().st_mtime
+    except Exception:
+        mt = 0.0
+    if _HOME_CACHE["raw"] and _HOME_CACHE["mtime"] == mt:
+        return _HOME_CACHE
+    raw = p.read_bytes()
+    import gzip as _gz
+    gz_bytes = _gz.compress(raw, compresslevel=6)
+    etag = '"' + hashlib.md5(raw).hexdigest()[:16] + '"'
+    _HOME_CACHE.update({"mtime": mt, "raw": raw, "gz": gz_bytes, "etag": etag})
+    return _HOME_CACHE
+
+
 @app.get("/")
-async def serve_home():
-    return FileResponse(Path(__file__).parent / "index.html")
+async def serve_home(request: Request):
+    hc = _get_home_cached()
+    inm = (request.headers.get("if-none-match") or "").strip()
+    if inm and inm == hc["etag"]:
+        return Response(status_code=304, headers={"ETag": hc["etag"], "Cache-Control": "no-cache"})
+    ae = (request.headers.get("accept-encoding") or "").lower()
+    if "gzip" in ae and hc["gz"]:
+        return Response(
+            content=hc["gz"],
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Encoding": "gzip",
+                "Vary": "Accept-Encoding",
+                "ETag": hc["etag"],
+                "Cache-Control": "no-cache",
+            },
+        )
+    return Response(
+        content=hc["raw"],
+        media_type="text/html; charset=utf-8",
+        headers={"ETag": hc["etag"], "Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/health")
@@ -6660,8 +7088,52 @@ def _slice_feed_response(base_payload: Dict[str, Any], full_items: List[Dict[str
             st_clean["sheet_linked"] = False
             st_clean.pop("sheet_total_all", None)
             out["stats"] = st_clean
-    out["hidden_tabs"] = list(AUTH_SETTINGS.get("hidden_tabs") or [])
+    out["hidden_tabs"] = [] if is_adm else _get_effective_hidden_tabs(user_email)
     return out
+
+
+_LIVE_BG_TASK: Optional[asyncio.Task] = None
+_LIVE_BG_LAST_TS: float = 0.0
+
+
+def _trigger_live_bg_refresh(user_kws: Optional[List[str]] = None):
+    """Single-flight non-blocking live refresh so users NEVER wait 10-20s on external scrapers."""
+    global _LIVE_BG_TASK, _LIVE_BG_LAST_TS
+    now_t = time.time()
+    if _LIVE_BG_TASK is not None and not _LIVE_BG_TASK.done():
+        return
+    if (now_t - _LIVE_BG_LAST_TS) < 25.0:
+        return
+    _LIVE_BG_LAST_TS = now_t
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _runner():
+        try:
+            kws = user_kws if user_kws else DEFAULT_KEYWORDS
+            res = await asyncio.gather(
+                asyncio.wait_for(get_x_live(DEFAULT_KEYWORDS, False), timeout=8.0),
+                asyncio.wait_for(get_news(kws, "en", None, False), timeout=7.0),
+                asyncio.wait_for(get_news(kws, "hi", None, False), timeout=7.0),
+                asyncio.wait_for(get_papers(False), timeout=7.0),
+                asyncio.wait_for(get_youtube(False), timeout=7.0),
+                asyncio.wait_for(get_tv(False), timeout=7.0),
+                return_exceptions=True,
+            )
+            fresh = [it for r in res[1:5] if isinstance(r, list) for it in r]
+            if fresh:
+                ingest_items(fresh)
+            if GSHEET_WEBHOOK_URL:
+                today_s = datetime.now(IST).strftime("%Y-%m-%d")
+                await asyncio.wait_for(gsheet_day_hydrate(today_s, force=False), timeout=8.0)
+        except Exception as e:
+            log.debug("live bg refresh skip: %s", e)
+
+    _LIVE_BG_TASK = loop.create_task(_runner())
+    BG_TASKS.add(_LIVE_BG_TASK)
+    _LIVE_BG_TASK.add_done_callback(BG_TASKS.discard)
 
 
 @app.get("/api/feed")
@@ -6686,15 +7158,18 @@ async def api_feed(
     active_date, cutoff = (date_window[0] if is_archive else today_str), now_ts - 86400
     is_adm = bool(user.get("is_admin"))
 
-    # Fast Dashboard Cache (SHARED across ALL browsers/users — serves instant cached data even when stale!)
+    # Fast Dashboard Cache (SHARED across ALL browsers/users — True SWR: instant <15ms serve + silent bg refresh!)
     dash_key = f"{'arch' if is_archive else 'live'}:{active_date}:{div_key or 'ALL'}:{'|'.join(sorted(k.lower() for k in user_kws[:8]))}"
     dash_ttl = 180.0 if is_archive else float(DASHBOARD_CACHE_TTL)
     if not force and not live_filter:
         cached_ent = FEED_PAYLOAD_CACHE.get(dash_key)
         if cached_ent:
             is_fresh = (now_ts - cached_ent["ts"] < dash_ttl) and (cached_ent["ver"] == DATA_VERSION)
-            if not is_fresh and div_key:
-                _trigger_division_bg_refresh(div_key, date_window if is_archive else None, force=False)
+            if not is_fresh:
+                if div_key:
+                    _trigger_division_bg_refresh(div_key, date_window if is_archive else None, force=False)
+                elif not is_archive:
+                    _trigger_live_bg_refresh(user_kws if user_kws else None)
             return _slice_feed_response(
                 cached_ent["base"], cached_ent["items"], page, page_size, is_adm,
                 cached_ent["x_status"], cached_ent["x_error"], user_email=user["email"],
@@ -6780,28 +7255,49 @@ async def api_feed(
         live_tv = (CACHE.get("tv") or {}).get("val", [])
         media_pool = all_recent_media(now_ts, hours_back=48) + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
     else:
-        # Regular dashboard sync: when a Division is selected, keep global baseline cached so Division Web/Paper/YT/FB/X runs fast!
-        base_force = False if div_key else force
-        if user_kws:
-            x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv, fb_serp, fb_ads = await asyncio.gather(
-                get_x_filter_live(user_kws, force), get_x_leaders_live(False),
-                get_news(user_kws, "en", None, force), get_news(user_kws, "hi", None, force),
-                get_papers(False), get_youtube(False), get_extra(False), get_tv(False),
-                get_fb_filter_live(user_kws, force), get_meta_political_ads(False),
-            )
-            base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
-            x_res = (x_res[0] + base_x, x_res[1], x_res[2])
+        # TURBO FAST PATH: If not explicit Scan Now (force=False) & memory already has live data, serve in <30ms + refresh in bg!
+        mem_x_now = stored_tweets_for(user_kws or DEFAULT_KEYWORDS, now_ts, include_leaders=True)
+        mem_m_now = all_recent_media(now_ts, hours_back=24)
+        if not force and not div_key and (len(mem_x_now) >= 5 or len(mem_m_now) >= 10):
+            x_res = (mem_x_now, "paused" if is_x_search_paused() else "live", "")
+            x_ld_items = [t for t in all_recent_tweets(now_ts, hours_back=24) if t.get("leaders")]
+            live_tv = (CACHE.get("tv") or {}).get("val", [])
+            media_pool = mem_m_now + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
+            _trigger_live_bg_refresh(user_kws if user_kws else None)
         else:
-            x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv, fb_serp, fb_ads = await asyncio.gather(
-                get_x_live(DEFAULT_KEYWORDS, base_force), get_x_leaders_live(False),
-                get_news(DEFAULT_KEYWORDS, "en", None, base_force), get_news(DEFAULT_KEYWORDS, "hi", None, base_force),
-                get_papers(base_force), get_youtube(base_force), get_extra(base_force), get_tv(base_force),
-                get_fb_live(DEFAULT_KEYWORDS, base_force), get_meta_political_ads(False),
-            )
-        x_ld_items = x_ld_res[0] if isinstance(x_ld_res, tuple) else []
-        fresh_media = news_hi + news_en + papers + yt_items + extra + (fb_serp if isinstance(fb_serp, list) else []) + (fb_ads if isinstance(fb_ads, list) else [])
-        ingest_items(fresh_media)
-        media_pool = all_recent_media(now_ts, hours_back=24) + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
+            # Explicit Scan Now OR cold empty boot -> bounded 6.5s timeout per scraper so website NEVER hangs!
+            base_force = False if div_key else force
+            async def _cap(coro, fallback, t_s=6.5):
+                try:
+                    return await asyncio.wait_for(coro, timeout=t_s)
+                except Exception:
+                    return fallback
+            if user_kws:
+                x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv, fb_serp, fb_ads = await asyncio.gather(
+                    _cap(get_x_filter_live(user_kws, force), (mem_x_now, "live", "")),
+                    _cap(get_x_leaders_live(False), ([], "live", "")),
+                    _cap(get_news(user_kws, "en", None, force), []),
+                    _cap(get_news(user_kws, "hi", None, force), []),
+                    _cap(get_papers(False), []), _cap(get_youtube(False), []),
+                    _cap(get_extra(False), []), _cap(get_tv(False), (CACHE.get("tv") or {}).get("val", [])),
+                    _cap(get_fb_filter_live(user_kws, force), [], 5.0), _cap(get_meta_political_ads(False), [], 4.0),
+                )
+                base_x = stored_tweets_for(DEFAULT_KEYWORDS, now_ts, include_leaders=True)
+                x_res = (x_res[0] + base_x, x_res[1], x_res[2])
+            else:
+                x_res, x_ld_res, news_en, news_hi, papers, yt_items, extra, live_tv, fb_serp, fb_ads = await asyncio.gather(
+                    _cap(get_x_live(DEFAULT_KEYWORDS, base_force), (mem_x_now, "live", "")),
+                    _cap(get_x_leaders_live(False), ([], "live", "")),
+                    _cap(get_news(DEFAULT_KEYWORDS, "en", None, base_force), []),
+                    _cap(get_news(DEFAULT_KEYWORDS, "hi", None, base_force), []),
+                    _cap(get_papers(base_force), []), _cap(get_youtube(base_force), []),
+                    _cap(get_extra(base_force), []), _cap(get_tv(base_force), (CACHE.get("tv") or {}).get("val", [])),
+                    _cap(get_fb_live(DEFAULT_KEYWORDS, base_force), [], 5.0), _cap(get_meta_political_ads(False), [], 4.0),
+                )
+            x_ld_items = x_ld_res[0] if isinstance(x_ld_res, tuple) else []
+            fresh_media = news_hi + news_en + papers + yt_items + extra + (fb_serp if isinstance(fb_serp, list) else []) + (fb_ads if isinstance(fb_ads, list) else [])
+            ingest_items(fresh_media)
+            media_pool = all_recent_media(now_ts, hours_back=24) + fresh_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
 
     x_items, x_status, x_error = x_res
 
@@ -6831,10 +7327,21 @@ async def api_feed(
             seen_media.add(k)
             deduped_media.append(it)
 
-    # Hydrate full-day archive from Google Sheet (cached 2m for live, 10m for archive) so graph & KPIs never stay stuck at 540!
+    # Hydrate full-day archive from Google Sheet: blocking ONLY on archive/force/cold-empty, background on live so response stays <30ms!
     if GSHEET_WEBHOOK_URL and not live_filter and (not div_key or force or is_archive):
+        if is_archive or force or (len(deduped_x) + len(deduped_media) < 8):
+            try:
+                await asyncio.wait_for(gsheet_day_hydrate(active_date, force=force), timeout=5.5)
+            except Exception as e:
+                log.warning("api_feed gsheet hydrate skip: %s", e)
+        else:
+            try:
+                _th_live = asyncio.create_task(gsheet_day_hydrate(active_date, force=False))
+                BG_TASKS.add(_th_live)
+                _th_live.add_done_callback(BG_TASKS.discard)
+            except Exception:
+                pass
         try:
-            await gsheet_day_hydrate(active_date, force=force)
             # Merge any sheet-hydrated items for active_date into deduped_x / deduped_media too
             b_hyd = _day_bucket(active_date)
             for tw in b_hyd["tweets"].values():
@@ -7991,7 +8498,7 @@ def get_gsheet_status_local() -> Dict[str, Any]:
     }
 
 
-async def flush_gsheet_queue(batch_size: int = 100) -> Dict[str, Any]:
+async def flush_gsheet_queue(batch_size: int = 150) -> Dict[str, Any]:
     if not GSHEET_WEBHOOK_URL or not GSHEET_PENDING:
         return get_gsheet_status_local()
     lock = LOCKS.setdefault("gsheet_sync", asyncio.Lock())
@@ -11197,6 +11704,38 @@ def _refund_ai_quota(em: str) -> Dict[str, Any]:
         if int(um.get(today, 0)) > 0:
             um[today] = int(um[today]) - 1
     return _user_ai_quota_info(eml)
+
+
+async def _consume_ai_quota_atomic(em: str) -> Dict[str, Any]:
+    """Atomic Upstash Redis daily AI quota enforcement (race-condition & multi-worker safe)."""
+    eml = (em or "").strip().lower()
+    q = _user_ai_quota_info(eml)
+    if q["is_unlimited"]:
+        return q
+    if q["limit"] <= 0:
+        raise HTTPException(403, "AI access is currently disabled for your account. Please contact your administrator.")
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    qkey = f"{OS_QUOTA_PREFIX}{eml}:{today}"
+    new_cnt = await INTEL_OS_STORE.atomic_incr_window(qkey, 90000, amount=1)
+    if new_cnt > q["limit"]:
+        await INTEL_OS_STORE.atomic_decr_floor(qkey)
+        raise HTTPException(429, f"Your daily AI quota ({q['limit']} requests/day) has been reached. Please contact your administrator or use Instant Archive Search.")
+    u = USERS_DB.get(eml)
+    if u is not None:
+        um = u.setdefault("ai_usage_by_day", {})
+        um[today] = max(int(um.get(today, 0)) + 1, int(new_cnt))
+        if len(um) > 10:
+            for old_d in sorted(um.keys())[:len(um) - 10]:
+                um.pop(old_d, None)
+        mark_auth_dirty(urgent=False)
+    return _user_ai_quota_info(eml)
+
+
+async def _refund_ai_quota_atomic(em: str) -> Dict[str, Any]:
+    eml = (em or "").strip().lower()
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    await INTEL_OS_STORE.atomic_decr_floor(f"{OS_QUOTA_PREFIX}{eml}:{today}")
+    return _refund_ai_quota(eml)
 
 
 def _public_provider_label(provider: str, is_admin: bool, fallback: bool = False) -> str:
@@ -14561,7 +15100,7 @@ async def api_intel_status(
     force: bool = Query(default=False),
     user: Dict[str, Any] = Depends(require_user),
 ):
-    if (not user.get("is_admin")) and ("INTEL_DRAWER" in [str(x).upper() for x in (AUTH_SETTINGS.get("hidden_tabs") or [])]):
+    if (not user.get("is_admin")) and ("INTEL_DRAWER" in _get_effective_hidden_tabs(user)):
         return {
             "ok": True, "hidden": True, "updated_at": datetime.now(IST).strftime("%I:%M:%S %p IST"),
             "surges": [], "telegram_count": 0, "telegram_items": [], "telegram_channels": [],
@@ -14656,10 +15195,12 @@ async def admin_del_tg_channel(username: str, admin: Dict[str, Any] = Depends(re
 # ============================================================================
 CONTROLLABLE_UI_TABS: List[str] = [
     "FILTERS_BAR", "SEARCH",
-    "ALL", "LEADERS", "TOP_NEWS", "HOT_TOPICS", "TRENDING", "WATCHLIST",
+    "ALL", "LEADERS", "TOP_NEWS", "HOT_TOPICS", "ARCHIVE_INTEL", "POLITICAL_INTEL", "TRENDING", "WATCHLIST",
     "X", "HANDLES", "ACCOUNTS", "SOCIAL", "FB_VISUAL",
     "NEWSPAPER", "NEWS", "HINDI", "ENGLISH", "YOUTUBE", "LIVE_TV",
     "INTEL_DRAWER",
+    "OS_NARRATIVES", "OS_WAR_ROOM", "OS_EARLY_WARNING", "OS_INFLUENCERS",
+    "OS_ADS", "OS_CLAIMS", "OS_SCHEMES", "OS_MEMORY", "OS_RELIABILITY", "OS_ALERTS",
 ]
 
 
@@ -14667,12 +15208,46 @@ class UiVisibilityReq(BaseModel):
     hidden_tabs: List[str] = []
 
 
+class UserVisibilityReq(BaseModel):
+    email: str
+    hidden_tabs: List[str] = []
+
+
 @app.get("/api/ui-config")
 async def api_ui_config(user: Dict[str, Any] = Depends(require_user)):
+    is_adm = bool(user.get("is_admin"))
     return {
-        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []),
+        "hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []) if is_adm else _get_effective_hidden_tabs(user),
+        "global_hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []) if is_adm else [],
         "available_tabs": CONTROLLABLE_UI_TABS,
     }
+
+
+@app.post("/api/admin/user-visibility")
+async def admin_set_user_visibility(req: UserVisibilityReq, admin: Dict[str, Any] = Depends(require_admin)):
+    """Per-user / per-department feature access control (hides whole hubs or individual OS modules with 404 backend guard)."""
+    em = (req.email or "").strip().lower()
+    if not em:
+        raise HTTPException(400, "User email or Department ID is required.")
+    if is_admin_email(em):
+        raise HTTPException(400, "Administrator accounts always retain full access.")
+    u = USERS_DB.get(em)
+    if not u:
+        raise HTTPException(404, "User or Department account not found.")
+    cleaned = sorted({
+        str(t).strip().upper()
+        for t in (req.hidden_tabs or [])
+        if str(t).strip().upper() in CONTROLLABLE_UI_TABS
+    })
+    u["hidden_tabs"] = cleaned
+    mark_auth_dirty(urgent=True)
+    await save_state()
+    record_user_event(
+        admin["email"], "AUTH_SETTING",
+        f"Updated per-user hidden features for {em}: {', '.join(cleaned) if cleaned else 'NONE (Full User Access)'}",
+        ip=admin["ip"], device=admin["device"], actor_name=admin["name"],
+    )
+    return {"ok": True, "email": em, "hidden_tabs": cleaned}
 
 
 @app.post("/api/admin/ui-visibility")
@@ -14691,3 +15266,446 @@ async def admin_set_ui_visibility(req: UiVisibilityReq, admin: Dict[str, Any] = 
         ip=admin["ip"], device=admin["device"], actor_name=admin["name"],
     )
     return {"ok": True, "hidden_tabs": cleaned, "available_tabs": CONTROLLABLE_UI_TABS}
+
+
+# ============================================================================
+# 50K+ GOOGLE SHEET ARCHIVE INTELLIGENCE (PPCA / TOPIC CLUSTERING + DAILY SENTIMENT)
+# ============================================================================
+_ARCHIVE_THEMES: List[Tuple[str, str, List[str]]] = [
+    ("CMO, Govt & Politics", "🏛️", ["bhajanlal", "भजनलाल", "cmo", "rajcmo", "bjp", "भाजपा", "बीजेपी", "congress", "कांग्रेस", "gehlot", "गहलोत", "pilot", "पायलट", "dotasra", "डोटासरा", "minister", "मंत्री", "विधानसभा", "सरकार", "चुनाव", "विधायक", "सांसद", "budget", "बजट", "modi", "मोदी", "diya", "दिया", "vasundhara", "वसुंधरा", "kirodi", "किरोड़ी", "jully", "जूली", "beniwal", "बेनीवाल"]),
+    ("Education, RPSC & Jobs", "🎓", ["rpsc", "reet", "paper", "leak", "पेपर", "लीक", "exam", "परीक्षा", "bharti", "भर्ती", "student", "छात्र", "school", "स्कूल", "teacher", "शिक्षक", "university", "नौकरी", "बेरोजगारी", "rssb", "dilawar", "दिलावर"]),
+    ("Law & Order / Police / ACB", "🚔", ["police", "पुलिस", "crime", "अपराध", "acb", "arrest", "गिरफ्तार", "murder", "हत्या", "scam", "घोटाला", "corruption", "भ्रष्टाचार", "bribe", "रिश्वत", "gangster", "गैंगस्टर", "protest", "धरना", "प्रदर्शन", "लाठीचार्ज", "थाना", "cyber"]),
+    ("Water, Power & Infrastructure", "⚡", ["water", "पानी", "पेयजल", "ercp", "bijli", "बिजली", "power", "electricity", "discom", "road", "सड़क", "highway", "हाईवे", "metro", "मेट्रो", "jda", "नगर", "अतिक्रमण", "traffic", "solar", "सोलर"]),
+    ("Farmers, Rural & Welfare", "🌾", ["farmer", "kisan", "किसान", "crop", "फसल", "mandi", "मंडी", "msp", "urea", "खाद", "यूरिया", "yojana", "योजना", "subsidy", "सब्सिडी", "मुआवजा", "पेंशन", "लाभार्थी", "राहत", "पशु", "पंचायत"]),
+    ("Health & Public Services", "🏥", ["hospital", "अस्पताल", "doctor", "डॉक्टर", "health", "स्वास्थ्य", "medical", "चिकित्सा", "मरीज", "sms", "dengue", "disease", "medicine", "दवा"]),
+]
+
+
+def _build_local_fallback_rollup(days_limit: int = 60) -> Dict[str, Any]:
+    """Fallback rollup from in-memory DAY_STORES when Apps Script v2 rollup action is not yet installed."""
+    daily_out: List[Dict[str, Any]] = []
+    tot_all = tot_pos = tot_neg = tot_neu = tot_media = 0
+    dist_c: Counter = Counter()
+    dept_c: Counter = Counter()
+    ldr_c: Counter = Counter()
+    src_c: Counter = Counter()
+    term_stats: Dict[str, Dict[str, int]] = {}
+
+    for d in sorted(DAY_STORES.keys(), reverse=True)[:days_limit]:
+        b = DAY_STORES[d]
+        items = list(b["tweets"].values()) + list(b["media"].values())
+        if not items:
+            continue
+        p = n = u = xc = nc = yc = fc = 0
+        d_dist: Counter = Counter()
+        d_dept: Counter = Counter()
+        d_ldr: Counter = Counter()
+        d_terms: Counter = Counter()
+        samples: List[Dict[str, Any]] = []
+        for it in items:
+            s = it.get("sentiment", "neutral")
+            src = it.get("source", "X")
+            tot_all += 1
+            src_c[src] += 1
+            if s == "positive":
+                p += 1; tot_pos += 1
+            elif s == "negative":
+                n += 1; tot_neg += 1
+            else:
+                u += 1; tot_neu += 1
+            if src == "X":
+                xc += 1
+            elif src == "YOUTUBE":
+                yc += 1; tot_media += 1
+            elif src in ("FACEBOOK", "INSTAGRAM"):
+                fc += 1; tot_media += 1
+            else:
+                nc += 1; tot_media += 1
+            ds = it.get("district", "Statewide")
+            dp = it.get("department", "General / Admin")
+            if ds and ds != "Statewide":
+                d_dist[ds] += 1; dist_c[ds] += 1
+            if dp:
+                d_dept[dp] += 1; dept_c[dp] += 1
+            for ld in (it.get("leaders") or []):
+                d_ldr[ld] += 1; ldr_c[ld] += 1
+            for tok in extract_learning_tokens(it.get("text", ""))[:8]:
+                if " " in tok:
+                    continue
+                d_terms[tok] += 1
+                ts_r = term_stats.setdefault(tok, {"count": 0, "positive": 0, "negative": 0, "neutral": 0})
+                ts_r["count"] += 1
+                ts_r[s] += 1
+            if len(samples) < 8:
+                samples.append({"s": s[0], "src": src, "e": int(it.get("likes", 0)) + int(it.get("retweets", 0)), "a": str(it.get("author", ""))[:30], "t": str(it.get("text", ""))[:140]})
+        tot_d = max(1, p + n + u)
+        daily_out.append({
+            "date": d, "total": p + n + u, "positive": p, "negative": n, "neutral": u,
+            "net_score": round((p - n) / tot_d * 100.0, 1),
+            "x_count": xc, "news_count": nc, "yt_count": yc, "fb_count": fc,
+            "top_district": (d_dist.most_common(1)[0][0] if d_dist else "Statewide"),
+            "top_department": (d_dept.most_common(1)[0][0] if d_dept else "General / Admin"),
+            "top_leaders": ", ".join(k for k, _ in d_ldr.most_common(3)),
+            "top_topics": [{"name": k, "count": v} for k, v in d_terms.most_common(8)],
+            "samples": samples,
+        })
+
+    top_terms = sorted(
+        [{"term": k, **v} for k, v in term_stats.items()],
+        key=lambda x: x["count"], reverse=True,
+    )[:40]
+    return {
+        "summary": {
+            "total_rows": tot_all, "positive": tot_pos, "negative": tot_neg, "neutral": tot_neu, "media": tot_media,
+            "days_count": len(daily_out),
+            "date_from": daily_out[-1]["date"] if daily_out else "",
+            "date_to": daily_out[0]["date"] if daily_out else "",
+            "updated_at_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+            "sources": dict(src_c),
+            "top_districts": [{"name": k, "count": v} for k, v in dist_c.most_common(12)],
+            "top_departments": [{"name": k, "count": v} for k, v in dept_c.most_common(10)],
+            "top_leaders": [{"name": k, "count": v} for k, v in ldr_c.most_common(12)],
+            "top_terms": top_terms,
+        },
+        "daily": daily_out,
+        "fallback_mode": True,
+    }
+
+
+async def _fetch_sheet_rollup_raw(days: int = 60, rebuild: bool = False) -> Dict[str, Any]:
+    if not GSHEET_WEBHOOK_URL:
+        fb = _build_local_fallback_rollup(days)
+        fb["needs_script_upgrade"] = False
+        fb["sheet_configured"] = False
+        return fb
+
+    cache_key = f"gs_rollup:{days}"
+
+    async def factory():
+        try:
+            params: Dict[str, Any] = {"action": "rollup", "days": days}
+            if rebuild:
+                params["rebuild"] = "1"
+            if GSHEET_SECRET:
+                params["secret"] = GSHEET_SECRET
+            r = await _sem_get(GSHEET_WEBHOOK_URL, kind="gsheet", params=params, timeout=45 if rebuild else 18)
+            r.raise_for_status()
+            data = r.json()
+            if data.get("ok") and isinstance(data.get("daily"), list):
+                data["fallback_mode"] = False
+                data["needs_script_upgrade"] = False
+                data["sheet_configured"] = True
+                return data
+            err_s = str(data.get("error") or "").lower()
+            fb = _build_local_fallback_rollup(days)
+            fb["needs_script_upgrade"] = ("unknown" in err_s or "action" in err_s or "rollup" in err_s)
+            fb["sheet_configured"] = True
+            fb["script_error"] = str(data.get("error") or "")[:140]
+            return fb
+        except Exception as e:
+            fb = _build_local_fallback_rollup(days)
+            fb["needs_script_upgrade"] = False
+            fb["sheet_configured"] = True
+            fb["script_error"] = str(e)[:140]
+            return fb
+
+    return await swr(cache_key, 600, factory, force=rebuild, min_gap=20)
+
+
+def _compute_ppca_clusters_and_anomalies(summary: Dict[str, Any], daily: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Deterministic PPCA / Thematic Topic Clustering + Daily Sentiment Anomaly Detection across 50K+ rows:
+      - Groups top bilingual keywords into Thematic Clusters with exact sentiment splits
+      - Detects abnormal Positive/Negative spike days using mean & standard deviation
+      - Computes 7-day momentum shift (Last 7 days vs Previous 7 days)
+    """
+    top_terms = summary.get("top_terms") or []
+    clusters_map: Dict[str, Dict[str, Any]] = {}
+    used_terms: Set[str] = set()
+
+    for cname, icon, hints in _ARCHIVE_THEMES:
+        c_tot = c_pos = c_neg = c_neu = 0
+        matched_kw: List[Dict[str, Any]] = []
+        for t in top_terms:
+            tl = str(t.get("term") or "").lower()
+            if not tl:
+                continue
+            if any(h in tl or tl in h for h in hints):
+                cnt = int(t.get("count", 0))
+                p = int(t.get("positive", 0))
+                n = int(t.get("negative", 0))
+                u = int(t.get("neutral", 0))
+                c_tot += cnt; c_pos += p; c_neg += n; c_neu += u
+                matched_kw.append({"term": t["term"], "count": cnt})
+                used_terms.add(tl)
+        if c_tot > 0:
+            denom = max(1, c_pos + c_neg + c_neu)
+            clusters_map[cname] = {
+                "name": cname, "icon": icon, "mentions": c_tot,
+                "positive": c_pos, "negative": c_neg, "neutral": c_neu,
+                "pos_pct": round(c_pos / denom * 100, 1),
+                "neg_pct": round(c_neg / denom * 100, 1),
+                "neu_pct": round(c_neu / denom * 100, 1),
+                "net_score": round((c_pos - c_neg) / denom * 100, 1),
+                "keywords": sorted(matched_kw, key=lambda x: x["count"], reverse=True)[:8],
+            }
+
+    em_tot = em_pos = em_neg = em_neu = 0
+    em_kws: List[Dict[str, Any]] = []
+    for t in top_terms:
+        tl = str(t.get("term") or "").lower()
+        if tl and tl not in used_terms:
+            cnt = int(t.get("count", 0))
+            em_tot += cnt
+            em_pos += int(t.get("positive", 0))
+            em_neg += int(t.get("negative", 0))
+            em_neu += int(t.get("neutral", 0))
+            em_kws.append({"term": t["term"], "count": cnt})
+    if em_tot > 0:
+        denom = max(1, em_pos + em_neg + em_neu)
+        clusters_map["Emerging & Local Buzz"] = {
+            "name": "Emerging & Local Buzz", "icon": "🔥", "mentions": em_tot,
+            "positive": em_pos, "negative": em_neg, "neutral": em_neu,
+            "pos_pct": round(em_pos / denom * 100, 1),
+            "neg_pct": round(em_neg / denom * 100, 1),
+            "neu_pct": round(em_neu / denom * 100, 1),
+            "net_score": round((em_pos - em_neg) / denom * 100, 1),
+            "keywords": sorted(em_kws, key=lambda x: x["count"], reverse=True)[:8],
+        }
+
+    clusters = sorted(clusters_map.values(), key=lambda x: x["mentions"], reverse=True)
+
+    valid_days = [d for d in daily if int(d.get("total", 0)) >= 5]
+    avg_net = sum(float(d.get("net_score", 0)) for d in valid_days) / max(1, len(valid_days))
+    var_net = sum((float(d.get("net_score", 0)) - avg_net) ** 2 for d in valid_days) / max(1, len(valid_days))
+    std_net = max(4.0, var_net ** 0.5)
+    avg_vol = sum(int(d.get("total", 0)) for d in valid_days) / max(1, len(valid_days))
+
+    enriched_daily: List[Dict[str, Any]] = []
+    spikes: List[Dict[str, Any]] = []
+    for d in daily:
+        tot = max(1, int(d.get("total", 0)))
+        pos = int(d.get("positive", 0))
+        neg = int(d.get("negative", 0))
+        neu = int(d.get("neutral", 0))
+        net = float(d.get("net_score", round((pos - neg) / tot * 100, 1)))
+        z = (net - avg_net) / std_net
+        spike_flag = ""
+        if int(d.get("total", 0)) >= 10:
+            if z <= -1.25 or (neg / tot >= 0.45):
+                spike_flag = "NEG_SPIKE"
+            elif z >= 1.25 or (pos / tot >= 0.45):
+                spike_flag = "POS_SURGE"
+            elif int(d.get("total", 0)) >= avg_vol * 1.65:
+                spike_flag = "VOL_SURGE"
+        top_t = (d.get("top_topics") or [])
+        top_topic_str = ", ".join(str(x.get("name", "")) for x in top_t[:4] if x.get("name"))
+        row = {
+            **d,
+            "pos_pct": round(pos / tot * 100, 1),
+            "neg_pct": round(neg / tot * 100, 1),
+            "neu_pct": round(neu / tot * 100, 1),
+            "net_score": round(net, 1),
+            "spike_flag": spike_flag,
+            "top_topic_str": top_topic_str,
+        }
+        enriched_daily.append(row)
+        if spike_flag:
+            spikes.append({
+                "date": row["date"], "flag": spike_flag, "total": row["total"],
+                "pos_pct": row["pos_pct"], "neg_pct": row["neg_pct"], "net_score": row["net_score"],
+                "top_topic": top_topic_str or row.get("top_department", ""),
+                "top_district": row.get("top_district", "Statewide"),
+            })
+
+    rec7 = enriched_daily[:7]
+    prv7 = enriched_daily[7:14]
+    rec7_net = round(sum(x["net_score"] for x in rec7) / max(1, len(rec7)), 1) if rec7 else 0.0
+    prv7_net = round(sum(x["net_score"] for x in prv7) / max(1, len(prv7)), 1) if prv7 else rec7_net
+    shift = round(rec7_net - prv7_net, 1)
+    direction = "IMPROVING" if shift >= 2.0 else ("DECLINING" if shift <= -2.0 else "STABLE")
+
+    return {
+        "clusters": clusters,
+        "daily": enriched_daily,
+        "spikes": spikes[:10],
+        "momentum": {
+            "recent_7d_net": rec7_net,
+            "prev_7d_net": prv7_net,
+            "shift": shift,
+            "direction": direction,
+            "avg_daily_volume": int(round(avg_vol)),
+            "baseline_net": round(avg_net, 1),
+        },
+    }
+
+
+@app.get("/api/archive-intel")
+async def api_archive_intel(
+    days: int = Query(default=60, ge=7, le=365),
+    rebuild: bool = Query(default=False),
+    regen_ai: bool = Query(default=False),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """
+    50K+ Google Sheet Archive Intelligence (PPCA Thematic Clustering + Daily Sentiment + Shared AI Brief):
+      - Reads pre-computed Daily_Rollup from Google Sheet in <1s (zero raw 50K scan per request!).
+      - Computes thematic topic clusters, daily sentiment trend, 7-day shift & anomaly spikes.
+      - Runs ONE shared 6-hour cached AI executive brief across all 50K+ rows (0 credits for team!).
+    """
+    is_adm = bool(user.get("is_admin"))
+    do_rebuild = bool(rebuild and is_adm)
+    do_regen_ai = bool(regen_ai and is_adm)
+
+    raw = await _fetch_sheet_rollup_raw(days=days, rebuild=do_rebuild)
+    summary = raw.get("summary") or {}
+    daily_raw = raw.get("daily") or []
+
+    tot_rows = max(0, int(summary.get("total_rows", 0) or sum(int(d.get("total", 0)) for d in daily_raw)))
+    tot_pos = int(summary.get("positive", 0) or sum(int(d.get("positive", 0)) for d in daily_raw))
+    tot_neg = int(summary.get("negative", 0) or sum(int(d.get("negative", 0)) for d in daily_raw))
+    tot_neu = int(summary.get("neutral", 0) or sum(int(d.get("neutral", 0)) for d in daily_raw))
+    denom = max(1, tot_pos + tot_neg + tot_neu)
+
+    analytics = _compute_ppca_clusters_and_anomalies(summary, daily_raw)
+    daily_enriched = analytics["daily"]
+    clusters = analytics["clusters"]
+    spikes = analytics["spikes"]
+    momentum = analytics["momentum"]
+
+    ai_cache_key = f"archive_intel_ai:{days}:{summary.get('date_to', '')}:{tot_rows // 250}"
+    ai_brief = None if do_regen_ai else AI_SHARED_CACHE.get(ai_cache_key)
+    if ai_brief is None and tot_rows >= 5:
+        try:
+            recent_lines = []
+            for d in daily_enriched[:14]:
+                samp_t = " | ".join(str(x.get("t", ""))[:75] for x in (d.get("samples") or [])[:2])
+                recent_lines.append(
+                    f"{d['date']}: total={d['total']}, +{d['pos_pct']}% / -{d['neg_pct']}% (net {d['net_score']:+.1f}) "
+                    f"[{d.get('spike_flag') or 'NORMAL'}] topics=({d.get('top_topic_str', '')}) dist={d.get('top_district', '')} :: {samp_t}"
+                )
+            cluster_lines = [
+                f"- {c['name']}: {c['mentions']} mentions (+{c['pos_pct']}% / -{c['neg_pct']}%, net {c['net_score']:+.1f}) kws={[k['term'] for k in c['keywords'][:5]]}"
+                for c in clusters[:7]
+            ]
+            top_dists = ", ".join(f"{x['name']}({x['count']})" for x in (summary.get("top_districts") or [])[:6])
+            top_ldrs = ", ".join(f"{x['name']}({x['count']})" for x in (summary.get("top_leaders") or [])[:6])
+
+            sys_p = (
+                "You are a senior Rajasthan Political & Media Data Scientist analyzing a large multi-week social & news archive "
+                "(50,000+ posts). Return STRICT valid JSON only with keys: "
+                '"headline" (1 crisp English+Hindi executive headline), '
+                '"overall_verdict" (2-3 crisp sentences on overall public sentiment & mood shift), '
+                '"what_is_happening" (array of 4-5 concise bullet strings summarizing the biggest recurring themes/narratives across the archive), '
+                '"daily_trend_story" (array of 3-4 bullet strings explaining the biggest daily sentiment spikes, dips, and recent 7-day movement), '
+                '"watchouts" (array of 2-3 actionable strategic recommendations). Keep language sharp, factual, zero fluff.'
+            )
+            usr_p = (
+                f"ARCHIVE OVERVIEW: {tot_rows:,} total posts across {len(daily_enriched)} days ({summary.get('date_from', '')} to {summary.get('date_to', '')}).\n"
+                f"OVERALL SENTIMENT: Positive {round(tot_pos/denom*100,1)}% ({tot_pos:,}), Negative {round(tot_neg/denom*100,1)}% ({tot_neg:,}), Neutral {round(tot_neu/denom*100,1)}% ({tot_neu:,}), Net Score {round((tot_pos-tot_neg)/denom*100,1):+.1f}.\n"
+                f"7-DAY MOMENTUM: Recent 7d net {momentum['recent_7d_net']:+.1f} vs Prev 7d {momentum['prev_7d_net']:+.1f} ({momentum['direction']}, shift {momentum['shift']:+.1f}).\n"
+                f"TOP DISTRICTS: {top_dists}\nTOP LEADERS: {top_ldrs}\n\n"
+                f"THEMATIC CLUSTERS:\n" + "\n".join(cluster_lines) + "\n\n"
+                f"RECENT 14 DAYS DAILY ROLLUP & SAMPLE HEADLINES:\n" + "\n".join(recent_lines)
+            )
+            raw_ai, prov, _ = await _call_ai_with_trace(
+                sys_p, usr_p, tier="smart", max_tokens=700, json_mode=True, feature="Archive 50K Intel",
+            )
+            parsed = _parse_ai_json(raw_ai)
+            if isinstance(parsed, dict) and (parsed.get("overall_verdict") or parsed.get("what_is_happening")):
+                ai_brief = {
+                    "headline": clean_text(str(parsed.get("headline") or ""))[:180],
+                    "overall_verdict": clean_text(str(parsed.get("overall_verdict") or ""))[:520],
+                    "what_is_happening": [clean_text(str(x))[:220] for x in (parsed.get("what_is_happening") or [])[:6] if str(x).strip()],
+                    "daily_trend_story": [clean_text(str(x))[:220] for x in (parsed.get("daily_trend_story") or [])[:5] if str(x).strip()],
+                    "watchouts": [clean_text(str(x))[:220] for x in (parsed.get("watchouts") or [])[:4] if str(x).strip()],
+                    "provider": prov,
+                    "generated_at_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+                }
+                AI_SHARED_CACHE.set(ai_cache_key, ai_brief, ttl=6 * 3600)
+                _schedule_ai_cache_persist()
+        except Exception as e:
+            log.warning("archive-intel AI skip: %s", e)
+
+    return {
+        "ok": True,
+        "sheet_configured": bool(GSHEET_WEBHOOK_URL),
+        "fallback_mode": bool(raw.get("fallback_mode")),
+        "needs_script_upgrade": bool(raw.get("needs_script_upgrade")),
+        "script_error": raw.get("script_error", "") if is_adm else "",
+        "sheet_url": raw.get("sheet_url", "") if is_adm else "",
+        "overview": {
+            "total_rows": tot_rows,
+            "positive": tot_pos, "negative": tot_neg, "neutral": tot_neu,
+            "pos_pct": round(tot_pos / denom * 100, 1),
+            "neg_pct": round(tot_neg / denom * 100, 1),
+            "neu_pct": round(tot_neu / denom * 100, 1),
+            "net_score": round((tot_pos - tot_neg) / denom * 100, 1),
+            "days_count": len(daily_enriched),
+            "date_from": summary.get("date_from") or (daily_enriched[-1]["date"] if daily_enriched else ""),
+            "date_to": summary.get("date_to") or (daily_enriched[0]["date"] if daily_enriched else ""),
+            "updated_at_ist": summary.get("updated_at_ist") or datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+            "sources": summary.get("sources") or {},
+        },
+        "momentum": momentum,
+        "clusters": clusters,
+        "spikes": spikes,
+        "top_districts": (summary.get("top_districts") or [])[:12],
+        "top_departments": (summary.get("top_departments") or [])[:10],
+        "top_leaders": (summary.get("top_leaders") or [])[:12],
+        "top_terms": (summary.get("top_terms") or [])[:30],
+        "daily": daily_enriched,
+        "ai_brief": ai_brief,
+    }
+
+
+
+# ============================================================================
+# ENTERPRISE POLITICAL INTELLIGENCE OS ROUTER & MODULAR FRONTEND ASSET
+# ============================================================================
+_OS_UI_CACHE: Dict[str, Any] = {"mtime": 0.0, "raw": b"", "gz": b"", "etag": ""}
+
+
+@app.get("/intel_os_ui.js")
+async def serve_intel_os_ui(request: Request):
+    p = Path(__file__).parent / "intel_os_ui.js"
+    if not p.exists():
+        raise HTTPException(404, "intel_os_ui.js not found")
+    mt = p.stat().st_mtime
+    if not _OS_UI_CACHE["raw"] or _OS_UI_CACHE["mtime"] != mt:
+        raw = p.read_bytes()
+        import gzip as _gz
+        _OS_UI_CACHE.update({
+            "mtime": mt,
+            "raw": raw,
+            "gz": _gz.compress(raw, compresslevel=6),
+            "etag": '"' + hashlib.md5(raw).hexdigest()[:16] + '"',
+        })
+    inm = (request.headers.get("if-none-match") or "").strip()
+    if inm and inm == _OS_UI_CACHE["etag"]:
+        return Response(status_code=304, headers={"ETag": _OS_UI_CACHE["etag"], "Cache-Control": "no-cache"})
+    ae = (request.headers.get("accept-encoding") or "").lower()
+    if "gzip" in ae and _OS_UI_CACHE["gz"]:
+        return Response(
+            content=_OS_UI_CACHE["gz"],
+            media_type="application/javascript; charset=utf-8",
+            headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding", "ETag": _OS_UI_CACHE["etag"], "Cache-Control": "no-cache"},
+        )
+    return Response(
+        content=_OS_UI_CACHE["raw"],
+        media_type="application/javascript; charset=utf-8",
+        headers={"ETag": _OS_UI_CACHE["etag"], "Cache-Control": "no-cache"},
+    )
+
+
+app.include_router(
+    create_intel_os_router(
+        engine=INTEL_OS,
+        require_user=require_user,
+        require_admin=require_admin,
+        consume_ai_quota=_consume_ai_quota_atomic,
+        refund_ai_quota=_refund_ai_quota_atomic,
+        record_audit=record_user_event,
+        get_effective_hidden_tabs=_get_effective_hidden_tabs,
+    )
+)
