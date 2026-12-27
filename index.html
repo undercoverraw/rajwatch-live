@@ -1071,7 +1071,7 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <h2 class="text-xs font-extrabold text-orange-300 uppercase tracking-wide">🔥 Internet Leader Buzz (All Sources)</h2>
-              <p class="text-[10px] text-slate-400">Most discussed leaders across X and News regardless of active filters</p>
+              <p class="text-[10px] text-slate-400">Click any leader's Pos / Neg / Neu bar to filter ONLY those matching posts</p>
             </div>
             <div class="flex items-center gap-1 shrink-0">
               <button onclick="setSource('LEADERS')" class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-400/40 text-[10px] font-bold">Full →</button>
@@ -2220,6 +2220,44 @@ const $ = id => document.getElementById(id);
     ["chittorgarh", "चित्तौड़गढ़"], ["banswara", "बांसवाड़ा"], ["dungarpur", "डूंगरपुर"],
     ["rajsamand", "राजसमंद"], ["pratapgarh", "प्रतापगढ़"], ["salumbar", "सलूंबर"],
     ["kotputli", "कोटपूतली"], ["behror", "बहरोड़"], ["khairthal", "खैरथल"], ["didwana", "डीडवाना"],
+    ["minister", "mantri", "मंत्री"], ["chief minister", "cm", "मुख्यमंत्री", "सीएम"],
+    ["mla", "vidhayak", "विधायक"], ["mp", "sansad", "सांसद"],
+    ["cabinet", "मंत्रिमंडल", "कैबिनेट"], ["governor", "rajyapal", "राज्यपाल"],
+    ["opposition", "vipaksh", "विपक्ष"], ["leader", "neta", "नेता"],
+    ["election", "chunav", "चुनाव"], ["vote", "voting", "वोट", "मतदान"],
+    ["rally", "रैली", "जनसभा"], ["meeting", "baithak", "बैठक"],
+    ["scheme", "yojana", "योजना"], ["laado", "लाडो", "लाडो प्रोत्साहन"],
+    ["lakhpati didi", "लखपति दीदी"], ["rising rajasthan", "राइजिंग राजस्थान"],
+    ["chiranjeevi", "चिरंजीवी"], ["ayushman", "आयुष्मान"], ["pension", "पेंशन"],
+    ["ration", "राशन"], ["subsidy", "सब्सिडी"], ["loan", "karz", "कर्ज"],
+    ["school", "स्कूल", "विद्यालय"], ["college", "कॉलेज"], ["university", "विश्वविद्यालय"],
+    ["teacher", "shikshak", "शिक्षक"], ["student", "chhatra", "छात्र", "विद्यार्थी"],
+    ["exam", "pariksha", "परीक्षा"], ["bharti", "recruitment", "vacancy", "भर्ती"],
+    ["job", "jobs", "naukri", "rozgar", "नौकरी", "रोजगार"], ["result", "रिजल्ट", "परिणाम"],
+    ["hospital", "aspatal", "अस्पताल"], ["doctor", "डॉक्टर"], ["health", "स्वास्थ्य"],
+    ["corruption", "bhrashtachar", "भ्रष्टाचार"], ["scam", "ghotala", "घोटाला"],
+    ["bribe", "rishwat", "रिश्वत"], ["acb", "एसीबी"], ["ed", "ईडी"], ["sog", "एसओजी"],
+    ["protest", "virodh", "dharna", "प्रदर्शन", "धरना", "विरोध"], ["strike", "hadtal", "हड़ताल"],
+    ["crime", "apradh", "अपराध"], ["murder", "hatya", "हत्या"], ["theft", "chori", "चोरी"],
+    ["arrest", "giraftar", "गिरफ्तार", "गिरफ्तारी"], ["accident", "hadsa", "हादसा"],
+    ["collector", "कलेक्टर"], ["sarpanch", "सरपंच"], ["panchayat", "पंचायत"],
+    ["transfer", "tabadla", "तबादला", "तबादले"], ["suspension", "suspend", "निलंबित"],
+    ["court", "adalat", "कोर्ट", "अदालत"], ["high court", "हाईकोर्ट"], ["supreme court", "सुप्रीम कोर्ट"],
+    ["rain", "barish", "बारिश"], ["flood", "baadh", "बाढ़"], ["weather", "mausam", "मौसम"],
+    ["heat", "garmi", "गर्मी"], ["cold", "sardi", "सर्दी"],
+    ["train", "railway", "ट्रेन", "रेलवे"], ["bus", "बस"], ["metro", "मेट्रो"],
+    ["airport", "एयरपोर्ट"], ["highway", "हाईवे"], ["bridge", "pul", "पुल"],
+    ["dam", "bandh", "बांध"], ["canal", "nahar", "नहर"], ["river", "nadi", "नदी"],
+    ["solar", "सोलर"], ["power cut", "बिजली कटौती"], ["water crisis", "पानी संकट"],
+    ["crop", "fasal", "फसल"], ["mandi", "मंडी"], ["msp", "एमएसपी"], ["agriculture", "कृषि"],
+    ["youth", "yuva", "युवा"], ["women", "mahila", "महिला"], ["temple", "mandir", "मंदिर"],
+    ["petrol", "पेट्रोल"], ["diesel", "डीजल"], ["gas", "cylinder", "गैस", "सिलेंडर"],
+    ["inflation", "mehangai", "महंगाई"], ["unemployment", "berozgari", "बेरोजगारी"],
+    ["salary", "vetan", "वेतन"], ["bonus", "बोनस"], ["development", "vikas", "विकास"],
+    ["land", "zameen", "जमीन"], ["encroachment", "atikraman", "अतिक्रमण"], ["bulldozer", "बुलडोजर"],
+    ["mining", "khanan", "खनन"], ["mafia", "माफिया"], ["cyber", "साइबर"], ["fraud", "thagi", "ठगी"],
+    ["inauguration", "udghatan", "उद्घाटन", "लोकार्पण", "शिलान्यास"],
+    ["tourism", "paryatan", "पर्यटन"], ["industry", "udyog", "उद्योग"], ["investment", "nivesh", "निवेश"],
   ];
   function normCompact(s) { return String(s || "").toLowerCase().replace(/[\s\-_.,#@/\\|'"`]+/g, ""); }
   function phoneticKey(s) {
@@ -2254,6 +2292,47 @@ const $ = id => document.getElementById(id);
       if (pk.length >= 3) grp = PHONETIC_ALIAS_MAP.get(pk);
     }
     if (grp) grp.forEach(g => out.add(g));
+    // Lightweight Roman -> Devanagari fallback so ANY English word/name also matches Hindi posts!
+    if (!grp && !/[ऀ-ॿ]/.test(q) && q.length >= 3) {
+      const _r2h = (w) => {
+        w = String(w || "").toLowerCase().replace(/[^a-z]/g, "");
+        if (w.length < 3 || w.length > 22) return "";
+        const cons = { kh:"ख", gh:"घ", ch:"च", jh:"झ", th:"थ", dh:"ध", ph:"फ", bh:"भ", sh:"श", ng:"ंग", gy:"ज्ञ", tr:"त्र", k:"क", g:"ग", c:"क", j:"ज", t:"ट", d:"द", n:"न", p:"प", f:"फ", b:"ब", m:"म", y:"य", r:"र", l:"ल", v:"व", w:"व", s:"स", h:"ह", z:"ज", q:"क", x:"क्स" };
+        const matra = { aa:"ा", ee:"ी", oo:"ू", ai:"ै", au:"ौ", a:"", i:"ि", u:"ु", e:"े", o:"ो" };
+        const initV = { aa:"आ", ee:"ई", oo:"ऊ", ai:"ऐ", au:"औ", a:"अ", i:"इ", u:"उ", e:"ए", o:"ओ" };
+        let res = "", i = 0;
+        while (i < w.length) {
+          if (i === 0) {
+            if (initV[w.slice(0, 2)]) { res += initV[w.slice(0, 2)]; i += 2; continue; }
+            if (initV[w[0]]) { res += initV[w[0]]; i += 1; continue; }
+          }
+          let chHit = null;
+          if (i + 2 <= w.length && cons[w.slice(i, i + 2)]) { chHit = cons[w.slice(i, i + 2)]; i += 2; }
+          else if (cons[w[i]]) { chHit = cons[w[i]]; i += 1; }
+          if (chHit) {
+            res += chHit;
+            if (i + 2 <= w.length && matra[w.slice(i, i + 2)] !== undefined) { res += matra[w.slice(i, i + 2)]; i += 2; }
+            else if (i < w.length && matra[w[i]] !== undefined) { res += matra[w[i]]; i += 1; }
+            else if (i < w.length && cons[w[i]] && i + 1 < w.length) { res += "्"; }
+          } else {
+            if (i + 2 <= w.length && matra[w.slice(i, i + 2)] !== undefined) { res += matra[w.slice(i, i + 2)]; i += 2; }
+            else if (matra[w[i]] !== undefined) { res += matra[w[i]]; i += 1; }
+            else { i += 1; }
+          }
+        }
+        return res.length >= 2 ? res : "";
+      };
+      const parts = q.split(/\s+/).filter(Boolean);
+      const hiParts = parts.map(p => {
+        const pg = ALIAS_MAP.get(normCompact(p));
+        const hiAlias = pg && pg.find(x => /[ऀ-ॿ]/.test(x));
+        return hiAlias || _r2h(p);
+      }).filter(Boolean);
+      if (hiParts.length === parts.length && hiParts.length > 0) {
+        out.add(hiParts.join(" "));
+        if (hiParts.length > 1) out.add(hiParts.join(""));
+      }
+    }
     return Array.from(out);
   }
   function matchesText(it, rawQ) {
@@ -3990,6 +4069,13 @@ Note: Sign in directly using your Login ID and Password.`;
       b.className = "src-btn px-2.5 py-1.5 rounded-lg font-semibold " + (b.dataset.src === src ? "bg-sky-600 text-white shadow" : b.dataset.off) + hidCls;
     });
     feedSig = ""; renderFeed();
+    // If Papers / Web News / YouTube tab has very few loaded items on All 7 Divisions, pull fresh source-prioritized Page 1 immediately!
+    if ((src === "NEWSPAPER" || src === "NEWS" || src === "YOUTUBE") && currentUser) {
+      const cntNow = allItems.filter(it => it.source === src && !isUserHidden(it.id)).length;
+      if (cntNow < 6) {
+        fetchFeed(false, false, null, false, src);
+      }
+    }
   }
   window.setSource = setSource;
   function setAccSource(src) {
@@ -4747,6 +4833,7 @@ Password: ${aObj.password}`;
       lastHourlySig = hSig;
     }
     const topBuzz = (data.leaders || []).filter(l => (l.total_buzz || l.x_total) > 0).slice(0, 7);
+    window._leaderBuzzList = topBuzz;
     const bSig = JSON.stringify(topBuzz.map(l => [l.id, l.total_positive, l.total_negative, l.total_neutral]));
     if (!leaderBuzzChartObj) {
       leaderBuzzChartObj = new Chart($("leaderBuzzChart").getContext("2d"), {
@@ -4761,16 +4848,30 @@ Password: ${aObj.password}`;
         },
         options: {
           indexAxis: "y", animation: false, responsive: true, maintainAspectRatio: false, resizeDelay: 250,
+          onHover: (ev, els) => { if (ev && ev.native && ev.native.target) ev.native.target.style.cursor = els.length ? "pointer" : "default"; },
           plugins: { legend: { labels: { color: "#cbd5e1", font: { size: 9 }, boxWidth: 8 } } },
           scales: {
             x: { stacked: true, beginAtZero: true, ticks: { color: "#94a3b8", font: { size: 9 }, precision: 0 }, grid: { color: "rgba(51,65,85,0.22)" } },
             y: { stacked: true, ticks: { color: "#e2e8f0", font: { size: 10, weight: "600" } }, grid: { display: false } }
           },
           onClick: (_, els) => {
-            if (els.length && topBuzz[els[0].index]) {
-              leaderChartFocusId = topBuzz[els[0].index].id;
-              setSource("LEADERS");
-            }
+            const curList = window._leaderBuzzList || [];
+            if (!els || !els.length || !curList[els[0].index]) return;
+            const clickedLdr = curList[els[0].index];
+            const sentArr = ["positive", "negative", "neutral"];
+            const clickedSent = sentArr[els[0].datasetIndex] || null;
+            leaderChartFocusId = clickedLdr.id;
+            selectedLeaderId = clickedLdr.id;
+            selectedHandle = null;
+            selectedAccount = null;
+            sentFilter = clickedSent;
+            syncSentButtons();
+            renderRadars();
+            setSource("ALL");
+            queueEvent("LEADER_VIEW", `${clickedLdr.name} (${clickedSent || "ALL"})`);
+            showToast(`Showing ONLY ${clickedLdr.name} — ${(clickedSent || "ALL").toUpperCase()} posts`, "sky");
+            const fp = $("feedPane");
+            if (fp) fp.scrollTo({ top: 0, behavior: "smooth" });
           }
         }
       });
@@ -6178,9 +6279,9 @@ Password: ${aObj.password}`;
     txt.textContent = (isPaused ? "Paused (last sync: " : "Last sync: ") + (age < 90 ? age + "s" : Math.floor(age / 60) + "m") + (isPaused ? " ago)" : " ago");
     txt.className = stale ? "text-red-400 font-semibold" : (isPaused ? "text-amber-300 font-semibold" : "");
   }
-  async function fetchFeed(force = false, liveFilter = false, customKwList = null) {
+  async function fetchFeed(force = false, liveFilter = false, customKwList = null, liveDiv = false, sourceTab = "") {
     if (!currentUser) return;
-    if (inFlight && !force) return;
+    if (inFlight && !force && !liveDiv && !sourceTab) return;
     if (activeCtrl) { try { activeCtrl.abort(); } catch (e) {} }
     activeCtrl = new AbortController();
     const myCtrl = activeCtrl;
@@ -6197,7 +6298,10 @@ Password: ${aObj.password}`;
       const dateParam = selectedDate ? "&date=" + encodeURIComponent(selectedDate) : "";
       const divParam = reqDiv ? "&division=" + encodeURIComponent(reqDiv) : "";
       const lfParam = liveFilter ? "&live_filter=true" : "";
-      const data = await api(`/api/feed?keywords=${encodeURIComponent(reqKws.join(","))}&force=${force}${lfParam}${dateParam}${divParam}&page=1&page_size=${feedPageSize}`, { signal: myCtrl.signal });
+      const ldParam = (liveDiv && reqDiv) ? "&live_div=true" : "";
+      const effSrcTab = sourceTab || ((currentSource === "NEWSPAPER" || currentSource === "NEWS" || currentSource === "YOUTUBE") ? currentSource : "");
+      const stParam = effSrcTab ? "&source_tab=" + encodeURIComponent(effSrcTab) : "";
+      const data = await api(`/api/feed?keywords=${encodeURIComponent(reqKws.join(","))}&force=${force}${lfParam}${ldParam}${stParam}${dateParam}${divParam}&page=1&page_size=${feedPageSize}`, { signal: myCtrl.signal });
       if (myCtrl !== activeCtrl || reqDiv !== selectedDivision) return;
       latestPayload = data; lastOkTs = Date.now(); lastServerTime = data.server_time || (Date.now() / 1000);
       missedX = 0; missedMedia = 0; failCount = 0;
@@ -6400,12 +6504,12 @@ Password: ${aObj.password}`;
     if (cachedDiv) {
       latestPayload = cachedDiv;
       applyPayload(cachedDiv);
-      showToast(isDiv ? `⚡ Loaded ${selectedDivision} Division cache — syncing latest in background...` : "⚡ Switched to All Rajasthan (syncing latest)...", "sky");
+      showToast(isDiv ? `⚡ ${selectedDivision} Division selected — scraping latest internet news & papers live...` : "⚡ Switched to All Rajasthan (7 Divisions)...", "sky");
     } else {
-      showToast(isDiv ? `⚡ Loading ${selectedDivision} Division cache (fresh search runs in background)...` : "Switched back to All Rajasthan view.", "sky");
+      showToast(isDiv ? `⚡ Scraping latest internet news & papers for ${selectedDivision} Division...` : "Switched back to All Rajasthan (7 Divisions).", "sky");
     }
     syncDivisionDateUI();
-    fetchFeed(false, false);
+    fetchFeed(false, false, null, isDiv);
     if ($("rpPaneDigest") && !$("rpPaneDigest").classList.contains("hidden")) loadDailyDigest(false);
     if ($("rpPaneHeatmap") && !$("rpPaneHeatmap").classList.contains("hidden")) loadSocialHeatmap(false, false);
   }
@@ -6544,8 +6648,9 @@ Password: ${aObj.password}`;
   function loadUserHiddenMap() {
     try {
       const raw = JSON.parse(localStorage.getItem(_userHiddenStorageKey()) || "{}");
-      userHiddenMap = (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
-    } catch (e) { userHiddenMap = {}; }
+      const parsed = (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
+      userHiddenMap = Object.assign({}, parsed, userHiddenMap || {});
+    } catch (e) {}
   }
   function saveUserHiddenMap() {
     try { localStorage.setItem(_userHiddenStorageKey(), JSON.stringify(userHiddenMap)); } catch (e) {}
@@ -6570,8 +6675,8 @@ Password: ${aObj.password}`;
     userHiddenMap[itemId] = {
       id: itemId,
       source: (found && found.source) || fallbackMeta.source || "POST",
-      author: (found && found.author) || fallbackMeta.author || "",
-      text: ((found && found.text) || fallbackMeta.text || itemId).slice(0, 150),
+      author: ((found && found.author) || fallbackMeta.author || "").slice(0, 50),
+      text: ((found && found.text) || fallbackMeta.text || itemId).slice(0, 95),
       hiddenAt: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })
     };
     saveUserHiddenMap();
@@ -6666,6 +6771,8 @@ Password: ${aObj.password}`;
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ item_id: itemId, reason: "Admin globally hid post" })
       });
+      userHiddenMap[itemId] = { id: itemId, source: "GLOBAL", author: "Admin Hidden", text: itemId, hiddenAt: "Global" };
+      saveUserHiddenMap();
       allItems = allItems.filter(x => x.id !== itemId);
       divClientCache = {};
       feedSig = "";
@@ -6680,6 +6787,11 @@ Password: ${aObj.password}`;
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ item_id: itemId })
       });
+      if (itemId === "__ALL__") {
+        Object.keys(userHiddenMap).forEach(k => { if (userHiddenMap[k] && userHiddenMap[k].hiddenAt === "Global") delete userHiddenMap[k]; });
+      } else { delete userHiddenMap[itemId]; }
+      saveUserHiddenMap();
+      updateHiddenBtnUI();
       divClientCache = {};
       await loadAdminGlobalHiddenList();
       fetchFeed(false, false);
@@ -8684,6 +8796,8 @@ Password: ${aObj.password}`;
     ["YOUTUBE","YouTube"], ["LIVE_TV","LIVE TV"], ["INTEL_DRAWER","TG · FB Pages · Transcripts"]
   ];
   let _hiddenTabs = [];
+  let _admGlobalHiddenTabs = [];
+  let _admVisDirty = false;
   let _tokVis = localStorage.getItem("ciuwatch_token") || "";
   let _isAdmVis = false;
   let _roleKnown = false;
@@ -8702,8 +8816,14 @@ Password: ${aObj.password}`;
       _roleKnown = true;
       window._isTabVisReady = true;
     }
-    if (payload && Array.isArray(payload.hidden_tabs)) {
-      _hiddenTabs = payload.hidden_tabs;
+    if (payload) {
+      if (_isAdmVis) {
+        if (!_admVisDirty && Array.isArray(payload.global_hidden_tabs)) {
+          _admGlobalHiddenTabs = payload.global_hidden_tabs.slice();
+        }
+      } else if (Array.isArray(payload.hidden_tabs)) {
+        _hiddenTabs = payload.hidden_tabs.slice();
+      }
     }
     if (_roleKnown) {
       _applyTabVis();
@@ -8768,10 +8888,14 @@ Password: ${aObj.password}`;
     wrap.className = "mt-3 p-3 rounded-xl bg-slate-950/90 border border-sky-500/40 space-y-2 text-xs";
     wrap.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <div class="font-extrabold text-sky-300 uppercase text-[11px]">🎛 Top Tabs &amp; Filter Visibility Control (Hide / Unhide for Users)</div>
-        <div class="text-[10px] text-slate-400">Toggle any tab or Top Filters Bar OFF to permanently hide it from non-admin users (stays hidden even when they click other tabs). Admins always see all tabs.</div>
+        <div class="font-extrabold text-sky-300 uppercase text-[11px]">🎛 Top Tabs &amp; Filter Visibility Control <span id="admTabVisCount" class="ml-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-200 text-[10px]">0 Hidden</span></div>
+        <div class="text-[10px] text-slate-400">Toggle as many tabs/bars OFF as you want — selections stay locked while you edit and never reset on auto-refresh. Click Save Visibility when ready.</div>
       </div>
-      <button type="button" onclick="window._saveAdminTabVis()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]">💾 Save Visibility</button>
+      <div class="flex items-center gap-1.5">
+        <button type="button" onclick="window._setAllVisTabs(true)" class="px-2 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900/70 border border-rose-500/50 text-rose-200 font-bold text-[10px]">Hide All</button>
+        <button type="button" onclick="window._setAllVisTabs(false)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-[10px]">Show All</button>
+        <button type="button" onclick="window._saveAdminTabVis()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]">💾 Save Visibility</button>
+      </div>
     </div>
     <div id="admTabVisGrid" class="flex flex-wrap gap-1.5 pt-1"></div>`;
     host.parentElement.insertBefore(wrap, host);
@@ -8781,7 +8905,9 @@ Password: ${aObj.password}`;
   function _paintVisChips() {
     const g = document.getElementById("admTabVisGrid");
     if (!g) return;
-    const hs = new Set(_hiddenTabs.map(x => String(x).toUpperCase()));
+    const hs = new Set(_admGlobalHiddenTabs.map(x => String(x).toUpperCase()));
+    const cntBadge = document.getElementById("admTabVisCount");
+    if (cntBadge) cntBadge.textContent = `${hs.size} Hidden${_admVisDirty ? " (Unsaved)" : ""}`;
     g.innerHTML = _ALL_TABS.map(([k, lbl]) => {
       const off = hs.has(k);
       return `<button type="button" data-tab="${String(k).replace(/[^A-Z0-9_]/g,'')}" onclick="window._toggleVisTab(this.getAttribute('data-tab'))" class="px-2.5 py-1 rounded-lg border text-[11px] font-bold transition ${off ? 'bg-red-950/60 border-red-500/60 text-red-300 line-through' : 'bg-emerald-950/50 border-emerald-500/50 text-emerald-200'}">${off ? 'OFF' : 'ON'} · ${lbl}</button>`;
@@ -8790,9 +8916,16 @@ Password: ${aObj.password}`;
 
   window._toggleVisTab = function(k) {
     const ku = String(k || "").toUpperCase();
-    const idx = _hiddenTabs.findIndex(x => String(x).toUpperCase() === ku);
-    if (idx >= 0) _hiddenTabs.splice(idx, 1);
-    else _hiddenTabs.push(ku);
+    const idx = _admGlobalHiddenTabs.findIndex(x => String(x).toUpperCase() === ku);
+    if (idx >= 0) _admGlobalHiddenTabs.splice(idx, 1);
+    else _admGlobalHiddenTabs.push(ku);
+    _admVisDirty = true;
+    _paintVisChips();
+  };
+
+  window._setAllVisTabs = function(hideAll) {
+    _admGlobalHiddenTabs = hideAll ? _ALL_TABS.map(([k]) => String(k).toUpperCase()) : [];
+    _admVisDirty = true;
     _paintVisChips();
   };
 
@@ -8803,13 +8936,14 @@ Password: ${aObj.password}`;
       const r = await _of("/api/admin/ui-visibility", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-session-token": _tokVis },
-        body: JSON.stringify({ hidden_tabs: _hiddenTabs })
+        body: JSON.stringify({ hidden_tabs: _admGlobalHiddenTabs })
       });
       if (!r.ok) { alert("Unable to save tab visibility."); return; }
       const d = await r.json();
-      _hiddenTabs = Array.isArray(d.hidden_tabs) ? d.hidden_tabs : [];
+      _admGlobalHiddenTabs = Array.isArray(d.hidden_tabs) ? d.hidden_tabs.slice() : [];
+      _admVisDirty = false;
       _paintVisChips();
-      alert("Saved! Non-admin users will now see only the enabled tabs & filters.");
+      alert(`Saved! ${_admGlobalHiddenTabs.length} tab(s)/feature(s) are now hidden for non-admin users.`);
     } catch (e) { alert("Error: " + e.message); }
   };
 
@@ -8823,9 +8957,26 @@ Password: ${aObj.password}`;
         _isAdmVis = Boolean(md && md.user && md.user.is_admin);
         _roleKnown = true;
         window._isTabVisReady = true;
-        _hiddenTabs = Array.isArray(md.hidden_tabs) ? md.hidden_tabs : [];
+        if (_isAdmVis) {
+          if (!_admVisDirty) {
+            if (Array.isArray(md.global_hidden_tabs)) {
+              _admGlobalHiddenTabs = md.global_hidden_tabs.slice();
+            } else {
+              try {
+                const uc = await _of("/api/ui-config", { headers: { "x-session-token": _tokVis } });
+                if (uc.ok) {
+                  const ud = await uc.json();
+                  if (!_admVisDirty && Array.isArray(ud.global_hidden_tabs)) _admGlobalHiddenTabs = ud.global_hidden_tabs.slice();
+                }
+              } catch (_) {}
+            }
+          }
+        } else {
+          _hiddenTabs = Array.isArray(md.hidden_tabs) ? md.hidden_tabs.slice() : [];
+        }
         _applyTabVis();
         _renderAdmVisBox();
+        if (_isAdmVis) _paintVisChips();
       }
     } catch (_) {}
   }
@@ -8855,12 +9006,14 @@ Password: ${aObj.password}`;
               _roleKnown = true;
               window._isTabVisReady = true;
             }
-            if (Array.isArray(d.hidden_tabs)) {
-              _hiddenTabs = d.hidden_tabs;
-              if (_roleKnown) {
-                _applyTabVis();
-                _renderAdmVisBox();
+            if (_isAdmVis) {
+              if (!_admVisDirty && Array.isArray(d.global_hidden_tabs)) {
+                _admGlobalHiddenTabs = d.global_hidden_tabs.slice();
+                if (_roleKnown) { _renderAdmVisBox(); _paintVisChips(); }
               }
+            } else if (Array.isArray(d.hidden_tabs)) {
+              _hiddenTabs = d.hidden_tabs.slice();
+              if (_roleKnown) _applyTabVis();
             }
           }).catch(() => {});
         }).catch(() => {});

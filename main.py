@@ -301,6 +301,44 @@ KEYWORD_ALIAS_GROUPS: List[List[str]] = [
     ["balotra", "बालोतरा"], ["phalodi", "फलोदी"], ["beawar", "ब्यावर"],
     ["chittorgarh", "चित्तौड़गढ़"], ["banswara", "बांसवाड़ा"], ["dungarpur", "डूंगरपुर"],
     ["rajsamand", "राजसमंद"], ["pratapgarh", "प्रतापगढ़"], ["salumbar", "सलूंबर"],
+    ["minister", "mantri", "मंत्री"], ["chief minister", "cm", "मुख्यमंत्री", "सीएम"],
+    ["mla", "vidhayak", "विधायक"], ["mp", "sansad", "सांसद"],
+    ["cabinet", "मंत्रिमंडल", "कैबिनेट"], ["governor", "rajyapal", "राज्यपाल"],
+    ["opposition", "vipaksh", "विपक्ष"], ["leader", "neta", "नेता"],
+    ["election", "chunav", "चुनाव"], ["vote", "voting", "वोट", "मतदान"],
+    ["rally", "रैली", "जनसभा"], ["meeting", "baithak", "बैठक"],
+    ["scheme", "yojana", "योजना"], ["laado", "लाडो", "लाडो प्रोत्साहन"],
+    ["lakhpati didi", "लखपति दीदी"], ["rising rajasthan", "राइजिंग राजस्थान"],
+    ["chiranjeevi", "चिरंजीवी"], ["ayushman", "आयुष्मान"], ["pension", "पेंशन"],
+    ["ration", "राशन"], ["subsidy", "सब्सिडी"], ["loan", "karz", "कर्ज"],
+    ["school", "स्कूल", "विद्यालय"], ["college", "कॉलेज"], ["university", "विश्वविद्यालय"],
+    ["teacher", "shikshak", "शिक्षक"], ["student", "chhatra", "छात्र", "विद्यार्थी"],
+    ["exam", "pariksha", "परीक्षा"], ["bharti", "recruitment", "vacancy", "भर्ती"],
+    ["job", "jobs", "naukri", "rozgar", "नौकरी", "रोजगार"], ["result", "रिजल्ट", "परिणाम"],
+    ["hospital", "aspatal", "अस्पताल"], ["doctor", "डॉक्टर"], ["health", "स्वास्थ्य"],
+    ["corruption", "bhrashtachar", "भ्रष्टाचार"], ["scam", "ghotala", "घोटाला"],
+    ["bribe", "rishwat", "रिश्वत"], ["acb", "एसीबी"], ["ed", "ईडी"], ["sog", "एसओजी"],
+    ["protest", "virodh", "dharna", "प्रदर्शन", "धरना", "विरोध"], ["strike", "hadtal", "हड़ताल"],
+    ["crime", "apradh", "अपराध"], ["murder", "hatya", "हत्या"], ["theft", "chori", "चोरी"],
+    ["arrest", "giraftar", "गिरफ्तार", "गिरफ्तारी"], ["accident", "hadsa", "हादसा"],
+    ["collector", "कलेक्टर"], ["sarpanch", "सरपंच"], ["panchayat", "पंचायत"],
+    ["transfer", "tabadla", "तबादला", "तबादले"], ["suspension", "suspend", "निलंबित"],
+    ["court", "adalat", "कोर्ट", "अदालत"], ["high court", "हाईकोर्ट"], ["supreme court", "सुप्रीम कोर्ट"],
+    ["rain", "barish", "बारिश"], ["flood", "baadh", "बाढ़"], ["weather", "mausam", "मौसम"],
+    ["heat", "garmi", "गर्मी"], ["cold", "sardi", "सर्दी"],
+    ["train", "railway", "ट्रेन", "रेलवे"], ["bus", "बस"], ["metro", "मेट्रो"],
+    ["airport", "एयरपोर्ट"], ["highway", "हाईवे"], ["bridge", "pul", "पुल"],
+    ["dam", "bandh", "बांध"], ["canal", "nahar", "नहर"], ["river", "nadi", "नदी"],
+    ["solar", "सोलर"], ["power cut", "बिजली कटौती"], ["water crisis", "पानी संकट"],
+    ["crop", "fasal", "फसल"], ["mandi", "मंडी"], ["msp", "एमएसपी"], ["agriculture", "कृषि"],
+    ["youth", "yuva", "युवा"], ["women", "mahila", "महिला"], ["temple", "mandir", "मंदिर"],
+    ["petrol", "पेट्रोल"], ["diesel", "डीजल"], ["gas", "cylinder", "गैस", "सिलेंडर"],
+    ["inflation", "mehangai", "महंगाई"], ["unemployment", "berozgari", "बेरोजगारी"],
+    ["salary", "vetan", "वेतन"], ["bonus", "बोनस"], ["development", "vikas", "विकास"],
+    ["land", "zameen", "जमीन"], ["encroachment", "atikraman", "अतिक्रमण"], ["bulldozer", "बुलडोजर"],
+    ["mining", "khanan", "खनन"], ["mafia", "माफिया"], ["cyber", "साइबर"], ["fraud", "thagi", "ठगी"],
+    ["inauguration", "udghatan", "उद्घाटन", "लोकार्पण", "शिलान्यास"],
+    ["tourism", "paryatan", "पर्यटन"], ["industry", "udyog", "उद्योग"], ["investment", "nivesh", "निवेश"],
 ]
 
 import difflib as _difflib
@@ -516,10 +554,16 @@ def expand_keyword_variants(term: str, include_bilingual: bool = True, max_varia
         has_dev = bool(DEVANAGARI.search(raw))
         same_script = [g for g in grp if bool(DEVANAGARI.search(g)) == has_dev]
         other_script = [g for g in grp if bool(DEVANAGARI.search(g)) != has_dev]
-        for g in same_script:
-            _add(g)
-        if include_bilingual:
-            for g in other_script:
+        if include_bilingual and other_script:
+            # Interleave opposite-script (Hindi<->English) FIRST so max_variants=2/3 ALWAYS includes both scripts!
+            _add(other_script[0])
+            for i_g in range(max(len(same_script), len(other_script))):
+                if i_g < len(same_script):
+                    _add(same_script[i_g])
+                if i_g + 1 < len(other_script):
+                    _add(other_script[i_g + 1])
+        else:
+            for g in same_script:
                 _add(g)
         return out[:max_variants]
 
@@ -2718,8 +2762,8 @@ async def save_state(force: bool = False, include_heavy: bool = False, force_day
                     "overrides": ITEM_OVERRIDES, "feedback_log": FEEDBACK_LOG[-60:], "manual": slim_manual,
                     "custom_divisions": CUSTOM_DIVISIONS_DB,
                     "division_leaders": DIVISION_LEADERS_DB,
-                    "hidden_item_ids": list(HIDDEN_ITEM_IDS)[-300:],
-                    "hidden_item_meta": {k: HIDDEN_ITEM_META[k] for k in list(HIDDEN_ITEM_IDS)[-300:] if k in HIDDEN_ITEM_META},
+                    "hidden_item_ids": list(HIDDEN_ITEM_IDS)[-5000:],
+                    "hidden_item_meta": {k: HIDDEN_ITEM_META[k] for k in list(HIDDEN_ITEM_IDS)[-5000:] if k in HIDDEN_ITEM_META},
                     **intel_upgrades_module.export_watchlists(),
                 })
                 _queue_set(META_KEY, _kv_pack(meta_raw), 1209600)
@@ -3595,6 +3639,7 @@ async def auth_me(user: Dict[str, Any] = Depends(require_user)):
             "clip_token": u_rec.get("clip_token", ""),
         },
         "hidden_tabs": _get_effective_hidden_tabs(user),
+        "global_hidden_tabs": list(AUTH_SETTINGS.get("hidden_tabs") or []) if user.get("is_admin") else [],
     }
     if user["is_admin"]:
         now = time.time()
@@ -4917,7 +4962,7 @@ def parse_tweets(tweets, kw: List[str], allow_foreign: bool = False) -> List[Dic
     return out
 
 
-async def x_search_query(q: str, kw: List[str], count: int, force: bool = False, extra_pages: int = 0):
+async def x_search_query(q: str, kw: List[str], count: int, force: bool = False, extra_pages: int = 0, allow_foreign: bool = False):
     global cookie_turn
     if is_x_search_paused():
         raise RuntimeError("X search is paused by Super Admin")
@@ -4959,7 +5004,7 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
                 client.set_cookies({"auth_token": item["auth_token"], "ct0": item["ct0"]})
                 X_CLIENTS[idx] = client
             res = await asyncio.wait_for(client.search_tweet(q, "Latest", count=count), timeout=12)
-            items = parse_tweets(res, kw)
+            items = parse_tweets(res, kw, allow_foreign=allow_foreign)
             cur = res
             for _ in range(extra_pages):
                 if not cur or not hasattr(cur, "next"):
@@ -4967,7 +5012,7 @@ async def x_search_query(q: str, kw: List[str], count: int, force: bool = False,
                 try:
                     await _pace_x_call()
                     nxt = await asyncio.wait_for(cur.next(), timeout=15)
-                    more = parse_tweets(nxt, kw)
+                    more = parse_tweets(nxt, kw, allow_foreign=allow_foreign)
                     if not more:
                         break
                     items.extend(more)
@@ -5739,13 +5784,23 @@ async def get_news(kw: List[str], lang: str, date_window: Optional[Tuple[str, st
     expanded: List[str] = []
     seen_gn: Set[str] = set()
     for k in top:
-        for v in expand_keyword_variants(k, include_bilingual=(lang == "hi"), max_variants=1):
+        vars_k = expand_keyword_variants(k, include_bilingual=True, max_variants=4)
+        if lang == "hi":
+            # Put Devanagari Hindi variants FIRST for Hindi news search, plus English fallback
+            hi_v = [v for v in vars_k if DEVANAGARI.search(v)]
+            en_v = [v for v in vars_k if not DEVANAGARI.search(v)]
+            ordered_v = (hi_v[:2] + en_v[:1]) if hi_v else vars_k[:2]
+        else:
+            en_v = [v for v in vars_k if not DEVANAGARI.search(v)]
+            hi_v = [v for v in vars_k if DEVANAGARI.search(v)]
+            ordered_v = (en_v[:2] + hi_v[:1]) if en_v else vars_k[:2]
+        for v in ordered_v:
             vl = v.lower()
             if vl not in seen_gn:
                 seen_gn.add(vl)
                 expanded.append(_fmt_x_term(v))
     geo_suf = "राजस्थान" if lang == "hi" else "Rajasthan"
-    kw_part = "(" + " OR ".join(expanded[:6]) + f") {geo_suf}"
+    kw_part = "(" + " OR ".join(expanded[:8]) + f") {geo_suf}"
     q = f"{kw_part} after:{date_window[0]} before:{date_window[1]}" if date_window else f"{kw_part} when:1d"
     key, name = f"gn:{lang}:{q}", f"Google News {lang.upper()}"
 
@@ -5847,7 +5902,25 @@ async def get_papers(force: bool):
         tasks: List[Awaitable[Any]] = [_one_default_paper(n, d, u) for n, d, u in DIRECT_PAPER_TARGETS]
         for n, u in parse_feed_env("PAPER_FEEDS"):
             tasks.append(_one_env_paper(n, u))
-        return [i for b in await asyncio.gather(*tasks) for i in b]
+        tasks.append(
+            asyncio.wait_for(
+                crawl_module.scrape_rajasthan_papers_via_crawler(
+                    _sem_get, _sem_post, force=force, build_item_fn=build_item, health_ok_fn=health_ok,
+                ),
+                timeout=9.0,
+            )
+        )
+        res_all = await asyncio.gather(*tasks, return_exceptions=True)
+        merged: List[Dict[str, Any]] = []
+        seen_pid: Set[str] = set()
+        for b in res_all:
+            if isinstance(b, list):
+                for it in b:
+                    if isinstance(it, dict) and it.get("id") and it["id"] not in seen_pid:
+                        seen_pid.add(it["id"])
+                        merged.append(it)
+        merged.sort(key=lambda x: float(x.get("ts", 0)), reverse=True)
+        return merged
 
     return await swr("papers", 420, factory, force=force, min_gap=45)
 
@@ -6249,7 +6322,18 @@ async def get_division_papers(div_key: str, date_window: Optional[Tuple[str, str
                 rows = await _fetch_gn_rss_items(q2, lang="hi", source="NEWSPAPER", author_override=pname, limit=20)
             return rows
 
-        results = await asyncio.gather(*(_one_paper(n, d) for n, d in paper_targets), return_exceptions=True)
+        paper_tasks: List[Awaitable[Any]] = [_one_paper(n, d) for n, d in paper_targets]
+        if not date_window:
+            paper_tasks.append(
+                asyncio.wait_for(
+                    crawl_module.scrape_rajasthan_papers_via_crawler(
+                        _sem_get, _sem_post, division=div_key, hi_terms=hi_terms, en_terms=en_terms,
+                        force=force, build_item_fn=build_item, health_ok_fn=health_ok,
+                    ),
+                    timeout=8.0,
+                )
+            )
+        results = await asyncio.gather(*paper_tasks, return_exceptions=True)
         items: List[Dict[str, Any]] = []
         for res in results:
             if isinstance(res, list):
@@ -6460,11 +6544,22 @@ async def _run_division_refresh_core(div_key: str, date_window: Optional[Tuple[s
         for l in div_leaders_cfg
         if normalize_x_handle(l.get("handle", ""))
     }
+    en_d_terms, hi_d_terms = division_district_aliases(div_key)
     div_tasks: List[Awaitable[Any]] = [
         asyncio.wait_for(get_division_web_news(div_key, date_window, force=force), timeout=10.0),
         asyncio.wait_for(get_division_papers(div_key, date_window, force=force), timeout=10.0),
         asyncio.wait_for(get_division_youtube(div_key, date_window, force=force), timeout=10.0),
     ]
+    if not is_arch:
+        div_tasks.append(
+            asyncio.wait_for(
+                crawl_module.scrape_division_live_internet_news(
+                    div_key, en_d_terms, hi_d_terms, _sem_get, _sem_post,
+                    force=force, build_item_fn=build_item, health_ok_fn=health_ok,
+                ),
+                timeout=8.5,
+            )
+        )
     if not is_arch:
         div_tasks.append(asyncio.wait_for(get_division_fb(div_key, force=force), timeout=10.0))
         if get_cookie_pool() and not is_x_search_paused():
@@ -7089,6 +7184,8 @@ def _slice_feed_response(base_payload: Dict[str, Any], full_items: List[Dict[str
             st_clean.pop("sheet_total_all", None)
             out["stats"] = st_clean
     out["hidden_tabs"] = [] if is_adm else _get_effective_hidden_tabs(user_email)
+    if is_adm:
+        out["global_hidden_tabs"] = list(AUTH_SETTINGS.get("hidden_tabs") or [])
     return out
 
 
@@ -7143,6 +7240,8 @@ async def api_feed(
     force: bool = Query(default=False),
     date: str = Query(default=""),
     division: str = Query(default=""),
+    live_div: bool = Query(default=False),
+    source_tab: str = Query(default=""),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=120, ge=20, le=500),
     user: Dict[str, Any] = Depends(require_user),
@@ -7159,9 +7258,10 @@ async def api_feed(
     is_adm = bool(user.get("is_admin"))
 
     # Fast Dashboard Cache (SHARED across ALL browsers/users — True SWR: instant <15ms serve + silent bg refresh!)
-    dash_key = f"{'arch' if is_archive else 'live'}:{active_date}:{div_key or 'ALL'}:{'|'.join(sorted(k.lower() for k in user_kws[:8]))}"
+    src_tab = (source_tab or "").strip().upper()
+    dash_key = f"{'arch' if is_archive else 'live'}:{active_date}:{div_key or 'ALL'}:{src_tab or 'ANY'}:{'|'.join(sorted(k.lower() for k in user_kws[:8]))}"
     dash_ttl = 180.0 if is_archive else float(DASHBOARD_CACHE_TTL)
-    if not force and not live_filter:
+    if not force and not live_filter and not (live_div and div_key):
         cached_ent = FEED_PAYLOAD_CACHE.get(dash_key)
         if cached_ent:
             is_fresh = (now_ts - cached_ent["ts"] < dash_ttl) and (cached_ent["ver"] == DATA_VERSION)
@@ -7257,12 +7357,32 @@ async def api_feed(
     else:
         # TURBO FAST PATH: If not explicit Scan Now (force=False) & memory already has live data, serve in <30ms + refresh in bg!
         mem_x_now = stored_tweets_for(user_kws or DEFAULT_KEYWORDS, now_ts, include_leaders=True)
-        mem_m_now = all_recent_media(now_ts, hours_back=24)
+        mem_m_now = all_recent_media(now_ts, hours_back=48)
+        has_papers_now = sum(1 for m in mem_m_now if m.get("source") == "NEWSPAPER") >= 4
+        has_news_now = sum(1 for m in mem_m_now if m.get("source") == "NEWS") >= 4
+        need_media_boost = (not has_papers_now) or (not has_news_now) or (src_tab in ("NEWSPAPER", "NEWS", "YOUTUBE"))
         if not force and not div_key and (len(mem_x_now) >= 5 or len(mem_m_now) >= 10):
             x_res = (mem_x_now, "paused" if is_x_search_paused() else "live", "")
             x_ld_items = [t for t in all_recent_tweets(now_ts, hours_back=24) if t.get("leaders")]
             live_tv = (CACHE.get("tv") or {}).get("val", [])
-            media_pool = mem_m_now + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
+            extra_boost_media: List[Dict[str, Any]] = []
+            if need_media_boost:
+                boost_tasks: List[Awaitable[Any]] = []
+                if not has_papers_now or src_tab == "NEWSPAPER":
+                    boost_tasks.append(asyncio.wait_for(get_papers(src_tab == "NEWSPAPER"), timeout=7.0))
+                if not has_news_now or src_tab == "NEWS":
+                    boost_tasks.append(asyncio.wait_for(get_news(user_kws or DEFAULT_KEYWORDS, "hi", None, src_tab == "NEWS"), timeout=6.5))
+                    boost_tasks.append(asyncio.wait_for(get_news(user_kws or DEFAULT_KEYWORDS, "en", None, src_tab == "NEWS"), timeout=6.5))
+                if src_tab == "YOUTUBE":
+                    boost_tasks.append(asyncio.wait_for(get_youtube(True), timeout=6.5))
+                if boost_tasks:
+                    b_res = await asyncio.gather(*boost_tasks, return_exceptions=True)
+                    for br in b_res:
+                        if isinstance(br, list):
+                            extra_boost_media.extend(br)
+                    if extra_boost_media:
+                        ingest_items(extra_boost_media)
+            media_pool = mem_m_now + extra_boost_media + [m for m in MANUAL_STORE.values() if m["ts"] >= cutoff]
             _trigger_live_bg_refresh(user_kws if user_kws else None)
         else:
             # Explicit Scan Now OR cold empty boot -> bounded 6.5s timeout per scraper so website NEVER hangs!
@@ -7319,7 +7439,8 @@ async def api_feed(
             continue
         if is_archive and it.get("date_ist") != active_date:
             continue
-        if not is_archive and it.get("ts", 0) < cutoff and not (live_filter and it.get("_from_archive")):
+        m_cutoff = (now_ts - 48 * 3600) if it.get("source") in ("NEWSPAPER", "YOUTUBE", "FACEBOOK", "INSTAGRAM") else cutoff
+        if not is_archive and it.get("ts", 0) < m_cutoff and not (live_filter and it.get("_from_archive")):
             continue
         norm = re.sub(r"[^a-zA-Z0-9\u0900-\u097F]+", "", it["text"].lower())[:50]
         k = f"{it['source']}_{norm}" if norm else it["id"]
@@ -7379,9 +7500,37 @@ async def api_feed(
             extra_div_x: List[Dict[str, Any]] = []
             extra_div_media: List[Dict[str, Any]] = []
 
-            if force:
-                # Explicit Refresh Division / Scan Now -> run full live search now!
-                extra_div_x, extra_div_media = await _run_division_refresh_core(div_key, dw_arg, force=True)
+            if force or live_div:
+                # Explicit Refresh OR Instant Division Selection -> immediately scrape latest internet news + papers + crawler!
+                if force:
+                    extra_div_x, extra_div_media = await _run_division_refresh_core(div_key, dw_arg, force=True)
+                else:
+                    # Fast 7s parallel live internet scrape (Web + Papers + Crawler + YT) right away on division select; X/FB refresh in bg!
+                    en_dt, hi_dt = division_district_aliases(div_key)
+                    fast_tasks: List[Awaitable[Any]] = [
+                        asyncio.wait_for(get_division_web_news(div_key, dw_arg, force=True), timeout=7.5),
+                        asyncio.wait_for(get_division_papers(div_key, dw_arg, force=True), timeout=7.5),
+                        asyncio.wait_for(get_division_youtube(div_key, dw_arg, force=False), timeout=6.5),
+                    ]
+                    if not is_archive:
+                        fast_tasks.append(
+                            asyncio.wait_for(
+                                crawl_module.scrape_division_live_internet_news(
+                                    div_key, en_dt, hi_dt, _sem_get, _sem_post,
+                                    force=True, build_item_fn=build_item, health_ok_fn=health_ok,
+                                ),
+                                timeout=7.5,
+                            )
+                        )
+                    fast_res = await asyncio.gather(*fast_tasks, return_exceptions=True)
+                    for fr in fast_res:
+                        if isinstance(fr, list):
+                            extra_div_media.extend(fr)
+                    if extra_div_media:
+                        ingest_items(extra_div_media)
+                        _schedule_division_persist()
+                    # Trigger X leaders & FB in background so division news appears IMMEDIATELY!
+                    division_refreshing = _trigger_division_bg_refresh(div_key, dw_arg, force=False)
                 if not is_archive and div_leader_handles:
                     extra_div_x.extend(_cached_tweets_for_handles(sorted(div_leader_handles)))
             else:
@@ -7569,7 +7718,45 @@ async def api_feed(
         )
         deduped = page1_combined + rest_combined
     else:
-        deduped = sorted(deduped_x[:1500] + deduped_media[:800], key=lambda x: x["ts"], reverse=True)
+        x_lim = deduped_x[:1500]
+        m_lim = deduped_media[:800]
+        p1_items: List[Dict[str, Any]] = []
+        p1_ids: Set[str] = set()
+        if src_tab in ("NEWSPAPER", "NEWS", "YOUTUBE", "FACEBOOK", "INSTAGRAM", "X"):
+            # Dedicated tab prioritization: put requested source FIRST on Page 1!
+            prio_pool = x_lim if src_tab == "X" else [m for m in m_lim if m.get("source") == src_tab]
+            for it in prio_pool[:max(page_size - 20, 80)]:
+                if it["id"] not in p1_ids:
+                    p1_items.append(it)
+                    p1_ids.add(it["id"])
+        # Always guarantee balanced multi-source coverage on Page 1 (All 7 Divisions) so Papers & Web News are NEVER crowded out by X!
+        all_quotas = (
+            ("NEWSPAPER", max(24, page_size // 5)),
+            ("NEWS", max(28, page_size // 4)),
+            ("YOUTUBE", max(14, page_size // 9)),
+            ("FACEBOOK", max(10, page_size // 12)),
+            ("X", max(38, page_size // 3)),
+        )
+        for q_src, q_lim in all_quotas:
+            pool_q = x_lim if q_src == "X" else [m for m in m_lim if m.get("source") == q_src]
+            taken = 0
+            for it in pool_q:
+                if taken >= q_lim or len(p1_items) >= page_size:
+                    break
+                if it["id"] not in p1_ids:
+                    p1_items.append(it)
+                    p1_ids.add(it["id"])
+                    taken += 1
+        all_merged_sorted = sorted(x_lim + m_lim, key=lambda x: x["ts"], reverse=True)
+        for it in all_merged_sorted:
+            if len(p1_items) >= page_size:
+                break
+            if it["id"] not in p1_ids:
+                p1_items.append(it)
+                p1_ids.add(it["id"])
+        p1_items.sort(key=lambda x: x["ts"], reverse=True)
+        rest_items = [it for it in all_merged_sorted if it["id"] not in p1_ids]
+        deduped = p1_items + rest_items
 
     hours = list(range(24)) if is_archive else list(range(now_ist.hour + 1))
     mk = lambda: {h: 0 for h in hours}  # noqa: E731
@@ -8196,8 +8383,8 @@ def _store_watch_tweets(items: List[Dict[str, Any]]):
         if old:
             it["ingested_at"] = old.get("ingested_at", it["ingested_at"])
         bucket[it["id"]] = it
-        if len(bucket) > 30:
-            for k in sorted(bucket, key=lambda x: bucket[x].get("ts", 0))[:len(bucket) - 30]:
+        if len(bucket) > 150:
+            for k in sorted(bucket, key=lambda x: bucket[x].get("ts", 0))[:len(bucket) - 150]:
                 bucket.pop(k, None)
 
 
@@ -8219,7 +8406,7 @@ def _cached_tweets_for_handles(handles: List[str]) -> List[Dict[str, Any]]:
                 seen.add(it["id"])
                 out.append(it)
     out.sort(key=lambda x: x.get("ts", 0), reverse=True)
-    return out[:150]
+    return out[:500]
 
 
 _WATCH_HANDLE_TS: Dict[str, float] = {}
@@ -8246,14 +8433,15 @@ async def fetch_watchlist_handles(handles: List[str], force: bool = False) -> Tu
 
     async def factory():
         err_msg = ""
-        # Smaller 3-handle batches with count=30 so 1 active leader NEVER crowds out other leaders!
-        chunks = [stale_h[i:i + 3] for i in range(0, len(stale_h), 3)]
+        # Paginated Handle Watch fetch (extra_pages=2..3) so we pull 60-100+ tweets instead of stopping at ~21!
+        chunks = [stale_h[i:i + 2] for i in range(0, len(stale_h), 2)]
+        pages_per_batch = 3 if (force or len(stale_h) == 1) else 2
         fetched_total = 0
         seen_in_batch: Set[str] = set()
         for ch in chunks:
             q = "(" + " OR ".join(f"from:{h}" for h in ch) + ") -filter:retweets"
             try:
-                items = await x_search_query(q, ch, count=30, force=force, extra_pages=0)
+                items = await x_search_query(q, ch, count=40, force=force, extra_pages=pages_per_batch, allow_foreign=True)
                 _store_watch_tweets(items)
                 fetched_total += len(items)
                 ts_done = time.time()
@@ -8265,12 +8453,12 @@ async def fetch_watchlist_handles(handles: List[str], force: bool = False) -> Tu
                         seen_in_batch.add(ih)
             except Exception as e:
                 err_msg = str(e)[:120]
-        # Targeted solo check for up to 3 leaders who got 0 hits in a busy multi-handle batch (so all leaders show!)
-        missing_h = [h for h in stale_h if h not in seen_in_batch and not WATCH_CACHE.get(h)]
+        # Targeted solo check for leaders who got <5 hits in a busy multi-handle batch (so every handle shows deep tweets!)
+        missing_h = [h for h in stale_h if h not in seen_in_batch or len(WATCH_CACHE.get(h) or {}) < 5]
         if len(stale_h) > 1 and missing_h and not err_msg:
-            for mh in missing_h[:3]:
+            for mh in missing_h[:8]:
                 try:
-                    m_items = await x_search_query(f"from:{mh} -filter:retweets", [mh], count=12, force=force, extra_pages=0)
+                    m_items = await x_search_query(f"from:{mh} -filter:retweets", [mh], count=40, force=force, extra_pages=2, allow_foreign=True)
                     _store_watch_tweets(m_items)
                     fetched_total += len(m_items)
                     _WATCH_HANDLE_TS[mh] = time.time()
@@ -8571,7 +8759,7 @@ async def gsheet_fetch_remote_stats() -> Dict[str, Any]:
 async def gsheet_query_rows(q: str = "", date: str = "", sentiment: str = "", source: str = "", limit: int = 120) -> List[Dict[str, Any]]:
     if not GSHEET_WEBHOOK_URL:
         return []
-    variants = expand_keyword_variants(q, include_bilingual=True, max_variants=4) if q.strip() else []
+    variants = expand_keyword_variants(q, include_bilingual=True, max_variants=6) if q.strip() else []
     q_param = "|".join(variants) if variants else q.strip()
     params: Dict[str, Any] = {
         "action": "search", "q": q_param, "date": date.strip(),
@@ -13030,8 +13218,8 @@ async def admin_hide_item(req: HideItemReq, admin: Dict[str, Any] = Depends(requ
         "hidden_by": admin["email"],
         "hidden_at": _fmt_ist(time.time()),
     }
-    if len(HIDDEN_ITEM_IDS) > 500:
-        for old_id in list(HIDDEN_ITEM_IDS)[:100]:
+    if len(HIDDEN_ITEM_IDS) > 5000:
+        for old_id in list(HIDDEN_ITEM_IDS)[:500]:
             HIDDEN_ITEM_IDS.discard(old_id)
             HIDDEN_ITEM_META.pop(old_id, None)
     FEED_PAYLOAD_CACHE.clear()
@@ -15574,7 +15762,17 @@ async def api_archive_intel(
     momentum = analytics["momentum"]
 
     ai_cache_key = f"archive_intel_ai:{days}:{summary.get('date_to', '')}:{tot_rows // 250}"
-    ai_brief = None if do_regen_ai else AI_SHARED_CACHE.get(ai_cache_key)
+    ai_brief = None
+    if not do_regen_ai:
+        try:
+            _cb_val, _ = AI_SHARED_CACHE.lookup(
+                kind="archive_intel", query=ai_cache_key, division="",
+                date_str=str(summary.get("date_to") or ""), allow_similar=False,
+            )
+            if isinstance(_cb_val, dict):
+                ai_brief = _cb_val
+        except Exception:
+            ai_brief = None
     if ai_brief is None and tot_rows >= 5:
         try:
             recent_lines = []
@@ -15622,7 +15820,10 @@ async def api_archive_intel(
                     "provider": prov,
                     "generated_at_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
                 }
-                AI_SHARED_CACHE.set(ai_cache_key, ai_brief, ttl=6 * 3600)
+                AI_SHARED_CACHE.store(
+                    kind="archive_intel", query=ai_cache_key, payload=ai_brief,
+                    division="", date_str=str(summary.get("date_to") or ""), saved_by=user["email"],
+                )
                 _schedule_ai_cache_persist()
         except Exception as e:
             log.warning("archive-intel AI skip: %s", e)

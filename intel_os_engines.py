@@ -1475,7 +1475,7 @@ class PoliticalIntelOS:
             cached_v = None
             if self._ai_cache and hasattr(self._ai_cache, "lookup"):
                 try:
-                    cached_v, _ = self._ai_cache.lookup(cache_key, ttl=6 * 3600)
+                    cached_v, _ = self._ai_cache.lookup(kind="os_claim", query=cache_key, division="", date_str="", allow_similar=False)
                 except Exception:
                     cached_v = None
 
@@ -1501,7 +1501,7 @@ class PoliticalIntelOS:
                         used_ai = True
                         if self._ai_cache and hasattr(self._ai_cache, "store"):
                             try:
-                                self._ai_cache.store(cache_key, ai_res)
+                                self._ai_cache.store(kind="os_claim", query=cache_key, payload=ai_res, division="", date_str="", saved_by="os")
                             except Exception:
                                 pass
                 except Exception as e:
@@ -1800,7 +1800,7 @@ class PoliticalIntelOS:
             cached_hb = None
             if self._ai_cache and hasattr(self._ai_cache, "lookup"):
                 try:
-                    cached_hb, _ = self._ai_cache.lookup(h_cache_key, ttl=6 * 3600)
+                    cached_hb, _ = self._ai_cache.lookup(kind="os_hist", query=h_cache_key, division="", date_str="", allow_similar=False)
                 except Exception:
                     cached_hb = None
             if isinstance(cached_hb, dict) and cached_hb.get("text"):
@@ -1825,7 +1825,7 @@ class PoliticalIntelOS:
                     used_ai = True
                     if self._ai_cache and hasattr(self._ai_cache, "store"):
                         try:
-                            self._ai_cache.store(h_cache_key, ai_brief)
+                            self._ai_cache.store(kind="os_hist", query=h_cache_key, payload=ai_brief, division="", date_str="", saved_by="os")
                         except Exception:
                             pass
                 except Exception as e:

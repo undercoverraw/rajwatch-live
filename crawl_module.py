@@ -14,6 +14,7 @@ import asyncio
 import email.utils
 import hashlib
 import html
+import json
 import os
 import re
 import time
@@ -919,12 +920,9 @@ async def _fb_discover_bing_rss(query: str, sem_get: Callable[..., Any], window:
     ez = ez_map.get(win, "")
     news_int = {"24h": "7", "7d": "8", "30d": "9"}.get(win, "")
 
-    is_hi = bool(re.search(r"[\u0900-\u097F]", q_clean))
-    lang_code = "hi" if is_hi else "en"
-    mkt_code = "hi-IN" if is_hi else "en-IN"
     urls = [
-        ("Bing FB Web", f"https://www.bing.com/search?q={urllib.parse.quote(q_clean)}&format=rss&cc=IN&setlang={lang_code}" + (f"&filters=ex1%3a%22{ez}%22" if ez else "")),
-        ("Bing FB News", f"https://www.bing.com/news/search?q={urllib.parse.quote(q_clean)}&format=rss&mkt={mkt_code}&setlang={lang_code}&cc=IN" + (f"&qft=interval%3d%22{news_int}%22" if news_int else "")),
+        ("Bing FB Web", f"https://www.bing.com/search?q={urllib.parse.quote(q_clean)}&format=rss&cc=IN&setlang=en" + (f"&filters=ex1%3a%22{ez}%22" if ez else "")),
+        ("Bing FB News", f"https://www.bing.com/news/search?q={urllib.parse.quote(q_clean)}&format=rss&mkt=en-IN&cc=IN" + (f"&qft=interval%3d%22{news_int}%22" if news_int else "")),
     ]
     rows: List[Dict[str, Any]] = []
     seen_u: Set[str] = set()
@@ -1008,9 +1006,7 @@ async def _fb_discover_gnews_rss(query: str, sem_get: Callable[..., Any], window
     """0-Cost Google News RSS site:facebook.com backup (always includes verified <pubDate>)."""
     q_clean = re.sub(r"\bafter:\d{4}-\d{2}-\d{2}\b", " ", query or "").strip()
     when_tok = {"24h": "when:1d", "7d": "when:7d", "30d": "when:30d"}.get((window or "7d").lower(), "when:7d")
-    is_hi = bool(re.search(r"[\u0900-\u097F]", q_clean))
-    hl_part = "hi&gl=IN&ceid=IN:hi" if is_hi else "en-IN&gl=IN&ceid=IN:en"
-    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_clean + ' ' + when_tok)}&hl={hl_part}"
+    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q_clean + ' ' + when_tok)}&hl=en-IN&gl=IN&ceid=IN:en"
     try:
         r = await sem_get(url, kind="http", headers=_BROWSER_HEADERS, timeout=8)
         if r.status_code != 200 or not r.text or "<item>" not in r.text:
@@ -1103,12 +1099,10 @@ async def search_fb_via_crawler(
     CRAWL_STATS["fb_crawler_calls"] += 1
     CRAWL_STATS["last_fb_run_ts"] = now
 
-    posts_q = f"site:facebook.com/posts OR site:facebook.com/*/posts {q_geo}" if scope in ("all", "posts") else search_q_ddg
     tasks: List[Any] = [
-        _fb_discover_bing_rss(search_q_ddg, sem_get, window=win, max_items=max_items + 6),
-        _fb_discover_bing_rss(posts_q, sem_get, window=win, max_items=max_items + 4),
-        _fb_discover_ddg_html(search_q_ddg, sem_get, window=win, max_items=max_items + 6),
-        _fb_discover_gnews_rss(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
+        _fb_discover_bing_rss(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
+        _fb_discover_ddg_html(search_q_ddg, sem_get, window=win, max_items=max_items + 4),
+        _fb_discover_gnews_rss(search_q_ddg, sem_get, window=win, max_items=max_items),
     ]
     if _get_crawl4ai_key():
         tasks.append(search_web_crawl4ai(search_q_dated, sem_post, max_items=max_items, force=force))
@@ -1154,7 +1148,7 @@ async def search_fb_via_crawler(
 
     # Lightweight 0-credit direct meta check on top 6 candidates to recover true creation_time + og:image!
     if dedup_raw:
-        meta_targets = dedup_raw[:14]
+        meta_targets = dedup_raw[:6]
         metas = await asyncio.gather(*(enrich_fb_visual_meta(rw["url"], sem_get) for rw in meta_targets), return_exceptions=True)
         for rw, mt in zip(meta_targets, metas):
             if isinstance(mt, dict):
@@ -1307,3 +1301,443 @@ def get_crawl_status() -> Dict[str, Any]:
         "recent_logs": list(RECENT_CRAWL_LOG[:20]),
         **CRAWL_STATS,
     }
+
+
+# ============================================================================
+# RAJASTHAN NEWSPAPERS & INSTANT DIVISION LIVE INTERNET CRAWLER (v9.1)
+# ============================================================================
+RAJASTHAN_PAPER_SECTIONS: List[Tuple[str, str, str]] = [
+    ("Dainik Bhaskar", "bhaskar.com", "https://www.bhaskar.com/local/rajasthan/"),
+    ("Rajasthan Patrika", "patrika.com", "https://www.patrika.com/rajasthan-news/"),
+    ("Amar Ujala", "amarujala.com", "https://www.amarujala.com/rajasthan"),
+    ("Live Hindustan", "livehindustan.com", "https://www.livehindustan.com/rajasthan/"),
+    ("Zee News Rajasthan", "zeenews.india.com", "https://zeenews.india.com/hindi/india/rajasthan"),
+    ("First India News", "firstindianews.com", "https://firstindianews.com/news/rajasthan"),
+    ("Dainik Navajyoti", "dainiknavajyoti.com", "https://www.dainiknavajyoti.com/rajasthan"),
+]
+
+DIVISION_PAPER_URLS: Dict[str, List[Tuple[str, str]]] = {
+    "Jaipur": [
+        ("Dainik Bhaskar", "https://www.bhaskar.com/local/rajasthan/jaipur/"),
+        ("Rajasthan Patrika", "https://www.patrika.com/jaipur-news/"),
+        ("Amar Ujala", "https://www.amarujala.com/rajasthan/jaipur"),
+        ("Live Hindustan", "https://www.livehindustan.com/rajasthan/jaipur/news"),
+    ],
+    "Jodhpur": [
+        ("Dainik Bhaskar", "https://www.bhaskar.com/local/rajasthan/jodhpur/"),
+        ("Rajasthan Patrika", "https://www.patrika.com/jodhpur-news/"),
+        ("Amar Ujala", "https://www.amarujala.com/rajasthan/jodhpur"),
+        ("Live Hindustan", "https://www.livehindustan.com/rajasthan/jodhpur/news"),
+    ],
+    "Udaipur": [
+        ("Dainik Bhaskar", "https://www.bhaskar.com/local/rajasthan/udaipur/"),
+        ("Rajasthan Patrika", "https://www.patrika.com/udaipur-news/"),
+        ("Amar Ujala", "https://www.amarujala.com/rajasthan/udaipur"),
+        ("Live Hindustan", "https://www.livehindustan.com/rajasthan/udaipur/news"),
+    ],
+    "Kota": [
+        ("Dainik Bhaskar", "https://www.bhaskar.com/local/rajasthan/kota/"),
+        ("Rajasthan Patrika", "https://www.patrika.com/kota-news/"),
+        ("Amar Ujala", "https://www.amarujala.com/rajasthan/kota"),
+        ("Live Hindustan", "https://www.livehindustan.com/rajasthan/kota/news"),
+    ],
+    "Ajmer": [
+        ("Dainik Bhaskar", "https://www.bhaskar.com/local/rajasthan/ajmer/"),
+        ("Rajasthan Patrika", "https://www.patrika.com/ajmer-news/"),
+        ("Amar Ujala", "https://www.amarujala.com/rajasthan/ajmer"),
+        ("Live Hindustan", "https://www.livehindustan.com/rajasthan/ajmer/news"),
+    ],
+    "Bikaner": [
+        ("Dainik Bhaskar", "https://www.bhaskar.com/local/rajasthan/bikaner/"),
+        ("Rajasthan Patrika", "https://www.patrika.com/bikaner-news/"),
+        ("Amar Ujala", "https://www.amarujala.com/rajasthan/bikaner"),
+        ("Live Hindustan", "https://www.livehindustan.com/rajasthan/bikaner/news"),
+    ],
+    "Bharatpur": [
+        ("Dainik Bhaskar", "https://www.bhaskar.com/local/rajasthan/bharatpur/"),
+        ("Rajasthan Patrika", "https://www.patrika.com/bharatpur-news/"),
+        ("Amar Ujala", "https://www.amarujala.com/rajasthan/bharatpur"),
+        ("Live Hindustan", "https://www.livehindustan.com/rajasthan/bharatpur/news"),
+    ],
+}
+
+
+def _extract_jsonld_news_items(raw_html: str, base_url: str, publisher: str) -> List[Dict[str, Any]]:
+    """Extracts structured NewsArticle / ItemList headlines + dates from JSON-LD in newspaper HTML."""
+    out: List[Dict[str, Any]] = []
+    seen_u: Set[str] = set()
+    now_ts = time.time()
+    for m in re.finditer(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', raw_html or "", re.S | re.I):
+        blob = (m.group(1) or "").strip()
+        if not blob or len(blob) > 250000:
+            continue
+        try:
+            obj = json.loads(blob)
+        except Exception:
+            continue
+
+        def _walk_ld(node: Any):
+            if isinstance(node, list):
+                for x in node:
+                    _walk_ld(x)
+            elif isinstance(node, dict):
+                t_val = str(node.get("@type") or "").lower()
+                if "itemlist" in t_val and isinstance(node.get("itemListElement"), list):
+                    for el in node["itemListElement"]:
+                        if isinstance(el, dict):
+                            item_obj = el.get("item") if isinstance(el.get("item"), dict) else el
+                            u = normalize_url(str(item_obj.get("url") or el.get("url") or ""))
+                            ttl = re.sub(r"\s+", " ", html.unescape(str(item_obj.get("name") or item_obj.get("headline") or el.get("name") or ""))).strip()
+                            dt_raw = item_obj.get("datePublished") or item_obj.get("dateModified") or ""
+                            ts_v, _ = _parse_text_date(dt_raw) if dt_raw else (None, False)
+                            if u and len(ttl) >= 16 and u not in seen_u:
+                                seen_u.add(u)
+                                out.append({"url": u, "title": ttl[:360], "author": publisher, "ts": ts_v})
+                elif any(k in t_val for k in ("newsarticle", "article", "reportage")):
+                    u = normalize_url(str(node.get("url") or node.get("mainEntityOfPage") or ""))
+                    ttl = re.sub(r"\s+", " ", html.unescape(str(node.get("headline") or node.get("name") or ""))).strip()
+                    dt_raw = node.get("datePublished") or node.get("dateModified") or ""
+                    ts_v, _ = _parse_text_date(dt_raw) if dt_raw else (None, False)
+                    if u and len(ttl) >= 16 and u not in seen_u:
+                        seen_u.add(u)
+                        out.append({"url": u, "title": ttl[:360], "author": publisher, "ts": ts_v})
+                for v in node.values():
+                    if isinstance(v, (dict, list)):
+                        _walk_ld(v)
+
+        _walk_ld(obj)
+    return [x for x in out if x.get("ts") is None or (now_ts - float(x["ts"])) <= 3 * 86400][:18]
+
+
+def _extract_html_paper_links(raw_html: str, base_url: str, publisher: str) -> List[Dict[str, Any]]:
+    """Extracts fresh headline links from newspaper section pages (JSON-LD + headline anchors)."""
+    out = _extract_jsonld_news_items(raw_html, base_url, publisher)
+    seen_u: Set[str] = {x["url"] for x in out}
+    parsed_base = urllib.parse.urlparse(base_url)
+    origin = f"{parsed_base.scheme}://{parsed_base.netloc}"
+    dom_host = (parsed_base.netloc or "").lower().lstrip("www.")
+
+    for m in re.finditer(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', raw_html or "", re.S | re.I):
+        href = html.unescape(m.group(1) or "").strip()
+        inner = re.sub(r"<[^>]+>", " ", m.group(2) or "")
+        title = re.sub(r"\s+", " ", html.unescape(inner)).strip()
+        if len(title) < 24 or len(title) > 260:
+            continue
+        if href.startswith("/"):
+            href = origin + href
+        u = normalize_url(href)
+        if not u or u in seen_u:
+            continue
+        uh = (urllib.parse.urlparse(u).netloc or "").lower().lstrip("www.")
+        if dom_host and dom_host not in uh:
+            continue
+        path_l = (urllib.parse.urlparse(u).path or "").lower()
+        if len(path_l) < 18 or any(bad in path_l for bad in ("/login", "/signup", "/epaper", "/about", "/contact", "/privacy", "/terms", "/podcasts")):
+            continue
+        if not (re.search(r"\d{5,}", path_l) or path_l.count("-") >= 3 or ".html" in path_l or ".cms" in path_l):
+            continue
+        ts_v = None
+        md = re.search(r"(202\d)[/-](0[1-9]|1[0-2])[/-](0[1-9]|[12]\d|3[01])", u)
+        if md:
+            ts_v, _ = _parse_text_date(f"{md.group(1)}-{md.group(2)}-{md.group(3)}")
+        seen_u.add(u)
+        out.append({"url": u, "title": title[:340], "author": publisher, "ts": ts_v})
+        if len(out) >= 16:
+            break
+    return out
+
+
+async def _scrape_one_paper_section(
+    publisher: str,
+    section_url: str,
+    sem_get: Callable[..., Any],
+    sem_post: Callable[..., Any],
+    max_items: int = 8,
+) -> List[Dict[str, Any]]:
+    """Scrapes a single newspaper section page via Direct HTTP (or Crawl4AI fallback if blocked)."""
+    cache_k = f"paper_sec:{section_url}"
+    ent = _CRAWL_CACHE.get(cache_k)
+    if ent and (time.time() - float(ent.get("ts", 0))) < 420:
+        CRAWL_STATS["cache_hits"] += 1
+        return list(ent.get("rows") or [])[:max_items]
+
+    raw_html = ""
+    engine = "direct_http"
+    try:
+        r = await sem_get(section_url, kind="news", headers=_BROWSER_HEADERS, timeout=7)
+        if r.status_code == 200 and r.text and not _looks_blocked(r.text):
+            raw_html = r.text
+            CRAWL_STATS["direct_ok"] += 1
+    except Exception:
+        pass
+
+    rows: List[Dict[str, Any]] = []
+    if raw_html:
+        rows = _extract_html_paper_links(raw_html, section_url, publisher)
+    elif _get_crawl4ai_key():
+        md, _err = await _try_crawl4ai(section_url, sem_post)
+        engine = "crawl4ai"
+        if md:
+            for lm in re.finditer(r"\[([^\]]{24,220})\]\((https?://[^)\s]+)\)", md):
+                ttl = re.sub(r"\s+", " ", lm.group(1)).strip()
+                u = normalize_url(lm.group(2))
+                if u and ttl:
+                    rows.append({"url": u, "title": ttl[:340], "author": publisher, "ts": None})
+                    if len(rows) >= max_items:
+                        break
+
+    now_ts = time.time()
+    verified: List[Dict[str, Any]] = []
+    undated = [x for x in rows if x.get("ts") is None][:3]
+    for x in rows:
+        if x.get("ts") is not None and (now_ts - float(x["ts"])) <= 3 * 86400:
+            verified.append(x)
+
+    if undated and len(verified) < max_items:
+        async def _check_art(cand: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            try:
+                art = await asyncio.wait_for(
+                    read_article_text(cand["url"], sem_get, sem_post, allow_js=False, max_chars=420),
+                    timeout=5.0,
+                )
+                ts_a = art.get("post_ts")
+                if ts_a and (now_ts - float(ts_a)) <= 3 * 86400:
+                    cand = dict(cand)
+                    cand["ts"] = float(ts_a)
+                    if art.get("image_url"):
+                        cand["image_url"] = art["image_url"]
+                    return cand
+            except Exception:
+                pass
+            return None
+
+        art_res = await asyncio.gather(*(_check_art(c) for c in undated), return_exceptions=True)
+        for ar in art_res:
+            if isinstance(ar, dict) and ar.get("ts"):
+                verified.append(ar)
+
+    if verified:
+        _CRAWL_CACHE[cache_k] = {"ts": now_ts, "rows": verified[:max_items]}
+        _log_crawl(engine, "paper_scrape", publisher, True, f"{len(verified)} dated headlines")
+    return verified[:max_items]
+
+
+async def scrape_rajasthan_papers_via_crawler(
+    sem_get: Callable[..., Any],
+    sem_post: Callable[..., Any],
+    *,
+    division: str = "",
+    hi_terms: Optional[List[str]] = None,
+    en_terms: Optional[List[str]] = None,
+    force: bool = False,
+    build_item_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    health_ok_fn: Optional[Callable[[str, int], None]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Scrapes Rajasthan Newspapers (Bhaskar, Patrika, Amar Ujala, Hindustan, Zee RJ, First India, Navajyoti)
+    via direct section crawling + Crawl4AI search. Works for BOTH statewide Papers tab and Division Papers!
+    """
+    div = (division or "").strip()
+    cache_k = f"papers_crawler:{div.lower() or 'statewide'}"
+    if not force:
+        ent = _CRAWL_CACHE.get(cache_k)
+        if ent and (time.time() - float(ent.get("ts", 0))) < 360:
+            CRAWL_STATS["cache_hits"] += 1
+            return list(ent.get("items") or [])
+
+    targets = DIVISION_PAPER_URLS.get(div, [(n, u) for n, _d, u in RAJASTHAN_PAPER_SECTIONS])
+    tasks: List[Any] = [
+        asyncio.wait_for(_scrape_one_paper_section(pub, url, sem_get, sem_post, max_items=6), timeout=8.0)
+        for pub, url in targets
+    ]
+
+    if _get_crawl4ai_key():
+        q_c4 = (
+            f"({div} Rajasthan) (site:bhaskar.com OR site:patrika.com OR site:amarujala.com OR site:livehindustan.com) news"
+            if div else
+            "Rajasthan latest news (site:bhaskar.com OR site:patrika.com OR site:amarujala.com OR site:livehindustan.com)"
+        )
+        tasks.append(asyncio.wait_for(search_web_crawl4ai(q_c4, sem_post, max_items=10, force=force), timeout=9.0))
+
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    raw_rows: List[Dict[str, Any]] = []
+    for res in results:
+        if isinstance(res, list):
+            for row in res:
+                if isinstance(row, dict) and row.get("url") and (row.get("title") or row.get("text")):
+                    raw_rows.append(row)
+
+    now_ts = time.time()
+    items: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for row in raw_rows:
+        u = normalize_url(str(row.get("url") or ""))
+        if not u or u in seen:
+            continue
+        txt = re.sub(r"\s+", " ", str(row.get("title") or row.get("text") or "")).strip()
+        if len(txt) < 16:
+            continue
+        ts_v = row.get("ts")
+        if ts_v is None and row.get("date_raw"):
+            ts_v, _ = _parse_text_date(row.get("date_raw"))
+        if ts_v is None or (now_ts - float(ts_v)) > 3 * 86400:
+            continue
+        seen.add(u)
+        pub = str(row.get("author") or "").strip()
+        if not pub:
+            ul = u.lower()
+            pub = (
+                "Dainik Bhaskar" if "bhaskar.com" in ul else
+                ("Rajasthan Patrika" if "patrika.com" in ul else
+                ("Amar Ujala" if "amarujala.com" in ul else
+                ("Live Hindustan" if "livehindustan.com" in ul else
+                ("Zee News Rajasthan" if "zeenews" in ul else
+                ("First India News" if "firstindianews" in ul else "Rajasthan Paper")))))
+            )
+        iid = "newspaper_" + hashlib.md5(u.encode("utf-8")).hexdigest()[:16]
+        if build_item_fn:
+            it = build_item_fn(id_=iid, source="NEWSPAPER", author=pub[:80], text=txt[:420], url=u, ts=float(ts_v))
+        else:
+            it = {"id": iid, "source": "NEWSPAPER", "author": pub[:80], "text": txt[:420], "url": u, "ts": float(ts_v)}
+        if row.get("image_url"):
+            it["image_url"] = row["image_url"]
+        it["_crawled"] = True
+        items.append(it)
+
+    items.sort(key=lambda x: float(x.get("ts", 0)), reverse=True)
+    if items:
+        _CRAWL_CACHE[cache_k] = {"ts": now_ts, "items": items[:35]}
+        if health_ok_fn:
+            health_ok_fn(f"Papers Crawler{(' · ' + div) if div else ''}", len(items))
+    return items[:35]
+
+
+async def scrape_division_live_internet_news(
+    div_key: str,
+    en_terms: List[str],
+    hi_terms: List[str],
+    sem_get: Callable[..., Any],
+    sem_post: Callable[..., Any],
+    *,
+    force: bool = False,
+    build_item_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+    health_ok_fn: Optional[Callable[[str, int], None]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Fires the INSTANT a user selects a Rajasthan Division:
+    Scrapes fresh internet news across Rajasthan newspaper city pages + Crawl4AI search + DDG HTML latest news.
+    """
+    div = (div_key or "").strip()
+    if not div:
+        return []
+    cache_k = f"div_live_crawler:{div.lower()}"
+    if not force:
+        ent = _CRAWL_CACHE.get(cache_k)
+        if ent and (time.time() - float(ent.get("ts", 0))) < 180:
+            CRAWL_STATS["cache_hits"] += 1
+            return list(ent.get("items") or [])
+
+    tasks: List[Any] = [
+        asyncio.wait_for(
+            scrape_rajasthan_papers_via_crawler(
+                sem_get, sem_post, division=div, hi_terms=hi_terms, en_terms=en_terms,
+                force=force, build_item_fn=build_item_fn, health_ok_fn=health_ok_fn,
+            ),
+            timeout=7.5,
+        )
+    ]
+
+    if _get_crawl4ai_key():
+        hi_q = f"{(hi_terms[0] if hi_terms else div)} राजस्थान ताजा खबर समाचार आज"
+        en_q = f"{div} Rajasthan latest news today"
+        tasks.append(asyncio.wait_for(search_web_crawl4ai(hi_q, sem_post, max_items=10, force=force), timeout=7.5))
+        tasks.append(asyncio.wait_for(search_web_crawl4ai(en_q, sem_post, max_items=8, force=force), timeout=7.5))
+
+    async def _ddg_div_news(q_str: str) -> List[Dict[str, Any]]:
+        try:
+            r = await sem_get(
+                "https://html.duckduckgo.com/html/",
+                kind="news",
+                params={"q": q_str, "df": "d"},
+                headers=_BROWSER_HEADERS,
+                timeout=6.5,
+            )
+            if r.status_code != 200 or not r.text:
+                return []
+            out_d: List[Dict[str, Any]] = []
+            for blk in re.findall(r'<div[^>]+class="[^"]*result[^"]*results_links[^"]*"[^>]*>(.*?)</div>\s*</div>', r.text, re.S | re.I)[:10]:
+                ma = re.search(r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S | re.I)
+                if not ma:
+                    continue
+                u = normalize_url(_unwrap_ddg_url(ma.group(1)))
+                ttl = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", ma.group(2)))).strip()
+                ms = re.search(r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div)>', blk, re.S | re.I)
+                snip = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", ms.group(1)))).strip() if ms else ""
+                ts_v, _ = _parse_text_date(snip)
+                if u and len(ttl) >= 16 and ts_v is not None:
+                    out_d.append({"url": u, "title": ttl, "text": f"{ttl} — {snip}" if snip else ttl, "ts": ts_v})
+            return out_d
+        except Exception:
+            return []
+
+    tasks.append(asyncio.wait_for(_ddg_div_news(f"{div} Rajasthan news today"), timeout=6.5))
+    if hi_terms:
+        tasks.append(asyncio.wait_for(_ddg_div_news(f"{hi_terms[0]} राजस्थान खबर आज"), timeout=6.5))
+
+    res_all = await asyncio.gather(*tasks, return_exceptions=True)
+    now_ts = time.time()
+    out_items: List[Dict[str, Any]] = []
+    seen_u: Set[str] = set()
+
+    for res in res_all:
+        if not isinstance(res, list):
+            continue
+        for row in res:
+            if not isinstance(row, dict):
+                continue
+            if row.get("id") and row.get("source") and row.get("ts"):
+                u = normalize_url(str(row.get("url") or ""))
+                if u and u not in seen_u:
+                    seen_u.add(u)
+                    out_items.append(row)
+                continue
+            u = normalize_url(str(row.get("url") or ""))
+            if not u or u in seen_u:
+                continue
+            txt = re.sub(r"\s+", " ", str(row.get("text") or row.get("title") or "")).strip()
+            if len(txt) < 16:
+                continue
+            ts_v = row.get("ts")
+            if ts_v is None and row.get("date_raw"):
+                ts_v, _ = _parse_text_date(row.get("date_raw"))
+            if ts_v is None or (now_ts - float(ts_v)) > 2 * 86400:
+                continue
+            seen_u.add(u)
+            host = (urllib.parse.urlparse(u).netloc or "Web News").lower().lstrip("www.")
+            is_paper = any(d in host for d in ("bhaskar.com", "patrika.com", "dainiknavajyoti.com", "zeenews.india.com"))
+            src = "NEWSPAPER" if is_paper else "NEWS"
+            pub = (
+                "Dainik Bhaskar" if "bhaskar.com" in host else
+                ("Rajasthan Patrika" if "patrika.com" in host else
+                ("Amar Ujala" if "amarujala.com" in host else
+                ("Live Hindustan" if "livehindustan.com" in host else
+                ("News18 Rajasthan" if "news18.com" in host else
+                ("First India News" if "firstindianews.com" in host else host.split(".")[0].title())))))
+            )
+            iid = f"{'newspaper' if is_paper else 'gn'}_{hashlib.md5(u.encode('utf-8')).hexdigest()[:16]}"
+            if build_item_fn:
+                it = build_item_fn(id_=iid, source=src, author=pub[:80], text=txt[:420], url=u, ts=float(ts_v))
+            else:
+                it = {"id": iid, "source": src, "author": pub[:80], "text": txt[:420], "url": u, "ts": float(ts_v)}
+            it["division"] = div
+            it["_crawled"] = True
+            out_items.append(it)
+
+    out_items.sort(key=lambda x: float(x.get("ts", 0)), reverse=True)
+    if out_items:
+        _CRAWL_CACHE[cache_k] = {"ts": now_ts, "items": out_items[:40]}
+        _log_crawl("crawler", "div_live_scrape", div, True, f"{len(out_items)} live web+paper items")
+        if health_ok_fn:
+            health_ok_fn(f"Div Live Crawler ({div})", len(out_items))
+    return out_items[:40]
+
