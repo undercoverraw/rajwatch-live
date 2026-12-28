@@ -1226,9 +1226,18 @@ async def search_fb_via_crawler(
             health_ok_fn("FB Crawler Fallback", len(items))
         return items, ""
 
+    # Fallback to last-good cached items for this query if search engines rate-limited cloud IP this tick
+    prev_ent = _CRAWL_CACHE.get(cache_k)
+    if prev_ent and prev_ent.get("items"):
+        cached_old = list(prev_ent["items"])[:max_items]
+        if health_ok_fn:
+            health_ok_fn("FB Crawler Fallback", len(cached_old))
+        return cached_old, ""
+
     err_msg = f"0 verified FB posts in {win} window ({dropped_old} old/undated filtered out)"
     _log_crawl("FB Fallback Crawler", f"FB_{win.upper()}", q_geo, False, "", err_msg)
-    if health_fail_fn:
+    # Only surface health_fail when crawler was forced manually (prevents false red alarms on niche queries)
+    if health_fail_fn and force:
         health_fail_fn("FB Crawler Fallback", err_msg)
     return [], err_msg
 

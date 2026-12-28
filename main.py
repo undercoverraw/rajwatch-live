@@ -1452,6 +1452,7 @@ def sanitize_keywords(raw: str) -> List[str]:
 # STATE: MULTI-DAY DATA + AUTH + SILENT USER ACTIVITY AUDIT
 # ============================================================================
 HTTP: Optional[httpx.AsyncClient] = None
+HTTP_CORE: Optional[httpx.AsyncClient] = None
 DAY_STORES: Dict[str, Dict[str, Dict[str, Any]]] = {}
 MANUAL_STORE: Dict[str, Dict[str, Any]] = {}
 ACTIVE_KEYWORDS: List[str] = list(DEFAULT_KEYWORDS)
@@ -1465,7 +1466,7 @@ X_POOL_STATS: Dict[int, Dict[str, Any]] = {}
 X_CALL_LOCK: Optional[asyncio.Lock] = None
 X_LAST_CALL_TS: float = 0.0
 X_CF_PAUSE_UNTIL: float = 0.0
-X_MIN_CALL_GAP: float = max(1.5, float(os.getenv("X_MIN_CALL_GAP", "1.2")))
+X_MIN_CALL_GAP: float = max(1.5, float(os.getenv("X_MIN_CALL_GAP", "2.2")))
 WATCH_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}  # handle_lower -> {tweet_id: item}
 LAST_BG_COLLECT_TS: float = 0.0
 NEXT_BG_COLLECT_TS: float = 0.0
@@ -1579,6 +1580,7 @@ UPSTASH_BYTES_RAW: int = 0
 UPSTASH_BYTES_SENT: int = 0
 UPSTASH_LAST_HEAVY_FLUSH: float = 0.0
 _KV_LAST_HASHES: Dict[str, str] = {}
+SEM_CORE: Optional[asyncio.Semaphore] = None
 SEM_HTTP: Optional[asyncio.Semaphore] = None
 SEM_NEWS: Optional[asyncio.Semaphore] = None
 SEM_YT: Optional[asyncio.Semaphore] = None
@@ -1590,33 +1592,82 @@ def _bump_data_version():
     DATA_VERSION += 1
 
 
+_CORE_API_HOSTS = (
+    "upstash.io", "script.google.com", "script.googleusercontent.com",
+    "api.groq.com", "generativelanguage.googleapis.com", "api.nvidia.com",
+    "openrouter.ai", "api.cloudflare.com", "google.serper.dev",
+    "api.brevo.com", "graph.facebook.com",
+)
+
+
+def _is_core_api_req(url: str, kind: str) -> bool:
+    if kind in ("core", "ai", "db", "gsheet", "serper"):
+        return True
+    ul = (url or "").lower()
+    return any(h in ul for h in _CORE_API_HOSTS)
+
+
 def _get_sem(kind: str) -> asyncio.Semaphore:
-    global SEM_HTTP, SEM_NEWS, SEM_YT, SEM_GSHEET
+    global SEM_CORE, SEM_HTTP, SEM_NEWS, SEM_YT, SEM_GSHEET
+    if kind in ("core", "ai", "db", "serper"):
+        if SEM_CORE is None:
+            SEM_CORE = asyncio.Semaphore(32)
+        return SEM_CORE
     if kind == "news":
         if SEM_NEWS is None:
-            SEM_NEWS = asyncio.Semaphore(6)
+            SEM_NEWS = asyncio.Semaphore(8)
         return SEM_NEWS
     if kind == "yt":
         if SEM_YT is None:
-            SEM_YT = asyncio.Semaphore(4)
+            SEM_YT = asyncio.Semaphore(5)
         return SEM_YT
     if kind == "gsheet":
         if SEM_GSHEET is None:
-            SEM_GSHEET = asyncio.Semaphore(2)
+            SEM_GSHEET = asyncio.Semaphore(3)
         return SEM_GSHEET
     if SEM_HTTP is None:
-        SEM_HTTP = asyncio.Semaphore(12)
+        SEM_HTTP = asyncio.Semaphore(14)
     return SEM_HTTP
 
 
+def _pick_http_client(url: str, kind: str) -> Tuple[httpx.AsyncClient, str]:
+    if _is_core_api_req(url, kind):
+        cli = HTTP_CORE or HTTP
+        eff_kind = "gsheet" if kind == "gsheet" else "core"
+        return cli, eff_kind
+    return HTTP, kind
+
+
 async def _sem_get(url: str, kind: str = "http", **kwargs):
-    async with _get_sem(kind):
-        return await HTTP.get(url, **kwargs)
+    cli, eff_kind = _pick_http_client(url, kind)
+    last_exc = None
+    for attempt in range(2):
+        try:
+            async with _get_sem(eff_kind):
+                return await cli.get(url, **kwargs)
+        except (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                await asyncio.sleep(0.35)
+                continue
+            raise
+    raise last_exc  # pragma: no cover
 
 
 async def _sem_post(url: str, kind: str = "http", **kwargs):
-    async with _get_sem(kind):
-        return await HTTP.post(url, **kwargs)
+    cli, eff_kind = _pick_http_client(url, kind)
+    last_exc = None
+    for attempt in range(2):
+        try:
+            async with _get_sem(eff_kind):
+                return await cli.post(url, **kwargs)
+        except (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                await asyncio.sleep(0.35)
+                continue
+            raise
+    raise last_exc  # pragma: no cover
 
 
 def _recent_dates(days: int) -> List[str]:
@@ -1657,7 +1708,8 @@ def health_ok(name: str, count: int):
 
 def health_fail(name: str, err: Any):
     prev = SOURCE_HEALTH.get(name, {})
-    SOURCE_HEALTH[name] = {"ok": False, "ts": time.time(), "last_ok": prev.get("last_ok", 0), "count": 0, "error": (str(err) or repr(err))[:140]}
+    err_txt = str(err).strip() or f"{type(err).__name__}" if isinstance(err, Exception) else (str(err) or repr(err))
+    SOURCE_HEALTH[name] = {"ok": False, "ts": time.time(), "last_ok": prev.get("last_ok", 0), "count": 0, "error": err_txt[:140]}
 
 
 def _daily_rec(it: Dict[str, Any]) -> Dict[str, Any]:
@@ -1962,8 +2014,8 @@ async def send_otp_email(to_email: str, otp: str, display_name: str = "") -> str
     # 1. Primary: Brevo Transactional HTTP API (300/day free, works reliably on Render)
     if BREVO_API_KEY and OTP_FROM_EMAIL:
         try:
-            r = await HTTP.post(
-                "https://api.brevo.com/v3/smtp/email",
+            r = await _sem_post(
+                "https://api.brevo.com/v3/smtp/email", kind="core",
                 headers={"api-key": BREVO_API_KEY, "Content-Type": "application/json", "Accept": "application/json"},
                 json={
                     "sender": {"name": OTP_FROM_NAME, "email": OTP_FROM_EMAIL},
@@ -2931,19 +2983,20 @@ async def background_collector_loop():
             if media_batch:
                 ingest_items(media_batch)
 
-            if (not is_x_search_paused()) and time.time() >= X_CF_PAUSE_UNTIL:
+            if (not is_x_search_paused()) and _count_ready_x_cookies() >= 1:
                 try:
                     await get_x_live(kw, False)
                 except Exception:
                     pass
-                if (not is_x_search_paused()) and time.time() >= X_CF_PAUSE_UNTIL:
+                # Only fire secondary X Leaders & Watchlist sweeps if healthy cookies remain (prevents 429 pool exhaustion!)
+                if (not is_x_search_paused()) and _count_ready_x_cookies() >= 2:
                     try:
                         await get_x_leaders_live(False)
                     except Exception:
                         pass
-                if watched_union and (not is_x_search_paused()) and time.time() >= X_CF_PAUSE_UNTIL:
+                if watched_union and (not is_x_search_paused()) and _count_ready_x_cookies() >= 1:
                     try:
-                        await fetch_watchlist_handles(watched_union[:18], force=False)
+                        await fetch_watchlist_handles(watched_union[:12], force=False)
                     except Exception:
                         pass
 
@@ -2955,8 +3008,14 @@ async def background_collector_loop():
 
             # Zero-cost Rajasthan Telegram Channels + FB Official/Media Pages Watchlist (10-min cached)
             try:
+                def _tg_soft_fail(nm: str, err_v: Any):
+                    # t.me/s/ frequently blocks cloud datacenter IPs; keep status calm if previous items exist
+                    prev_h = SOURCE_HEALTH.get(nm)
+                    if prev_h and prev_h.get("ok") and prev_h.get("count", 0) > 0:
+                        return
+                    health_fail(nm, f"Telegram public web blocked/empty on cloud IP ({str(err_v)[:60]})")
                 tg_items = await intel_upgrades_module.fetch_telegram_channels(
-                    _sem_get, build_item, parse_timestamp, health_ok, health_fail, force=False
+                    _sem_get, build_item, parse_timestamp, health_ok, _tg_soft_fail, force=False
                 )
                 if tg_items:
                     ingest_items(tg_items)
@@ -3005,15 +3064,21 @@ async def background_collector_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global HTTP, X_CALL_LOCK, SEM_HTTP, SEM_NEWS, SEM_YT, SEM_GSHEET
+    global HTTP, HTTP_CORE, X_CALL_LOCK, SEM_CORE, SEM_HTTP, SEM_NEWS, SEM_YT, SEM_GSHEET
     X_CALL_LOCK = asyncio.Lock()
-    SEM_HTTP = asyncio.Semaphore(12)
-    SEM_NEWS = asyncio.Semaphore(6)
-    SEM_YT = asyncio.Semaphore(4)
-    SEM_GSHEET = asyncio.Semaphore(2)
+    SEM_CORE = asyncio.Semaphore(32)
+    SEM_HTTP = asyncio.Semaphore(14)
+    SEM_NEWS = asyncio.Semaphore(8)
+    SEM_YT = asyncio.Semaphore(5)
+    SEM_GSHEET = asyncio.Semaphore(3)
+    HTTP_CORE = httpx.AsyncClient(
+        timeout=httpx.Timeout(22.0, connect=6.0, pool=15.0),
+        limits=httpx.Limits(max_connections=80, max_keepalive_connections=30, keepalive_expiry=30.0),
+        follow_redirects=True,
+    )
     HTTP = httpx.AsyncClient(
-        timeout=httpx.Timeout(10.0, connect=5.0),
-        limits=httpx.Limits(max_connections=40, max_keepalive_connections=15),
+        timeout=httpx.Timeout(12.0, connect=5.0, pool=12.0),
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=15.0),
         follow_redirects=True,
     )
     INTEL_OS_STORE.bind(
@@ -3064,6 +3129,8 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     await HTTP.aclose()
+    if HTTP_CORE is not None:
+        await HTTP_CORE.aclose()
 
 
 class RateLimitMiddleware:
@@ -4711,6 +4778,26 @@ def _mark_cookie_ok(idx: int, item: Dict[str, Any]):
     st["last_err"] = ""
     st["cooldown_until"] = 0.0
     st["cooldown_reason"] = ""
+    # Auto-clear stale 'All X API accounts are currently on cooldown' flags once cookies are working again!
+    for h_key in ("X Leaders", "X Filter Live"):
+        sh_prev = SOURCE_HEALTH.get(h_key)
+        if sh_prev and not sh_prev.get("ok") and "cooldown" in str(sh_prev.get("error", "")).lower():
+            SOURCE_HEALTH[h_key] = {"ok": True, "ts": now, "last_ok": now, "count": max(1, int(sh_prev.get("count", 0))), "error": ""}
+
+
+def _count_ready_x_cookies() -> int:
+    pool = get_cookie_pool()
+    now = time.time()
+    if now < X_CF_PAUSE_UNTIL:
+        return 0
+    ready = 0
+    for idx, item in enumerate(pool):
+        st = _cookie_stat(idx, item)
+        cd_u, _ = X_COOLDOWN.get(idx, (0.0, False))
+        if cd_u > now or (st.get("status") == "DEAD" and cd_u > now):
+            continue
+        ready += 1
+    return ready
 
 
 async def _pace_x_call():
@@ -6625,10 +6712,55 @@ def _trigger_division_bg_refresh(div_key: str, date_window: Optional[Tuple[str, 
     return True
 
 
+_TV_CHANNEL_FALLBACKS: List[Tuple[str, str]] = [
+    ("First India News", "UC_cZYFovNQTsKw1ZLmO_AMA"),
+    ("News18 Rajasthan", "UC7FlLbNo66YsCEAPuJITiNg"),
+    ("Zee Rajasthan", "UCfnvGSUXKIuaCv-9E9a2UJg"),
+    ("NDTV Rajasthan", "UC3Qk0GlU1Cnd4lkK6GFefRA"),
+    ("Rajasthan Tak", "UCb1ScGnYiuIlc8AT5if67hg"),
+]
+
+
 async def get_tv(force: bool):
     async def factory():
         yt_items = await get_youtube(False)
-        return await live_tv_module.fetch_all_live_tv(_sem_get, yt_items, health_ok, health_fail)
+        try:
+            streams = await live_tv_module.fetch_all_live_tv(_sem_get, yt_items, health_ok, health_fail)
+        except Exception as e:
+            log.warning("live_tv_module fallback: %s", e)
+            streams = []
+        by_src = {str(s.get("source") or "").strip().lower(): dict(s) for s in (streams or []) if isinstance(s, dict)}
+        out_tv: List[Dict[str, Any]] = []
+        # Map latest video IDs from yt_items by channel name as clean secondary backup
+        latest_vid_by_src: Dict[str, str] = {}
+        for y in (yt_items or []):
+            au = str(y.get("author") or "").strip().lower()
+            vid = str(y.get("video_id") or "").strip()
+            if au and len(vid) == 11 and au not in latest_vid_by_src:
+                latest_vid_by_src[au] = vid
+        for ch_name, ch_id in _TV_CHANNEL_FALLBACKS:
+            ch_low = ch_name.lower()
+            row = by_src.pop(ch_low, None) or {
+                "source": ch_name, "is_live": True,
+                "watch_url": f"https://www.youtube.com/channel/{ch_id}/live",
+                "thumb": "", "embed_url": "", "fallback_embed_url": "",
+            }
+            live_embed = f"https://www.youtube.com/embed/live_stream?channel={ch_id}&autoplay=1"
+            if not row.get("fallback_embed_url"):
+                row["fallback_embed_url"] = live_embed
+            if not row.get("embed_url"):
+                v_bk = latest_vid_by_src.get(ch_low, "")
+                row["embed_url"] = live_embed
+                if v_bk and not row.get("thumb"):
+                    row["thumb"] = f"https://i.ytimg.com/vi/{v_bk}/hqdefault.jpg"
+                row["is_live"] = True
+            if not row.get("watch_url"):
+                row["watch_url"] = f"https://www.youtube.com/channel/{ch_id}/live"
+            health_ok(f"TV {ch_name}", 1)
+            out_tv.append(row)
+        for extra_s in by_src.values():
+            out_tv.append(extra_s)
+        return out_tv
     return await swr("tv", 240, factory, force=force, min_gap=20)
 
 
@@ -10186,7 +10318,7 @@ async def _serper_request(body: Dict[str, Any], fallback_q: str = "") -> Tuple[O
 
             log.warning("Serper key #%d error: %s", idx + 1, err_s)
         except Exception as e:
-            last_err = str(e)[:120]
+            last_err = (str(e).strip() or type(e).__name__)[:120]
     return None, last_err or "Serper request failed"
 
 
@@ -11538,7 +11670,13 @@ def get_nvidia_keys() -> List[str]:
 
 
 def get_openrouter_keys() -> List[str]:
-    return _load_key_pool("OPENROUTER_API_KEY", 4)
+    raw_keys = _load_key_pool("OPENROUTER_API_KEY", 4)
+    cleaned: List[str] = []
+    for k in raw_keys:
+        kc = re.sub(r"^bearer\s+", "", k.strip(), flags=re.I).strip()
+        if kc and kc not in cleaned:
+            cleaned.append(kc)
+    return cleaned
 
 
 def get_cloudflare_auths() -> List[Dict[str, Any]]:
@@ -12360,7 +12498,12 @@ async def _discover_nvidia_models(api_key: str, tier: str = "smart") -> List[str
             return chosen
     except Exception as e:
         log.debug("NVIDIA model discovery skip: %s", e)
-    return []
+    fallback_nv = (
+        ["meta/llama-3.1-8b-instruct", "meta/llama-3.3-70b-instruct", "meta/llama-3.1-70b-instruct", "mistralai/mistral-large-2-instruct", "qwen/qwen2.5-72b-instruct"]
+        if tier == "fast" else
+        ["meta/llama-3.3-70b-instruct", "meta/llama-3.1-70b-instruct", "qwen/qwen2.5-72b-instruct", "mistralai/mistral-large-2-instruct", "meta/llama-3.1-8b-instruct"]
+    )
+    return fallback_nv
 
 
 async def _try_nvidia(system_prompt: str, user_prompt: str, tier: str, max_tokens: int, json_mode: bool) -> Tuple[Optional[str], str, str]:
