@@ -2871,7 +2871,7 @@ const $ = id => document.getElementById(id);
     fetchFeed(false, false);
     setTimeout(() => { if (currentUser) loadDailyDigest(false); }, 900);
     setTimeout(() => {
-      if (currentUser && $("rpPaneHeatmap") && !$("rpPaneHeatmap").classList.contains("hidden")) {
+      if (currentUser) {
         loadSocialHeatmap(false, false);
       }
     }, 1500);
@@ -6366,7 +6366,7 @@ Password: ${aObj.password}`;
         _divBgPollTries = 0;
       }
     }
-    if ($("rpPaneHeatmap") && !$("rpPaneHeatmap").classList.contains("hidden")) loadSocialHeatmap(false, false);
+    loadSocialHeatmap(false, false);
     const xb = $("xBadge"), xe = $("xErrorBox");
     const isAdmin = Boolean(currentUser && currentUser.is_admin);
     if (!isAdmin) {
@@ -6470,7 +6470,7 @@ Password: ${aObj.password}`;
     }
     if ($("hmScopeBadge")) $("hmScopeBadge").textContent = isDiv ? `${selectedDivision.toUpperCase()} DIVISION` : "ALL RAJASTHAN";
     if (_divBgPollTimer) { clearTimeout(_divBgPollTimer); _divBgPollTimer = null; _divBgPollTries = 0; }
-    topNewsData = null; hotTopicsData = null; heatmapData = null;
+    topNewsData = null; hotTopicsData = null;
     customGraphState = null; $("cgResetBtn").classList.add("hidden"); $("cgMeta").classList.add("hidden");
     lastHourlySig = ""; lastDonutSig = ""; lastLeaderChartSig = ""; lastBuzzSig = ""; feedSig = "";
     const cacheKey = (selectedDivision || "") + "::LIVE";
@@ -6511,7 +6511,7 @@ Password: ${aObj.password}`;
     syncDivisionDateUI();
     fetchFeed(false, false, null, isDiv);
     if ($("rpPaneDigest") && !$("rpPaneDigest").classList.contains("hidden")) loadDailyDigest(false);
-    if ($("rpPaneHeatmap") && !$("rpPaneHeatmap").classList.contains("hidden")) loadSocialHeatmap(false, false);
+    if (selectedDivision || ($("rpPaneHeatmap") && !$("rpPaneHeatmap").classList.contains("hidden"))) loadSocialHeatmap(false, false);
   }
   function onDivisionChange() {
     selectDivision(($("divisionSelect") && $("divisionSelect").value) || "");
@@ -6623,23 +6623,37 @@ Password: ${aObj.password}`;
   }
   function scheduleDivisionBgPoll(divName) {
     if (_divBgPollTimer) clearTimeout(_divBgPollTimer);
-    if (!divName || divName !== selectedDivision || _divBgPollTries >= 5) return;
+    if (!divName || divName !== selectedDivision) return;
+    if (_divBgPollTries >= 15) {
+      _divBgPollTries = 0;
+      if ($("divBgSyncPill")) $("divBgSyncPill").classList.add("hidden");
+      fetchFeed(false, false, null, false);
+      loadSocialHeatmap(false, false);
+      return;
+    }
     _divBgPollTries++;
     _divBgPollTimer = setTimeout(async () => {
       if (!currentUser || selectedDivision !== divName || selectedDate) return;
       try {
         const p = await api(`/api/pulse?since=${encodeURIComponent(lastServerTime || 0)}&division=${encodeURIComponent(divName)}`);
         if (!p.division_refreshing || (p.new_total || 0) > 0) {
-          _divBgPollTries = 0;
-          await fetchFeed(false, false);
+          if (!p.division_refreshing) {
+            _divBgPollTries = 0;
+            if ($("divBgSyncPill")) $("divBgSyncPill").classList.add("hidden");
+          }
+          await fetchFeed(false, false, null, false);
+          loadSocialHeatmap(false, false);
           if ((p.new_total || 0) > 0) {
             showToast(`✅ ${divName} Division updated (+${p.new_total} fresh updates)`, "emerald");
           }
+          if (p.division_refreshing) scheduleDivisionBgPoll(divName);
         } else {
           scheduleDivisionBgPoll(divName);
         }
-      } catch (e) {}
-    }, 2500);
+      } catch (e) {
+        if ($("divBgSyncPill")) $("divBgSyncPill").classList.add("hidden");
+      }
+    }, 3000);
   }
   function _userHiddenStorageKey() {
     const em = (currentUser && currentUser.email) ? currentUser.email.toLowerCase() : "guest";
@@ -10161,7 +10175,20 @@ Password: ${aObj.password}`;
 
   window._ciuGeoSync = function(ctx) {
     if (!ctx) return;
-    if (Array.isArray(ctx.items)) _geoState.items = ctx.items;
+    if (!_geoState._seenMap) _geoState._seenMap = new Map();
+    const mergeArr = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const it of arr) {
+        if (it && it.id) _geoState._seenMap.set(it.id, it);
+      }
+    };
+    if (Array.isArray(ctx.items)) mergeArr(ctx.items);
+    if (ctx.payload && Array.isArray(ctx.payload.items)) mergeArr(ctx.payload.items);
+    if (_geoState._seenMap.size > 1500) {
+      const sortedAll = Array.from(_geoState._seenMap.values()).sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0)).slice(0, 1200);
+      _geoState._seenMap = new Map(sortedAll.map(x => [x.id, x]));
+    }
+    _geoState.items = Array.from(_geoState._seenMap.values());
     if (ctx.payload) _geoState.payload = ctx.payload;
     if (ctx.heatmap) _geoState.heatmap = ctx.heatmap;
     if (typeof ctx.soundOn === "boolean") _geoState.soundOn = ctx.soundOn;

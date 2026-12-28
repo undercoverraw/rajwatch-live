@@ -1767,8 +1767,8 @@ def ingest_items(items: List[Dict[str, Any]]):
         if len(b["tweets"]) > 2500:
             for k in sorted(b["tweets"], key=lambda x: b["tweets"][x].get("ts", 0))[:len(b["tweets"]) - 2500]:
                 b["tweets"].pop(k, None)
-        if len(b["media"]) > 1200:
-            for k in sorted(b["media"], key=lambda x: b["media"][x].get("ts", 0))[:len(b["media"]) - 1200]:
+        if len(b["media"]) > 2800:
+            for k in sorted(b["media"], key=lambda x: b["media"][x].get("ts", 0))[:len(b["media"]) - 2800]:
                 b["media"].pop(k, None)
         if len(b["daily"]) > 6000:
             for k in list(b["daily"])[:600]:
@@ -2518,10 +2518,14 @@ async def load_state():
                     AUTH_SETTINGS["x_paused_by"] = str(a["auth_settings"].get("x_paused_by") or "")
                     AUTH_SETTINGS["x_paused_at"] = float(a["auth_settings"].get("x_paused_at") or 0.0)
                 if a["auth_settings"].get("fb_cookie_mode") in ("backup", "paused", "active"):
-                    AUTH_SETTINGS["fb_cookie_mode"] = a["auth_settings"]["fb_cookie_mode"]
-                    AUTH_SETTINGS["fb_gql_paused"] = (AUTH_SETTINGS["fb_cookie_mode"] != "active")
-                    AUTH_SETTINGS["fb_paused_by"] = str(a["auth_settings"].get("fb_paused_by") or "")
-                    AUTH_SETTINGS["fb_paused_at"] = float(a["auth_settings"].get("fb_paused_at") or 0.0)
+                    loaded_fb_mode = a["auth_settings"]["fb_cookie_mode"]
+                    # Auto-activate legacy "backup" standby if FB cookies are configured so user-added cookies actually run!
+                    if loaded_fb_mode == "backup" and fb_gql_module.get_fb_cookie_pool():
+                        loaded_fb_mode = "active"
+                    AUTH_SETTINGS["fb_cookie_mode"] = loaded_fb_mode
+                    AUTH_SETTINGS["fb_gql_paused"] = (loaded_fb_mode != "active")
+                    AUTH_SETTINGS["fb_paused_by"] = str(a["auth_settings"].get("fb_paused_by") or "") if AUTH_SETTINGS["fb_gql_paused"] else ""
+                    AUTH_SETTINGS["fb_paused_at"] = float(a["auth_settings"].get("fb_paused_at") or 0.0) if AUTH_SETTINGS["fb_gql_paused"] else 0.0
                 if "anti_inspect_enabled" in a["auth_settings"]:
                     AUTH_SETTINGS["anti_inspect_enabled"] = bool(a["auth_settings"]["anti_inspect_enabled"])
                 if isinstance(a["auth_settings"].get("hidden_tabs"), list):
@@ -3062,6 +3066,65 @@ async def background_collector_loop():
         await asyncio.sleep(BG_COLLECT_INTERVAL)
 
 
+
+
+DIV_AUTO_INTERVAL = max(300, int(os.getenv("DIV_AUTO_SECONDS", "1200")))  # Every 20 minutes!
+
+
+async def all_divisions_20m_collector_loop():
+    """
+    Runs automatically every 20 minutes across ALL 7 Rajasthan Divisions so every division
+    has fresh Web News, Papers, Crawler News, YouTube & FB ready for both Division View AND Heatmap!
+    """
+    await asyncio.sleep(35)
+    while True:
+        try:
+            all_divs = list(RAJASTHAN_DIVISIONS.keys())
+            for dk in all_divs:
+                try:
+                    en_dt, hi_dt = division_district_aliases(dk)
+                    tasks_d: List[Awaitable[Any]] = [
+                        asyncio.wait_for(get_division_web_news(dk, None, force=True), timeout=14.0),
+                        asyncio.wait_for(get_division_papers(dk, None, force=True), timeout=14.0),
+                        asyncio.wait_for(get_division_youtube(dk, None, force=False), timeout=10.0),
+                        asyncio.wait_for(
+                            crawl_module.scrape_division_live_internet_news(
+                                dk, en_dt, hi_dt, _sem_get, _sem_post,
+                                force=True, build_item_fn=build_item, health_ok_fn=health_ok,
+                            ),
+                            timeout=12.0,
+                        ),
+                        asyncio.wait_for(get_division_fb(dk, force=False), timeout=10.0),
+                    ]
+                    res_d = await asyncio.gather(*tasks_d, return_exceptions=True)
+                    batch_m: List[Dict[str, Any]] = []
+                    for r_item in res_d:
+                        if isinstance(r_item, list):
+                            batch_m.extend(r_item)
+                    if batch_m:
+                        ingest_items(batch_m)
+                        prev_lg = DIVISION_LAST_GOOD_CACHE.get(dk) or {"ts": 0.0, "x": [], "media": []}
+                        lg_m_map = {it["id"]: it for it in (prev_lg.get("media") or []) if isinstance(it, dict) and it.get("id")}
+                        for it in batch_m:
+                            if it.get("id"):
+                                lg_m_map[it["id"]] = it
+                        cut_48 = time.time() - 48 * 3600
+                        merged_m = sorted([v for v in lg_m_map.values() if float(v.get("ts", 0)) >= cut_48], key=lambda x: float(x.get("ts", 0)), reverse=True)[:260]
+                        DIVISION_LAST_GOOD_CACHE[dk] = {"ts": time.time(), "x": prev_lg.get("x") or [], "media": merged_m}
+                        for k_del in [k for k in list(FEED_PAYLOAD_CACHE.keys()) if f":{dk}:" in k or ":ALL:" in k]:
+                            FEED_PAYLOAD_CACHE.pop(k_del, None)
+                    log.info("20m Div Auto-Collector [%s]: +%d fresh items", dk, len(batch_m))
+                except Exception as e_div:
+                    log.debug("20m Div Auto-Collector [%s] skip: %s", dk, e_div)
+                # Gentle 6s stagger between divisions so Render HTTP pools stay smooth
+                await asyncio.sleep(6)
+            if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
+                await flush_gsheet_queue(batch_size=150)
+        except Exception as e:
+            log.warning("all_divisions_20m_collector_loop: %s", e)
+        await asyncio.sleep(DIV_AUTO_INTERVAL)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global HTTP, HTTP_CORE, X_CALL_LOCK, SEM_CORE, SEM_HTTP, SEM_NEWS, SEM_YT, SEM_GSHEET
@@ -3114,10 +3177,12 @@ async def lifespan(app: FastAPI):
     save_task = asyncio.create_task(autosave_loop())
     gsheet_task = asyncio.create_task(gsheet_sync_loop())
     collect_task = asyncio.create_task(background_collector_loop())
+    div_20m_task = asyncio.create_task(all_divisions_20m_collector_loop())
     yield
     save_task.cancel()
     gsheet_task.cancel()
     collect_task.cancel()
+    div_20m_task.cancel()
     if GSHEET_WEBHOOK_URL and GSHEET_PENDING:
         try:
             await asyncio.wait_for(flush_gsheet_queue(batch_size=250), timeout=12)
@@ -4472,12 +4537,20 @@ async def admin_fb_control(req: FbControlReq, super_admin: Dict[str, Any] = Depe
     if req_m in ("backup", "paused", "active"):
         new_mode = req_m
     else:
-        new_mode = "backup" if bool(req.paused) else "active"
+        new_mode = "paused" if bool(req.paused) else "active"
     paused = (new_mode != "active")
     AUTH_SETTINGS["fb_cookie_mode"] = new_mode
     AUTH_SETTINGS["fb_gql_paused"] = paused
     AUTH_SETTINGS["fb_paused_by"] = (f"{super_admin['email']} (Backup Standby)" if new_mode == "backup" else super_admin["email"]) if paused else ""
     AUTH_SETTINGS["fb_paused_at"] = time.time() if paused else 0.0
+    if not paused:
+        fb_gql_module.reset_fb_pool()
+        try:
+            _t_fb_res = asyncio.create_task(get_fb_live(DEFAULT_KEYWORDS, True))
+            BG_TASKS.add(_t_fb_res)
+            _t_fb_res.add_done_callback(BG_TASKS.discard)
+        except Exception:
+            pass
     FEED_PAYLOAD_CACHE.clear()
     _bump_data_version()
     mark_auth_dirty(urgent=True)
@@ -4530,8 +4603,20 @@ async def admin_fb_upsert_cookie(req: FbCookieUpsertReq, super_admin: Dict[str, 
     )
     if not ok:
         raise HTTPException(400, msg)
+    # Auto-activate FB cookie pool whenever Super Admin adds/replaces a cookie so it starts working immediately!
+    AUTH_SETTINGS["fb_cookie_mode"] = "active"
+    AUTH_SETTINGS["fb_gql_paused"] = False
+    AUTH_SETTINGS["fb_paused_by"] = ""
+    AUTH_SETTINGS["fb_paused_at"] = 0.0
+    fb_gql_module.reset_fb_pool()
     mark_auth_dirty(urgent=True)
     await save_state()
+    try:
+        _t_fb_new = asyncio.create_task(get_fb_live(DEFAULT_KEYWORDS, True))
+        BG_TASKS.add(_t_fb_new)
+        _t_fb_new.add_done_callback(BG_TASKS.discard)
+    except Exception:
+        pass
     record_user_event(
         super_admin["email"], "FB_COOKIE_UPDATE",
         f"Super Admin updated live FB cookie (uid:{uid[-4:] if len(uid) >= 4 else '****'})",
@@ -5357,8 +5442,22 @@ async def get_fb_filter_live(filter_kw: List[str], force: bool = False) -> List[
     async def factory():
         global _FB_BACKUP_LAST_TS
         found: List[Dict[str, Any]] = []
-        # 1) Cookie-Free First: Serper FB + Crawler FB Fallback (zero FB account ban risk!)
-        if get_serper_keys():
+        # 1) Active FB Cookies run directly in parallel when configured & unpaused
+        use_active = bool(fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool() and not is_fb_gql_paused())
+        if use_active:
+            for kw_item in filter_kw[:2]:
+                try:
+                    gql_its, _ = await fb_gql_module.search_fb_gql(
+                        kw_item, scope="all", rajasthan_only=True, max_items=14, force=force,
+                        ttl_override=FB_AUTO_FEED_TTL,
+                        build_item_fn=build_item, parse_ts_fn=parse_timestamp,
+                        health_ok_fn=health_ok, health_fail_fn=health_fail,
+                    )
+                    found.extend(gql_its)
+                except Exception:
+                    pass
+        # 2) Supplement with Serper FB + Crawler FB Fallback
+        if len(found) < 10 and get_serper_keys():
             try:
                 s_its, _, _ = await _fb_search_serper_direct(
                     filter_kw[0], scope="all", window="7d", rajasthan_only=True, force=force, page_num=1, hl_lang="en"
@@ -5368,7 +5467,7 @@ async def get_fb_filter_live(filter_kw: List[str], force: bool = False) -> List[
                     found.extend(s_its)
             except Exception:
                 pass
-        if len(found) < 6:
+        if len(found) < 8:
             try:
                 cr_its, _ = await crawl_module.search_fb_via_crawler(
                     filter_kw[0], _sem_get, _sem_post, scope="all", rajasthan_only=True,
@@ -5378,25 +5477,6 @@ async def get_fb_filter_live(filter_kw: List[str], force: bool = False) -> List[
                 found.extend(cr_its)
             except Exception:
                 pass
-        # 2) FB Cookies ONLY when active OR strictly as emergency backup (<3 posts & 3m cooldown)
-        if fb_gql_module.FGS_INSTALLED and fb_gql_module.get_fb_cookie_pool():
-            use_active = not is_fb_gql_paused()
-            use_backup = (not use_active) and len(found) < 3 and can_use_fb_cookie_backup()
-            if use_active or use_backup:
-                if use_backup:
-                    _FB_BACKUP_LAST_TS = time.time()
-                for kw_item in filter_kw[:(2 if use_active else 1)]:
-                    try:
-                        gql_its, _ = await fb_gql_module.search_fb_gql(
-                            kw_item, scope="all", rajasthan_only=True, max_items=14, force=force,
-                            ttl_override=FB_AUTO_FEED_TTL,
-                            build_item_fn=build_item, parse_ts_fn=parse_timestamp,
-                            health_ok_fn=health_ok, health_fail_fn=health_fail,
-                            allow_backup=use_backup,
-                        )
-                        found.extend(gql_its)
-                    except Exception:
-                        pass
         if found:
             ingest_items(found)
             health_ok("FB Filter Live", len(found))
@@ -6633,9 +6713,9 @@ async def _run_division_refresh_core(div_key: str, date_window: Optional[Tuple[s
     }
     en_d_terms, hi_d_terms = division_district_aliases(div_key)
     div_tasks: List[Awaitable[Any]] = [
-        asyncio.wait_for(get_division_web_news(div_key, date_window, force=force), timeout=10.0),
-        asyncio.wait_for(get_division_papers(div_key, date_window, force=force), timeout=10.0),
-        asyncio.wait_for(get_division_youtube(div_key, date_window, force=force), timeout=10.0),
+        asyncio.wait_for(get_division_web_news(div_key, date_window, force=force), timeout=15.0),
+        asyncio.wait_for(get_division_papers(div_key, date_window, force=force), timeout=15.0),
+        asyncio.wait_for(get_division_youtube(div_key, date_window, force=force), timeout=12.0),
     ]
     if not is_arch:
         div_tasks.append(
@@ -6644,7 +6724,7 @@ async def _run_division_refresh_core(div_key: str, date_window: Optional[Tuple[s
                     div_key, en_d_terms, hi_d_terms, _sem_get, _sem_post,
                     force=force, build_item_fn=build_item, health_ok_fn=health_ok,
                 ),
-                timeout=8.5,
+                timeout=12.0,
             )
         )
     if not is_arch:
@@ -6654,7 +6734,7 @@ async def _run_division_refresh_core(div_key: str, date_window: Optional[Tuple[s
                 div_tasks.append(asyncio.wait_for(fetch_watchlist_handles(sorted(div_leader_handles)[:12], force=force), timeout=15.0))
             div_tasks.append(asyncio.wait_for(get_x_filter_live(div_terms[:6], force), timeout=10.0))
     if GSHEET_WEBHOOK_URL:
-        div_tasks.append(asyncio.wait_for(gsheet_query_cached(q=div_terms[0], date=(date_window[0] if is_arch else ""), limit=150), timeout=7.0))
+        div_tasks.append(asyncio.wait_for(gsheet_query_division(div_key, date=(date_window[0] if is_arch else ""), limit=300), timeout=10.0))
 
     div_res = await asyncio.gather(*div_tasks, return_exceptions=True)
     extra_div_media: List[Dict[str, Any]] = []
@@ -6678,8 +6758,24 @@ async def _run_division_refresh_core(div_key: str, date_window: Optional[Tuple[s
         before_x = sum(len(b["tweets"]) for b in DAY_STORES.values())
         ingest_items(extra_div_x)
         newly_ingested += max(0, sum(len(b["tweets"]) for b in DAY_STORES.values()) - before_x)
+    if not is_arch and (extra_div_media or extra_div_x):
+        # Merge into sticky 24-hour DIVISION_LAST_GOOD_CACHE so Heatmap & Division views NEVER lose items!
+        prev_lg = DIVISION_LAST_GOOD_CACHE.get(div_key) or {"ts": 0.0, "x": [], "media": []}
+        lg_x_map = {it["id"]: it for it in (prev_lg.get("x") or []) if isinstance(it, dict) and it.get("id")}
+        lg_m_map = {it["id"]: it for it in (prev_lg.get("media") or []) if isinstance(it, dict) and it.get("id")}
+        for it in extra_div_x:
+            if it.get("id"):
+                lg_x_map[it["id"]] = it
+        for it in extra_div_media:
+            if it.get("id"):
+                lg_m_map[it["id"]] = it
+        cut_24 = time.time() - 48 * 3600
+        merged_x_lg = sorted([v for v in lg_x_map.values() if float(v.get("ts", 0)) >= cut_24], key=lambda x: float(x.get("ts", 0)), reverse=True)[:180]
+        merged_m_lg = sorted([v for v in lg_m_map.values() if float(v.get("ts", 0)) >= cut_24], key=lambda x: float(x.get("ts", 0)), reverse=True)[:260]
+        DIVISION_LAST_GOOD_CACHE[div_key] = {"ts": time.time(), "x": merged_x_lg, "media": merged_m_lg}
     if newly_ingested > 0 or extra_div_media or extra_div_x:
-        for k_del in [k for k in list(FEED_PAYLOAD_CACHE.keys()) if f":{div_key}:" in k]:
+        _bump_data_version()
+        for k_del in [k for k in list(FEED_PAYLOAD_CACHE.keys()) if f":{div_key}:" in k or ":ALL:" in k]:
             FEED_PAYLOAD_CACHE.pop(k_del, None)
         _schedule_division_persist()
     return extra_div_x, extra_div_media
@@ -7632,17 +7728,34 @@ async def api_feed(
             extra_div_x: List[Dict[str, Any]] = []
             extra_div_media: List[Dict[str, Any]] = []
 
+            # ALWAYS pre-load already-warm caches + 24h sticky cache FIRST so division news NEVER drops even if a live source is slow!
+            for pfx in ("div_web", "div_paper", "div_yt"):
+                ent_c = CACHE.get(f"{pfx}:{div_key}:{win_tag}")
+                if ent_c and isinstance(ent_c.get("val"), list):
+                    extra_div_media.extend(ent_c["val"])
+            if not is_archive:
+                ent_fb = CACHE.get(f"div_fb:{div_key}")
+                if ent_fb and isinstance(ent_fb.get("val"), list):
+                    extra_div_media.extend(ent_fb["val"])
+                if div_leader_handles:
+                    extra_div_x.extend(_cached_tweets_for_handles(sorted(div_leader_handles)))
+                lg_div = DIVISION_LAST_GOOD_CACHE.get(div_key)
+                if lg_div and (now_ts - float(lg_div.get("ts", 0))) <= 24 * 3600:
+                    extra_div_x.extend(lg_div.get("x") or [])
+                    extra_div_media.extend(lg_div.get("media") or [])
+
             if force or live_div:
-                # Explicit Refresh OR Instant Division Selection -> immediately scrape latest internet news + papers + crawler!
+                # Explicit Refresh OR Instant Division Selection -> immediately scrape latest internet news + papers + crawler + Google Sheet!
                 if force:
-                    extra_div_x, extra_div_media = await _run_division_refresh_core(div_key, dw_arg, force=True)
+                    fx, fm = await _run_division_refresh_core(div_key, dw_arg, force=True)
+                    extra_div_x.extend(fx)
+                    extra_div_media.extend(fm)
                 else:
-                    # Fast 7s parallel live internet scrape (Web + Papers + Crawler + YT) right away on division select; X/FB refresh in bg!
                     en_dt, hi_dt = division_district_aliases(div_key)
                     fast_tasks: List[Awaitable[Any]] = [
-                        asyncio.wait_for(get_division_web_news(div_key, dw_arg, force=True), timeout=7.5),
-                        asyncio.wait_for(get_division_papers(div_key, dw_arg, force=True), timeout=7.5),
-                        asyncio.wait_for(get_division_youtube(div_key, dw_arg, force=False), timeout=6.5),
+                        asyncio.wait_for(get_division_web_news(div_key, dw_arg, force=True), timeout=12.0),
+                        asyncio.wait_for(get_division_papers(div_key, dw_arg, force=True), timeout=12.0),
+                        asyncio.wait_for(get_division_youtube(div_key, dw_arg, force=False), timeout=9.0),
                     ]
                     if not is_archive:
                         fast_tasks.append(
@@ -7651,38 +7764,49 @@ async def api_feed(
                                     div_key, en_dt, hi_dt, _sem_get, _sem_post,
                                     force=True, build_item_fn=build_item, health_ok_fn=health_ok,
                                 ),
-                                timeout=7.5,
+                                timeout=11.0,
+                            )
+                        )
+                    if GSHEET_WEBHOOK_URL:
+                        fast_tasks.append(
+                            asyncio.wait_for(
+                                gsheet_query_division(div_key, date=(dw_arg[0] if is_archive else ""), limit=250),
+                                timeout=8.5,
                             )
                         )
                     fast_res = await asyncio.gather(*fast_tasks, return_exceptions=True)
+                    fresh_live_m: List[Dict[str, Any]] = []
+                    fresh_live_x: List[Dict[str, Any]] = []
                     for fr in fast_res:
                         if isinstance(fr, list):
-                            extra_div_media.extend(fr)
-                    if extra_div_media:
-                        ingest_items(extra_div_media)
+                            for it_f in fr:
+                                if it_f.get("source") == "X":
+                                    fresh_live_x.append(it_f)
+                                else:
+                                    fresh_live_m.append(it_f)
+                    if fresh_live_m:
+                        extra_div_media.extend(fresh_live_m)
+                        ingest_items(fresh_live_m)
+                    if fresh_live_x:
+                        extra_div_x.extend(fresh_live_x)
+                        ingest_items(fresh_live_x)
+                    if fresh_live_m or fresh_live_x:
                         _schedule_division_persist()
-                    # Trigger X leaders & FB in background so division news appears IMMEDIATELY!
-                    division_refreshing = _trigger_division_bg_refresh(div_key, dw_arg, force=False)
-                if not is_archive and div_leader_handles:
-                    extra_div_x.extend(_cached_tweets_for_handles(sorted(div_leader_handles)))
+                    # Trigger X leaders & FB in background (force=True so fresh X/FB arrive & update!)
+                    division_refreshing = _trigger_division_bg_refresh(div_key, dw_arg, force=True)
             else:
-                # Instant Shared Cache first! Collect any already-warm division caches immediately (<1ms)
-                for pfx in ("div_web", "div_paper", "div_yt"):
-                    ent_c = CACHE.get(f"{pfx}:{div_key}:{win_tag}")
-                    if ent_c and isinstance(ent_c.get("val"), list):
-                        extra_div_media.extend(ent_c["val"])
-                if not is_archive:
-                    ent_fb = CACHE.get(f"div_fb:{div_key}")
-                    if ent_fb and isinstance(ent_fb.get("val"), list):
-                        extra_div_media.extend(ent_fb["val"])
-                    if div_leader_handles:
-                        extra_div_x.extend(_cached_tweets_for_handles(sorted(div_leader_handles)))
-                    # Sticky 6-hour Division Last-Good Cache so revisiting 5m/30m/2h later is NEVER blank!
-                    lg_div = DIVISION_LAST_GOOD_CACHE.get(div_key)
-                    if lg_div and (now_ts - float(lg_div.get("ts", 0))) <= 6 * 3600:
-                        extra_div_x.extend(lg_div.get("x") or [])
-                        extra_div_media.extend(lg_div.get("media") or [])
-                # If cold or stale -> trigger single-flight background search (User sees cached data immediately, fresh updates stream in!)
+                # Non-live_div poll: also blend Google Sheet division cache if configured
+                if GSHEET_WEBHOOK_URL:
+                    try:
+                        gs_rows = await asyncio.wait_for(gsheet_query_division(div_key, date=(dw_arg[0] if is_archive else ""), limit=250), timeout=4.5)
+                        for g_it in gs_rows:
+                            if g_it.get("source") == "X":
+                                extra_div_x.append(g_it)
+                            else:
+                                extra_div_media.append(g_it)
+                    except Exception:
+                        pass
+                # If cold or stale -> trigger single-flight background search
                 if (not _division_has_warm_cache(div_key, dw_arg)) or _division_cache_needs_refresh(div_key, dw_arg):
                     division_refreshing = _trigger_division_bg_refresh(div_key, dw_arg, force=False)
                 else:
@@ -7737,8 +7861,8 @@ async def api_feed(
         if not is_archive and (deduped_x or deduped_media):
             DIVISION_LAST_GOOD_CACHE[div_key] = {
                 "ts": now_ts,
-                "x": deduped_x[:120],
-                "media": deduped_media[:160],
+                "x": deduped_x[:180],
+                "media": deduped_media[:260],
             }
     else:
         if HIDDEN_ITEM_IDS:
@@ -8891,8 +9015,12 @@ async def gsheet_fetch_remote_stats() -> Dict[str, Any]:
 async def gsheet_query_rows(q: str = "", date: str = "", sentiment: str = "", source: str = "", limit: int = 120) -> List[Dict[str, Any]]:
     if not GSHEET_WEBHOOK_URL:
         return []
-    variants = expand_keyword_variants(q, include_bilingual=True, max_variants=6) if q.strip() else []
-    q_param = "|".join(variants) if variants else q.strip()
+    if "|" in (q or ""):
+        # Pre-built multi-district / bilingual OR query (e.g. for a full Rajasthan Division)
+        q_param = "|".join(dict.fromkeys(x.strip() for x in q.split("|") if x.strip()))[:320]
+    else:
+        variants = expand_keyword_variants(q, include_bilingual=True, max_variants=6) if q.strip() else []
+        q_param = "|".join(variants) if variants else q.strip()
     params: Dict[str, Any] = {
         "action": "search", "q": q_param, "date": date.strip(),
         "sentiment": sentiment.strip().lower(), "source": source.strip().upper(),
@@ -8926,6 +9054,17 @@ async def gsheet_query_cached(q: str = "", date: str = "", sentiment: str = "", 
         return []
     key = f"gsq:{q.lower().strip()}:{date.strip()}:{sentiment.lower().strip()}:{source.upper().strip()}:{limit}"
     return await swr(key, 120, lambda: gsheet_query_rows(q=q, date=date, sentiment=sentiment, source=source, limit=limit), force=False, min_gap=20)
+
+
+async def gsheet_query_division(div_key: str, date: str = "", limit: int = 300) -> List[Dict[str, Any]]:
+    """Queries Google Sheet for ALL districts (EN + HI) of a Rajasthan Division in ONE fast call."""
+    if not GSHEET_WEBHOOK_URL or not div_key:
+        return []
+    en_t, hi_t = division_district_aliases(div_key)
+    terms = list(dict.fromkeys([div_key] + en_t[:6] + hi_t[:6]))
+    q_multi = "|".join(terms[:12])
+    rows = await gsheet_query_cached(q=q_multi, date=date, limit=limit)
+    return _tag_division_items(rows, div_key)
 
 
 def _merge_sheet_items_into_day(target_date: str, rows: List[Dict[str, Any]]) -> int:
@@ -14532,7 +14671,28 @@ async def api_ai_heatmap(
         pool = list(b["tweets"].values()) + list(b["media"].values()) + [m for m in MANUAL_STORE.values() if m.get("date_ist") == active_date]
     else:
         now_ts = time.time()
-        pool = all_recent_tweets(now_ts, hours_back=24) + all_recent_media(now_ts, hours_back=24) + [m for m in MANUAL_STORE.values() if m.get("ts", 0) >= now_ts - 86400]
+        pool_by_id: Dict[str, Dict[str, Any]] = {}
+        for it_hm in (
+            all_recent_tweets(now_ts, hours_back=24)
+            + all_recent_media(now_ts, hours_back=48)
+            + [m for m in MANUAL_STORE.values() if m.get("ts", 0) >= now_ts - 48 * 3600]
+        ):
+            if it_hm.get("id"):
+                pool_by_id[it_hm["id"]] = it_hm
+        # Merge ALL 7 Divisions' sticky caches + warm div_web/div_paper caches so switching away from a division NEVER erases it from Heatmap!
+        for dk_hm, lg_hm in list(DIVISION_LAST_GOOD_CACHE.items()):
+            if (now_ts - float(lg_hm.get("ts", 0))) <= 24 * 3600:
+                for it_hm in (lg_hm.get("x") or []) + (lg_hm.get("media") or []):
+                    if isinstance(it_hm, dict) and it_hm.get("id") and it_hm["id"] not in pool_by_id:
+                        pool_by_id[it_hm["id"]] = it_hm
+        for dk_hm in RAJASTHAN_DIVISIONS.keys():
+            for pfx_hm in ("div_web", "div_paper", "div_yt"):
+                ent_hm = CACHE.get(f"{pfx_hm}:{dk_hm}:live")
+                if ent_hm and isinstance(ent_hm.get("val"), list):
+                    for it_hm in ent_hm["val"]:
+                        if isinstance(it_hm, dict) and it_hm.get("id") and it_hm["id"] not in pool_by_id:
+                            pool_by_id[it_hm["id"]] = it_hm
+        pool = list(pool_by_id.values())
 
     full_state_pool = [it for it in pool if it["id"] not in HIDDEN_ITEM_IDS] if HIDDEN_ITEM_IDS else list(pool)
     if div_key:
